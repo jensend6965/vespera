@@ -13,6 +13,8 @@ Vespera is in early preview. Please read this before opening anything.
 - **Pull requests are not being accepted for now.** Review capacity is limited during the
   early preview, so PRs are closed or declined without review. Do not open one expecting
   a merge. The project is clone-and-install until that changes.
+- Opened pull requests are closed automatically by
+  `.github/workflows/close-pull-requests.yml`.
 
 ## Bug report checklist
 

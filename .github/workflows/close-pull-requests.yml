@@ -1,0 +1,32 @@
+# Vespera does not accept pull requests during the early preview (see
+# CONTRIBUTING.md). Forking cannot be disabled on a public user repository, so
+# each newly opened or reopened PR gets the policy as a comment and is closed.
+# pull_request_target with no checkout means no PR code is ever run.
+
+name: Close pull requests
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  close:
+    name: Comment and close
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_REPO: ${{ github.repository }}
+      PR_MESSAGE: |
+        Vespera is in early preview and does not accept pull requests yet. Bug
+        reports and feature requests are welcome through the issue templates;
+        see CONTRIBUTING.md for details.
+    steps:
+      - name: Comment and close
+        run: gh pr close "$PR_NUMBER" --repo "$PR_REPO" --comment "$PR_MESSAGE"
