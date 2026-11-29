@@ -22,7 +22,7 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # Slint's femtovg renderer resolves fontconfig through pkg-config at build
       # time (yeslogic-fontconfig-sys), and fontconfig requires freetype2.
