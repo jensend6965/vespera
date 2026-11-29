@@ -1,0 +1,3093 @@
+import { Theme } from "theme.slint";
+export { Theme } from "theme.slint";
+import {
+    ActionArgRow,
+    ActionRow,
+    Badge,
+    ConfigFileRow,
+    DiagnosticEntry,
+    KeybindRow,
+    LabeledInput,
+    RawEditor,
+    RawFileRow,
+    RawToken,
+    SearchBox,
+    FlatScrollView,
+    FileRouteRow,
+    SectionGlyph,
+    SettingEntry,
+    RuleRow,
+    SidebarItem,
+    StatCard,
+    ToolButton,
+} from "components.slint";
+// Re-exported so the raw token model reaches the Rust API next to the other UI structs.
+export { RawToken } from "components.slint";
+
+export struct SectionItem {
+    id: string,
+    label: string,
+    count: int,
+    active: bool,
+    show_header: bool,
+}
+
+export struct RowItem {
+    section_id: string,
+    group: string,
+    key: string,
+    path: string,
+    label: string,
+    description: string,
+    notice: string,
+    notice_label: string,
+    type_name: string,
+    value: string,
+    kind: string,
+    advanced: bool,
+    is_default: bool,
+    swatch: color,
+    editable: bool,
+    allow_pick: bool,
+    dirty: bool,
+    reset_enabled: bool,
+    bool_value: bool,
+    number_value: float,
+    number_min: float,
+    number_max: float,
+    number_step: float,
+    use_slider: bool,
+    number_range: string,
+    text_value: string,
+    enum_count: int,
+    enum_values: [string],
+    items: [string],
+}
+
+export struct SettingGroup {
+    title: string,
+    rows: [RowItem],
+    collapsed: bool,
+}
+
+export struct DiagItem {
+    severity: string,
+    message: string,
+    location: string,
+    file: string,
+    line: int,
+}
+
+export struct RawFileItem {
+    path: string,
+    label: string,
+    active: bool,
+}
+
+export struct RouteItem {
+    section: string,
+    label: string,
+    destination: string,
+    notice: string,
+    is_main: bool,
+}
+
+export struct DiscoveredRuleItem {
+    path: string,
+    summary: string,
+    loadable: bool,
+}
+
+export struct ConfigFileItem {
+    path: string,
+    status: string,
+    summary: string,
+    loaded: bool,
+    ignored: bool,
+    loadable: bool,
+}
+
+export struct KeybindItem {
+    chord: string,
+    action: string,
+    source: string,
+    submap: string,
+    conflict: bool,
+    active: bool,
+}
+
+export struct ActionItem {
+    name: string,
+    usage: string,
+    description: string,
+}
+
+export struct ActionArgItem {
+    name: string,
+    label: string,
+    value: string,
+    placeholder: string,
+    required: bool,
+    options: [string],
+    name_mode: bool,
+}
+
+export struct RuleItem {
+    index: int,
+    number: string,
+    title: string,
+    subtitle: string,
+    match_text: string,
+    active: bool,
+}
+
+export struct WindowPickItem {
+    index: int,
+    app_id: string,
+    title: string,
+    detail: string,
+}
+
+component SettingGroupPanel inherits Rectangle {
+    in property <SettingGroup> group;
+    in property <bool> show_path;
+    in property <string> jump-group: "";
+    in property <int> jump-tick: 0;
+
+    callback toggle-group(string, bool);
+    callback jump-to(length);
+    callback set-bool(string, bool);
+    callback step-enum(string, int);
+    callback set-enum(string, string);
+    callback set-number(string, float);
+    callback set-text(string, string);
+    callback set-list-item(string, int, string);
+    callback add-list-item(string, string);
+    callback remove-list-item(string, int);
+    callback pick-list(string);
+    callback reset-key(string);
+
+    width: 100%;
+    border-radius: Theme.radius-xl;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    changed jump-tick => {
+        if (root.jump-group == root.group.title) {
+            root.jump-to(root.y);
+        }
+    }
+
+    VerticalLayout {
+        width: 100%;
+        spacing: 0;
+
+        group_header := Rectangle {
+            width: 100%;
+            height: Theme.group-header-height;
+            border-radius: Theme.radius-lg;
+            background: group-touch.has-hover ? Theme.hover : transparent;
+
+            animate background { duration: Theme.motion-fast; }
+
+            accessible-role: button;
+            accessible-label: root.group.title;
+            accessible-expanded: !root.group.collapsed;
+            accessible-action-default => {
+                root.toggle-group(root.group.title, !root.group.collapsed);
+            }
+
+            group-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-group(root.group.title, !root.group.collapsed); }
+            }
+
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                padding-left: Theme.card-padding;
+                padding-right: Theme.card-padding;
+                spacing: Theme.gap-controls;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.group.title;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-title;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                Image {
+                    source: root.group.collapsed
+                        ? @image-url("icons/chevron_right.svg")
+                        : @image-url("icons/chevron_down.svg");
+                    colorize: Theme.on-surface-variant;
+                    width: Theme.icon-md;
+                    height: Theme.icon-md;
+                }
+            }
+        }
+
+        Rectangle {
+            width: 100%;
+            height: root.group.collapsed ? 0px : group-body.preferred-height;
+            clip: true;
+
+            animate height {
+                duration: Theme.motion-base;
+                easing: ease-in-out;
+            }
+
+            group-body := VerticalLayout {
+                width: 100%;
+                spacing: 0;
+
+                for row[index] in root.group.rows : SettingEntry {
+                    divider: index > 0;
+                    label: row.label;
+                    description: row.description;
+                    notice: row.notice;
+                    notice_label: row.notice_label;
+                    key: row.key;
+                    path: row.path;
+                    value: row.value;
+                    kind: row.kind;
+                    type-name: row.type_name;
+                    advanced: row.advanced;
+                    show-path: root.show_path;
+                    is-default: row.is_default;
+                    swatch: row.swatch;
+                    editable: row.editable;
+                    allow-pick: row.allow_pick;
+                    dirty: row.dirty;
+                    reset-enabled: row.reset_enabled;
+                    bool-value: row.bool_value;
+                    number-value: row.number_value;
+                    number-min: row.number_min;
+                    number-max: row.number_max;
+                    number-step: row.number_step;
+                    use-slider: row.use_slider;
+                    number-range: row.number_range;
+                    text-value: row.text_value;
+                    enum-count: row.enum_count;
+                    enum-values: row.enum_values;
+                    items: row.items;
+                    set-bool(path, value) => { root.set-bool(path, value); }
+                    step-enum(path, delta) => { root.step-enum(path, delta); }
+                    set-enum(path, value) => { root.set-enum(path, value); }
+                    set-number(path, value) => { root.set-number(path, value); }
+                    set-text(path, value) => { root.set-text(path, value); }
+                    set-list-item(path, index, value) => { root.set-list-item(path, index, value); }
+                    add-list-item(path, value) => { root.add-list-item(path, value); }
+                    remove-list-item(path, index) => { root.remove-list-item(path, index); }
+                    pick-list(path) => { root.pick-list(path); }
+                    reset-key(path) => { root.reset-key(path); }
+                }
+            }
+        }
+    }
+}
+
+// The binding summary on the keybind detail page.
+component KeybindDetailSummary inherits Rectangle {
+    in property <string> chord;
+    in property <string> action;
+    in property <string> source;
+    in property <string> submap;
+
+    background: transparent;
+
+    VerticalLayout {
+        width: 100%;
+        spacing: Theme.gap-stack;
+
+        Text {
+            text: root.chord;
+            color: Theme.on-surface;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-title;
+            font-weight: 600;
+            width: 100%;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.action;
+            color: Theme.on-surface;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            width: 100%;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.source;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-mini;
+            width: 100%;
+            overflow: elide;
+        }
+
+        if root.submap != "" : Text {
+            text: "Submap · " + root.submap;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-mini;
+            width: 100%;
+            overflow: elide;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Vespera";
+    preferred-width: Theme.window-width;
+    preferred-height: Theme.window-height;
+    min-width: Theme.window-min-width;
+    min-height: Theme.window-min-height;
+    // Keep the maximum explicit: fixed-width page shells would otherwise cap it.
+    max-width: Theme.window-max-width;
+    background: Theme.surface;
+
+    in-out property <string> query;
+    in property <bool> advanced;
+    in property <[SectionItem]> sections;
+    in property <[SettingGroup]> groups;
+    in property <[DiagItem]> diagnostics;
+    in property <[RuleItem]> rules;
+    in property <[RawFileItem]> raw_files;
+    in property <[RouteItem]> routes;
+    in property <bool> route_dirty;
+    in property <bool> route_picker_busy;
+    in property <string> routing_error;
+    in property <[DiscoveredRuleItem]> discovered_rules;
+    in property <[ConfigFileItem]> config_files;
+    in property <bool> discovery_open;
+    in property <bool> discovery_ignored;
+    in property <string> discovery_error;
+    in-out property <string> raw_content;
+    in property <string> raw_path_label;
+    in property <bool> raw_dirty;
+    in property <bool> raw_editable;
+    in property <string> raw_status;
+    in-out property <int> raw_jump_offset: -1;
+    in property <string> raw_line_numbers;
+    in property <int> raw_line_count: 1;
+    in property <int> raw_jump_line: -1;
+    // Highlighted raw-editor runs, filled by Rust. Empty shows unhighlighted text.
+    in property <[RawToken]> raw_tokens;
+    out property <int> raw_active_line: 0;
+    in property <bool> rules_visible;
+    in property <string> rule_summary;
+    in property <string> rule_selected_title;
+    in property <string> rule_selected_detail;
+    in property <[WindowPickItem]> picker_items;
+    in property <string> picker_error;
+    in property <bool> picker_open;
+    in property <bool> picker_autostart;
+    in-out property <bool> picker_app: true;
+    in-out property <bool> picker_title;
+    in-out property <bool> picker_state;
+    in property <[KeybindItem]> keybinds;
+    in property <bool> keybinds_visible;
+    in property <string> keybind_summary;
+    in-out property <string> keybind_query: "";
+    in property <string> keybind_filter_summary: "";
+    in property <bool> keybind_detail_open: false;
+    in property <string> keybind_breadcrumb: "Keybinds";
+    in property <bool> keybind_no_matches: false;
+    in property <string> keybind_detail_chord: "";
+    in property <string> keybind_detail_action: "";
+    in property <string> keybind_detail_source: "";
+    in property <string> keybind_detail_submap: "";
+    in property <string> keybind_detail_hint;
+    in property <bool> keybind_editor_open;
+    in property <bool> keybind_editor_is_new;
+    in property <bool> keybind_editor_is_rename;
+    in property <string> keybind_editor_title;
+    in property <string> keybind_editor_hint;
+    in property <string> keybind_editor_chord;
+    in property <bool> keybind_editor_ready;
+    in property <bool> keybind_rename_ready;
+    in property <bool> keybind_can_change_action;
+    in property <bool> keybind_can_change_chord;
+    in property <string> keybind_catalog_hint;
+    in property <string> keybind_chord_warning;
+    in property <bool> keybind_chord_blocked;
+    in property <[ActionItem]> actions;
+    in-out property <string> new_keybind_chord;
+    in-out property <string> new_keybind_action;
+    in-out property <string> action_query;
+    in-out property <bool> recording;
+    in property <bool> action_composer_open;
+    in property <string> action_composer_name;
+    in property <string> action_composer_usage;
+    in property <string> action_composer_hint;
+    in property <bool> action_composer_ready;
+    in property <string> action_composer_apply_label: "Apply";
+    in property <[ActionArgItem]> action_args;
+    in property <string> page_kind: "settings";
+    in property <string> page_icon;
+    in property <string> page_title;
+    in property <string> page_subtitle;
+    in property <int> diag_count;
+    in property <string> status_left;
+    in property <string> version_line;
+    in property <string> app_version;
+    in property <string> app_license;
+    in property <string> schema_line;
+    in property <string> schema_detail;
+    in property <string> config_line;
+    in property <string> diagnostics_line;
+    in property <string> mode_line;
+    in property <bool> dirty;
+    in property <string> pending_label;
+    in property <bool> can_undo;
+    in property <bool> can_redo;
+    in property <bool> restart_needed;
+    in property <string> error_message;
+    in property <string> external_change_message;
+    in property <bool> editing_enabled;
+    in property <string> config_action_status;
+    // Geometry of the active section row inside the sidebar list, in that list's content
+    // coordinates (0 at the top). Rust supplies both; a negative offset means no active
+    // section (for example while a search is active), so the sidebar never scrolls then.
+    in property <length> active_section_offset: -1px;
+    in property <length> active_section_height: 0px;
+
+    private property <string> jump_group: "";
+    private property <int> jump_tick: 0;
+    private property <length> window_height: Theme.window-height;
+    changed height => { root.window_height = root.height; }
+    // Width of the main column after the sidebar and its divider. Page shells bind to
+    // this instead of a percentage so a rebuilt conditional page keeps filling it.
+    // Updated from `changed width` like window_height: reading root.width inside a
+    // narrow subtree would make it part of the window's preferred-width loop.
+    private property <length> main_width: Theme.window-width - Theme.sidebar-width - Theme.stroke-thin;
+    changed width => {
+        if root.width > 0px {
+            root.main_width = Math.max(0px, root.width - Theme.sidebar-width - Theme.stroke-thin);
+        }
+    }
+    init => {
+        if root.width > 0px {
+            root.main_width = Math.max(0px, root.width - Theme.sidebar-width - Theme.stroke-thin);
+        }
+    }
+    // Keep the active sidebar row fully visible. A negative offset means no section is
+    // active, which the scroll view records as "nothing to reveal" so a later range
+    // change leaves the list where the user left it. The guards live in `reveal-item`.
+    function reveal-active-section() {
+        sidebar_scroll.reveal-item(root.active_section_offset, root.active_section_height);
+    }
+    changed active_section_offset => { root.reveal-active-section(); }
+    // The page content column is capped at content-max-width and centered in the main
+    // column: the gutter is page-padding while the window is narrow and grows equally on
+    // both sides once the cap applies. Both derive from main_width, so no extra
+    // changed-width handler is needed.
+    private property <length> page-gutter: Math.max(
+        Theme.page-padding,
+        (root.main_width - Theme.content-max-width) / 2
+    );
+    private property <length> content-inner-width: Math.max(
+        0px,
+        root.main_width - root.page-gutter * 2
+    );
+    // Below the breakpoint, save-like actions use short visible labels and keep the
+    // full wording as accessible text, so the cluster still fits at the minimum window.
+    private property <bool> header_compact: root.main_width < Theme.header-compact-width;
+    // A dirty raw buffer cannot be saved from File Routing, so the hint names a
+    // reachable action for the pending state that actually blocks the page.
+    private property <string> route_blocked_hint:
+        root.route_dirty && root.raw_dirty
+            ? "Discard route edits, then save or discard the raw TOML edits to change file routes."
+            : root.route_dirty
+                ? "Discard route edits, then save or discard pending changes to change file routes."
+                : root.raw_dirty
+                    ? "Save or discard the raw TOML edits to change file routes."
+                    : "Save or discard pending changes to change file routes.";
+
+    callback select-section(string);
+    callback set-route(string, string);
+    callback pick-route(string);
+    callback route-picked(string, string, string);
+    callback route-draft(string, string);
+    callback use-main-config(string);
+    callback discard-route-drafts();
+    callback load-discovered-rules(string);
+    callback load-config-file(string);
+    callback ignore-config-file(string);
+    callback forget-config-file(string);
+    callback edit-config-file(string);
+    callback ignore-discovered-rules();
+    callback review-discovered-rules();
+    callback backup-discovered-rules();
+    callback search-changed(string);
+    callback toggle-advanced();
+    callback toggle-group(string, bool);
+    callback refresh();
+    callback check-files();
+    callback discard-and-refresh();
+    callback set-bool(string, bool);
+    callback step-enum(string, int);
+    callback set-enum(string, string);
+    callback set-number(string, float);
+    callback set-text(string, string);
+    callback set-list-item(string, int, string);
+    callback add-list-item(string, string);
+    callback remove-list-item(string, int);
+    callback reset-key(string);
+    callback apply-changes();
+    callback discard-changes();
+    callback undo();
+    callback redo();
+    callback select-rule(int);
+    callback delete-rule();
+    callback add-rule();
+    callback move-rule(int);
+    callback detect-window();
+    callback open-app-picker();
+    callback close-window-picker();
+    callback pick-window(int);
+    callback pick-application(int);
+    callback set-keybind(string, string);
+    callback delete-keybind(string);
+    callback add-keybind(string, string);
+    callback open-keybind-add();
+    callback open-keybind-change-action();
+    callback open-keybind-change-chord();
+    callback commit-keybind-add();
+    callback commit-keybind-rename();
+    callback cancel-keybind-editor();
+    callback keybind-draft-changed();
+    callback select-keybind(string);
+    callback search-keybinds(string);
+    callback open-keybind-detail(string);
+    callback close-keybind-detail();
+    callback record-chord(string, bool, bool, bool, bool);
+    callback apply-action(string);
+    callback action-search(string);
+    callback set-action-arg(int, string);
+    callback select-action-arg(int, string);
+    callback toggle-action-arg-name(int);
+    callback apply-action-args();
+    callback cancel-action-args();
+    callback select-raw-file(string);
+    callback raw-edited(string);
+    callback save-raw();
+    callback reload-raw();
+    callback open-diagnostic(string, int);
+    callback open-config-folder();
+    callback export-configs();
+
+    record_scope := FocusScope {
+        key-pressed(event) => {
+            if (root.recording) {
+                root.record_chord(
+                    event.text,
+                    event.modifiers.alt,
+                    event.modifiers.control,
+                    event.modifiers.shift,
+                    event.modifiers.meta
+                );
+                return accept;
+            }
+            return reject;
+        }
+
+        key-released(event) => {
+            if (root.recording) {
+                return accept;
+            }
+            return reject;
+        }
+
+        focus-lost(reason) => {
+            root.recording = false;
+        }
+    }
+
+    jump_timer := Timer {
+        interval: Theme.motion-settle;
+        running: false;
+
+        triggered() => {
+            self.running = false;
+            root.jump_tick += 1;
+        }
+    }
+
+    watch_timer := Timer {
+        interval: Theme.watch-interval;
+        running: true;
+        triggered() => { root.check-files(); }
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+
+            HorizontalLayout {
+                // ---------------------------------------------------------------- sidebar
+            Rectangle {
+                width: Theme.sidebar-width;
+                background: Theme.surface-container-low;
+
+                VerticalLayout {
+                    padding: Theme.space-lg;
+                    spacing: Theme.gap-panels;
+
+                    HorizontalLayout {
+                        spacing: Theme.gap-controls;
+                        cross-axis-alignment: center;
+
+                        Rectangle {
+                            width: Theme.space-2xl;
+                            height: Theme.space-2xl;
+                            border-radius: Theme.radius-lg;
+                            background: Theme.surface;
+
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                viewbox-width: 64;
+                                viewbox-height: 64;
+                                commands: "M32 11 L36.6 27.4 L53 32 L36.6 36.6 L32 53 L27.4 36.6 L11 32 L27.4 27.4 Z";
+                                fill: Theme.primary;
+                            }
+
+                            Rectangle {
+                                x: parent.width * 0.6875;
+                                y: parent.height * 0.21875;
+                                width: parent.width * 0.09375;
+                                height: parent.height * 0.09375;
+                                border-radius: Theme.radius-pill;
+                                background: Theme.secondary;
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: Theme.gap-stack;
+                            alignment: center;
+
+                            Text {
+                                text: "Vespera";
+                                color: Theme.on-surface;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-title;
+                                font-weight: 700;
+                            }
+
+                            Text {
+                                text: "Umbriel settings";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                            }
+                        }
+                    }
+
+                    SearchBox {
+                        query <=> root.query;
+                        changed(q) => { root.search-changed(q); }
+                    }
+
+                    sidebar_scroll := FlatScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+
+                        VerticalLayout {
+                            width: 100%;
+                            spacing: Theme.gap-list;
+
+                            for item in root.sections : Rectangle {
+                                width: 100%;
+                                height: item.show_header ? Theme.group-header-height : Theme.sidebar-item-height;
+                                background: transparent;
+
+                                if item.show_header : Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+
+                                    Rectangle {
+                                        x: Theme.row-padding;
+                                        y: 0;
+                                        width: parent.width - Theme.row-padding * 2;
+                                        height: Theme.stroke-thin;
+                                        background: Theme.outline-variant;
+                                    }
+
+                                    Text {
+                                        text: item.label;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-body;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        y: Theme.space-sm;
+                                        height: parent.height - Theme.space-sm;
+                                        x: Theme.row-padding + Theme.icon-md + Theme.gap-controls;
+                                        width: parent.width - (Theme.row-padding + Theme.icon-md + Theme.gap-controls) - Theme.row-padding;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if !item.show_header : SidebarItem {
+                                    width: 100%;
+                                    height: Theme.sidebar-item-height;
+                                    label: item.label;
+                                    section_id: item.id;
+                                    active: item.active;
+                                    clicked => { root.select-section(item.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: Theme.stroke-thin;
+                background: Theme.outline-variant;
+            }
+
+            // ---------------------------------------------------------------- main
+            VerticalLayout {
+                horizontal-stretch: 1;
+
+                Rectangle {
+                    // The action cluster wraps below the title instead of forcing the
+                    // main column wider than the window.
+                    height: Math.max(Theme.header-height, header_body.preferred-height);
+                    background: Theme.surface-container-low;
+
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+
+                        header_body := FlexboxLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: root.page-gutter;
+                            padding-right: root.page-gutter;
+                            padding-top: Theme.space-lg;
+                            padding-bottom: Theme.space-lg;
+                            spacing: Theme.gap-controls;
+                            flex-wrap: wrap;
+                            alignment: stretch;
+                            cross-axis-alignment: center;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: Theme.gap-stack;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    SectionGlyph {
+                                        kind: root.page_icon;
+                                        tint: Theme.primary;
+                                        width: Theme.icon-lg;
+                                        height: Theme.icon-lg;
+                                    }
+
+                                    Text {
+                                        text: root.page-title;
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-header;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Badge {
+                                        text: root.editing_enabled
+                                            ? (root.dirty ? "preview · unsaved" : "preview")
+                                            : "read-only";
+                                        tint: root.dirty ? Theme.secondary-container : Theme.surface-container-high;
+                                        text-color: root.dirty ? Theme.on-secondary-container : Theme.on-surface-variant;
+                                        visible: root.page_kind == "settings";
+                                        height: Theme.badge-height-sm;
+                                    }
+
+                                    if root.restart_needed : Badge {
+                                        text: "Restart required";
+                                        tint: Theme.secondary;
+                                        text-color: Theme.on-primary;
+                                        height: Theme.badge-height-sm;
+                                    }
+                                }
+
+                                Text {
+                                    text: root.dirty || root.can_redo
+                                        ? root.pending_label
+                                        : root.status_left != ""
+                                            ? root.status_left
+                                            : root.page_subtitle;
+                                    color: root.dirty || root.can_redo || root.status_left != ""
+                                        ? Theme.on-surface
+                                        : Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    overflow: elide;
+                                    // The subtitle never widens the header: the action cluster
+                                    // wraps only when the title row itself can no longer fit.
+                                    preferred-width: 0px;
+                                    width: 100%;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                alignment: end;
+                                spacing: Theme.gap-controls;
+                                cross-axis-alignment: center;
+
+                                if root.dirty || root.can_redo : ToolButton {
+                                    label: "Undo";
+                                    enabled: root.can_undo;
+                                    clicked => { root.undo(); }
+                                }
+
+                                if root.dirty || root.can_redo : ToolButton {
+                                    label: "Redo";
+                                    enabled: root.can_redo;
+                                    clicked => { root.redo(); }
+                                }
+
+                                if root.dirty : ToolButton {
+                                    label: "Discard";
+                                    clicked => { root.discard_changes(); }
+                                }
+
+                                if root.dirty : ToolButton {
+                                    label: root.header_compact ? "Save" : "Save config";
+                                    accessible-text: "Save config";
+                                    active: true;
+                                    enabled: root.external_change_message == "" && !root.route_dirty;
+                                    clicked => { root.apply_changes(); }
+                                }
+
+                                if root.route_dirty && root.external_change_message == "" : ToolButton {
+                                    label: root.header_compact ? "Discard routes" : "Discard route edits";
+                                    accessible-text: "Discard route edits";
+                                    clicked => { root.discard-route-drafts(); }
+                                }
+
+                                ToolButton {
+                                    label: "Advanced";
+                                    active: root.advanced;
+                                    clicked => { root.toggle-advanced(); }
+                                }
+
+                                if !(root.dirty || root.can_redo) : ToolButton {
+                                    label: "Refresh";
+                                    active: false;
+                                    clicked => { root.refresh(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: Theme.stroke-thin;
+                    background: Theme.outline-variant;
+                }
+
+                if root.page_kind == "settings" && root.query == "" && root.groups.length > 1 : Rectangle {
+                    background: Theme.surface;
+
+                    // The settings content supplies the lower page-padding. When a banner
+                    // sits between the strip and the content, keep a small space-xs gap so
+                    // the tab row never touches the banner.
+                    FlexboxLayout {
+                        width: 100%;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: (root.error_message != ""
+                            || root.external_change_message != ""
+                            || root.discovery_ignored)
+                            ? Theme.space-xs
+                            : 0px;
+                        spacing: Theme.gap-controls;
+                        flex-wrap: wrap;
+
+                        for group in root.groups : ToolButton {
+                            label: group.title;
+                            active: !group.collapsed;
+                            clicked => {
+                                root.toggle-group(group.title, !group.collapsed);
+                                root.jump_group = group.title;
+                                root.jump_tick += 1;
+                                jump_timer.stop();
+                                jump_timer.start();
+                            }
+                        }
+                    }
+                }
+
+                if root.error_message != "" : HorizontalLayout {
+                    padding-left: root.page-gutter;
+                    padding-right: root.page-gutter;
+
+                    Rectangle {
+                        width: 100%;
+                        border-radius: Theme.radius-xl;
+                        background: Theme.surface-container;
+                        border-width: Theme.stroke-thin;
+                        border-color: Theme.error;
+
+                        VerticalLayout {
+                            padding: Theme.panel-padding;
+                            spacing: Theme.gap-stack;
+                            alignment: center;
+
+                            Text {
+                                text: "Could not make that change";
+                                color: Theme.error;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-caption;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: root.error_message;
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                                wrap: word-wrap;
+                                width: 100%;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                if root.external_change_message != "" : HorizontalLayout {
+                    padding-left: root.page-gutter;
+                    padding-right: root.page-gutter;
+
+                    Rectangle {
+                        width: 100%;
+                        border-radius: Theme.radius-xl;
+                        background: Theme.surface-container;
+                        border-width: Theme.stroke-thin;
+                        border-color: Theme.secondary;
+
+                        VerticalLayout {
+                            padding: Theme.panel-padding;
+                            spacing: Theme.gap-stack;
+
+                            Text {
+                                text: "Config files changed outside Vespera";
+                                color: Theme.on-surface;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-caption;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: root.external_change_message;
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                                wrap: word-wrap;
+                                width: 100%;
+                            }
+
+                            Text {
+                                text: root.dirty || root.raw_dirty || root.route_dirty
+                                    ? "Your unsaved changes are preserved. Saving is paused until you discard them and refresh."
+                                    : "Refresh to load the external changes.";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                                wrap: word-wrap;
+                                width: 100%;
+                            }
+
+                            if root.dirty || root.raw_dirty || root.route_dirty : ToolButton {
+                                label: "Discard changes & Refresh";
+                                clicked => { root.discard-and-refresh(); }
+                            }
+
+                            if !root.dirty && !root.raw_dirty && !root.route_dirty : ToolButton {
+                                label: "Refresh files";
+                                clicked => { root.refresh(); }
+                            }
+                        }
+                    }
+                }
+
+                if root.discovery_ignored : HorizontalLayout {
+                    padding-left: root.page-gutter;
+                    padding-right: root.page-gutter;
+
+                    Rectangle {
+                        width: 100%;
+                        border-radius: Theme.radius-xl;
+                        background: Theme.surface-container;
+                        border-width: Theme.stroke-thin;
+                        border-color: Theme.secondary;
+
+                        VerticalLayout {
+                            padding: Theme.panel-padding;
+                            spacing: Theme.gap-controls;
+
+                            Text {
+                                text: "Unloaded rule files were ignored";
+                                color: Theme.on-surface;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-caption;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: "These files are unchanged and will not affect Umbriel. Move their rules into a loaded config manually, or review the files and load them. Back up copies without moving the originals.";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                                wrap: word-wrap;
+                                width: 100%;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.gap-controls;
+
+                                ToolButton {
+                                    label: "Review rule files";
+                                    clicked => { root.review-discovered-rules(); }
+                                }
+
+                                ToolButton {
+                                    label: "Back up ignored files";
+                                    clicked => { root.backup-discovered-rules(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ rules
+                if root.page_kind == "settings" && root.rules_visible : HorizontalLayout {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    padding-top: Theme.page-padding;
+                    padding-bottom: Theme.page-padding;
+                    padding-left: root.page-gutter;
+                    padding-right: root.page-gutter;
+                    spacing: Theme.gap-panels;
+
+                    Rectangle {
+                        width: Theme.rules-list-width;
+                        border-radius: Theme.radius-xl;
+                        background: Theme.surface-container-low;
+                        border-width: Theme.stroke-thin;
+                        border-color: Theme.outline-variant;
+
+                        VerticalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding: Theme.panel-padding;
+                            spacing: Theme.gap-panels;
+
+                            HorizontalLayout {
+                                padding-right: Theme.panel-padding;
+                                spacing: Theme.gap-controls;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: "Rules";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-title;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.rule_summary;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                ToolButton {
+                                    label: "Detect";
+                                    visible: root.page_icon == "window_rule";
+                                    clicked => { root.detect_window(); }
+                                }
+
+                                ToolButton {
+                                    label: "Add";
+                                    active: true;
+                                    clicked => { root.add_rule(); }
+                                }
+                            }
+
+                            Text {
+                                text: "Select a rule to edit it. A new rule stays editable until you save the config.";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                                wrap: word-wrap;
+                                width: 100%;
+                            }
+
+                            if root.rules.length == 0 : Text {
+                                text: "No rules yet. Add one to start.";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-caption;
+                            }
+
+                            FlatScrollView {
+                                vertical-stretch: 1;
+                                content-width: self.width;
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-list;
+                                    padding-right: Theme.space-sm;
+
+                                    for rule in root.rules : RuleRow {
+                                        index: rule.index;
+                                        number: rule.number;
+                                        title: rule.title;
+                                        subtitle: rule.subtitle;
+                                        active: rule.active;
+                                        clicked => { root.select_rule(rule.index); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                width: 100%;
+                                spacing: Theme.gap-controls;
+                                alignment: end;
+
+                                ToolButton {
+                                    label: "Up";
+                                    enabled: root.rules.length > 0;
+                                    clicked => { root.move_rule(-1); }
+                                }
+
+                                ToolButton {
+                                    label: "Down";
+                                    enabled: root.rules.length > 0;
+                                    clicked => { root.move_rule(1); }
+                                }
+
+                                ToolButton {
+                                    label: "Delete";
+                                    enabled: root.rules.length > 0;
+                                    clicked => { root.delete_rule(); }
+                                }
+                            }
+                        }
+                    }
+
+                    rule_editor_panel := Rectangle {
+                        // Fixed width, not stretch: the panel wraps a nested
+                        // VerticalLayout, whose layout maximum is its content width.
+                        width: Math.max(
+                            0px,
+                            root.content-inner-width - Theme.rules-list-width - Theme.gap-panels
+                        );
+                        border-radius: Theme.radius-xl;
+                        background: Theme.surface-container-low;
+                        border-width: Theme.stroke-thin;
+                        border-color: Theme.outline-variant;
+
+                        VerticalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding: Theme.panel-padding;
+                            spacing: Theme.gap-panels;
+
+                            VerticalLayout {
+                                spacing: Theme.gap-stack;
+
+                                Text {
+                                    text: root.rule_selected_title;
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-title;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.rule_selected_detail;
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.font-mini;
+                                    overflow: elide;
+                                }
+                            }
+
+                            if !root.editing_enabled : Text {
+                                text: "Editing is disabled because Vespera would write to a packaged config. Create ~/.config/umbriel/config.toml first.";
+                                color: Theme.error;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-mini;
+                                wrap: word-wrap;
+                                width: 100%;
+                            }
+
+                            if root.groups.length == 0 : Text {
+                                text: "No rule selected. Add or select a rule on the left.";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-caption;
+                            }
+
+                            rule_scroll := FlatScrollView {
+                                vertical-stretch: 1;
+                                content-width: self.width;
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-panels;
+
+                                    for group in root.groups : SettingGroupPanel {
+                                        group: group;
+                                        show-path: root.advanced;
+                                        jump-group: root.jump_group;
+                                        jump-tick: root.jump_tick;
+                                        jump-to(y) => { rule_scroll.scroll-to(-y); }
+                                        toggle-group(title, expanded) => { root.toggle-group(title, expanded); }
+                                        set-bool(path, value) => { root.set_bool(path, value); }
+                                        step-enum(path, delta) => { root.step_enum(path, delta); }
+                                        set-enum(path, value) => { root.set_enum(path, value); }
+                                        set-number(path, value) => { root.set_number(path, value); }
+                                        set-text(path, value) => { root.set_text(path, value); }
+                                        set-list-item(path, index, value) => { root.set_list_item(path, index, value); }
+                                        add-list-item(path, value) => { root.add_list_item(path, value); }
+                                        remove-list-item(path, index) => { root.remove_list_item(path, index); }
+                                        pick-list(path) => { root.open_app_picker(); }
+                                        reset-key(path) => { root.reset_key(path); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ keybinds
+                if root.page_kind == "settings" && root.keybinds_visible : HorizontalLayout {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    padding-top: Theme.page-padding;
+                    padding-bottom: Theme.page-padding;
+                    padding-left: root.page-gutter;
+                    padding-right: root.page-gutter;
+                    spacing: Theme.gap-panels;
+
+                    keybind_panel := Rectangle {
+                        // Fixed width, not stretch: the panel wraps a nested
+                        // VerticalLayout, whose layout maximum is its content width,
+                        // so horizontal-stretch cannot absorb the spare space.
+                        width: root.content-inner-width;
+                        border-radius: Theme.radius-xl;
+                        background: Theme.surface-container-low;
+                        border-width: Theme.stroke-thin;
+                        border-color: Theme.outline-variant;
+
+                        VerticalLayout {
+                            width: 100%;
+                            padding: Theme.panel-padding;
+                            spacing: Theme.gap-panels;
+                            alignment: stretch;
+
+                            // -------------------------------------------------- detail page
+                            if !root.keybind_editor_open && root.keybind_detail_open : VerticalLayout {
+                                width: 100%;
+                                vertical-stretch: 1;
+                                spacing: Theme.gap-panels;
+                                alignment: stretch;
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    vertical-stretch: 0;
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    ToolButton {
+                                        label: "Back";
+                                        accessible-text: "Back to keybinds";
+                                        clicked => { root.close-keybind-detail(); }
+                                    }
+
+                                    Text {
+                                        text: root.keybind_breadcrumb;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    vertical-stretch: 0;
+                                    spacing: Theme.gap-stack;
+
+                                    KeybindDetailSummary {
+                                        chord: root.keybind_detail_chord;
+                                        action: root.keybind_detail_action;
+                                        source: root.keybind_detail_source;
+                                        submap: root.keybind_detail_submap;
+                                    }
+
+                                    Text {
+                                        text: root.keybind_detail_hint;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    vertical-stretch: 0;
+                                    spacing: Theme.gap-controls;
+                                    alignment: start;
+
+                                    if root.keybind_can_change_action : ToolButton {
+                                        label: "Change action";
+                                        accessible-text: "Change action";
+                                        clicked => { root.open-keybind-change-action(); }
+                                    }
+
+                                    if root.keybind_can_change_chord : ToolButton {
+                                        label: "Change chord";
+                                        accessible-text: "Change chord";
+                                        clicked => { root.open-keybind-change-chord(); }
+                                    }
+
+                                    ToolButton {
+                                        label: "Delete";
+                                        accessible-text: "Delete " + root.keybind_detail_chord;
+                                        enabled: root.editing_enabled;
+                                        clicked => { root.delete-keybind(root.keybind_detail_chord); }
+                                    }
+                                }
+
+                                if root.groups.length > 0 : Rectangle {
+                                    vertical-stretch: 1;
+                                    border-radius: Theme.radius-lg;
+                                    background: Theme.surface-container;
+                                    border-width: Theme.stroke-thin;
+                                    border-color: Theme.outline-variant;
+                                    clip: true;
+
+                                    keybind_group_scroll := FlatScrollView {
+                                        width: 100%;
+                                        height: 100%;
+                                        content-width: self.width;
+
+                                        VerticalLayout {
+                                            width: 100%;
+                                            padding: Theme.card-padding;
+                                            spacing: Theme.gap-panels;
+
+                                            for group in root.groups : SettingGroupPanel {
+                                                group: group;
+                                                show-path: root.advanced;
+                                                jump-group: root.jump_group;
+                                                jump-tick: root.jump_tick;
+                                                jump-to(y) => { keybind_group_scroll.scroll-to(Theme.card-padding - y); }
+                                                toggle-group(title, expanded) => { root.toggle-group(title, expanded); }
+                                                set-bool(path, value) => { root.set_bool(path, value); }
+                                                step-enum(path, delta) => { root.step_enum(path, delta); }
+                                                set-enum(path, value) => { root.set_enum(path, value); }
+                                                set-number(path, value) => { root.set_number(path, value); }
+                                                set-text(path, value) => { root.set_text(path, value); }
+                                                set-list-item(path, index, value) => { root.set_list_item(path, index, value); }
+                                                add-list-item(path, value) => { root.add_list_item(path, value); }
+                                                remove-list-item(path, index) => { root.remove_list_item(path, index); }
+                                                pick-list(path) => { root.open_app_picker(); }
+                                                reset-key(path) => { root.reset_key(path); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.groups.length == 0 : Text {
+                                    text: "This binding has no advanced options.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    width: 100%;
+                                }
+                            }
+
+                            // ---------------------------------------------------- list page
+                            if !root.keybind_editor_open && !root.keybind_detail_open : VerticalLayout {
+                                width: 100%;
+                                vertical-stretch: 1;
+                                spacing: Theme.gap-panels;
+                                alignment: stretch;
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    vertical-stretch: 0;
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    Text {
+                                        text: "Keybinds";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-title;
+                                        font-weight: 600;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    Text {
+                                        text: root.keybind_summary;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                    }
+
+                                    ToolButton {
+                                        label: "New keybind";
+                                        accessible-text: "New keybind";
+                                        enabled: root.editing_enabled;
+                                        clicked => { root.open-keybind-add(); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    vertical-stretch: 1;
+                                    spacing: Theme.gap-panels;
+                                    alignment: stretch;
+
+                                    HorizontalLayout {
+                                        width: 100%;
+                                        vertical-stretch: 0;
+                                        spacing: Theme.gap-controls;
+                                        cross-axis-alignment: end;
+
+                                        LabeledInput {
+                                            horizontal-stretch: 1;
+                                            label: "Search keybinds";
+                                            text_value <=> root.keybind_query;
+                                            placeholder: "Search chord, action, source, or submap";
+                                            edited(query) => { root.search-keybinds(query); }
+                                        }
+
+                                        if root.keybind_filter_summary != "" : Text {
+                                            text: root.keybind_filter_summary;
+                                            color: Theme.on-surface-variant;
+                                            font-family: Theme.font-family;
+                                            font-size: Theme.font-mini;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if root.keybind_query != "" : ToolButton {
+                                            label: "Clear";
+                                            accessible-text: "Clear keybind search";
+                                            clicked => {
+                                                root.keybind_query = "";
+                                                root.search-keybinds("");
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Select a binding to change its action, chord, or advanced options. Press New keybind to add one; actions that take arguments open an argument editor.";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+
+                                    if !root.editing_enabled : Text {
+                                        text: "Editing is disabled because Vespera would write to a packaged config.";
+                                        color: Theme.error;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+
+                                    if root.keybind_no_matches : VerticalLayout {
+                                        width: 100%;
+                                        spacing: Theme.gap-controls;
+                                        alignment: start;
+
+                                        Text {
+                                            text: "No keybinds match this search.";
+                                            color: Theme.on-surface-variant;
+                                            font-family: Theme.font-family;
+                                            font-size: Theme.font-caption;
+                                        }
+
+                                        ToolButton {
+                                            label: "Clear search";
+                                            accessible-text: "Clear search";
+                                            clicked => {
+                                                root.keybind_query = "";
+                                                root.search-keybinds("");
+                                            }
+                                        }
+                                    }
+
+                                    if root.keybinds.length == 0 && !root.keybind_no_matches : Text {
+                                        text: "No keybinds in the merged configuration.";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                    }
+
+                                    if root.keybinds.length > 0 : Rectangle {
+                                        width: 100%;
+                                        vertical-stretch: 1;
+                                        clip: true;
+
+                                        FlatScrollView {
+                                            width: 100%;
+                                            height: 100%;
+                                            content-width: self.width;
+
+                                            VerticalLayout {
+                                                width: 100%;
+                                                spacing: Theme.gap-list;
+                                                padding-right: Theme.space-sm;
+
+                                                for item in root.keybinds : KeybindRow {
+                                                    chord: item.chord;
+                                                    action: item.action;
+                                                    source: item.source;
+                                                    conflict: item.conflict;
+                                                    open => { root.open-keybind-detail(item.chord); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.keybind_editor_open : VerticalLayout {
+                                width: 100%;
+                                vertical-stretch: 1;
+                                spacing: Theme.gap-panels;
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: root.keybind_editor_title;
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-title;
+                                        font-weight: 600;
+                                        width: 100%;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: root.keybind_editor_hint;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+                                }
+
+                                FlatScrollView {
+                                    vertical-stretch: 1;
+                                    content-width: self.width;
+
+                                    VerticalLayout {
+                                        width: 100%;
+                                        spacing: Theme.gap-panels;
+                                        alignment: start;
+
+                                        VerticalLayout {
+                                            width: 100%;
+                                            spacing: Theme.gap-panels;
+
+                                            if root.keybind_editor_is_new : HorizontalLayout {
+                                                width: 100%;
+                                                spacing: Theme.gap-controls;
+                                                cross-axis-alignment: end;
+
+                                                LabeledInput {
+                                                    horizontal-stretch: 2;
+                                                    label: "Action";
+                                                    editable: !root.action_composer_open;
+                                                    text_value <=> root.new_keybind_action;
+                                                    placeholder: "spawn kitty";
+                                                    edited(_) => { root.keybind-draft-changed(); }
+                                                }
+
+                                                LabeledInput {
+                                                    horizontal-stretch: 1;
+                                                    label: "Chord";
+                                                    text_value <=> root.new_keybind_chord;
+                                                    placeholder: "Mod+Return";
+                                                    edited(_) => { root.keybind-draft-changed(); }
+                                                }
+
+                                                ToolButton {
+                                                    label: root.recording ? "Press keys…" : "Record";
+                                                    active: root.recording;
+                                                    clicked => {
+                                                        root.recording = true;
+                                                        record_scope.focus();
+                                                    }
+                                                }
+                                            }
+
+                                            if root.keybind_editor_is_rename : VerticalLayout {
+                                                width: 100%;
+                                                spacing: Theme.gap-panels;
+
+                                                HorizontalLayout {
+                                                    width: 100%;
+                                                    spacing: Theme.gap-controls;
+                                                    cross-axis-alignment: end;
+
+                                                    LabeledInput {
+                                                        horizontal-stretch: 1;
+                                                        label: "Chord";
+                                                        text_value <=> root.new_keybind_chord;
+                                                        placeholder: "Mod+Return";
+                                                        edited(_) => { root.keybind-draft-changed(); }
+                                                    }
+
+                                                    ToolButton {
+                                                        label: root.recording ? "Press keys…" : "Record";
+                                                        active: root.recording;
+                                                        clicked => {
+                                                            root.recording = true;
+                                                            record_scope.focus();
+                                                        }
+                                                    }
+                                                }
+
+                                                LabeledInput {
+                                                    width: 100%;
+                                                    label: "Action";
+                                                    editable: false;
+                                                    text_value <=> root.new_keybind_action;
+                                                }
+                                            }
+
+                                            if !root.keybind_editor_is_new && !root.keybind_editor_is_rename : HorizontalLayout {
+                                                width: 100%;
+                                                spacing: Theme.gap-controls;
+                                                cross-axis-alignment: end;
+
+                                                LabeledInput {
+                                                    horizontal-stretch: 1;
+                                                    label: "Chord";
+                                                    editable: false;
+                                                    text_value: root.keybind_editor_chord;
+                                                }
+
+                                                LabeledInput {
+                                                    horizontal-stretch: 2;
+                                                    label: "Action";
+                                                    editable: false;
+                                                    text_value <=> root.new_keybind_action;
+                                                }
+                                            }
+
+                                            if root.keybind_chord_warning != "" : Text {
+                                                text: root.keybind_chord_warning;
+                                                color: root.keybind_chord_blocked
+                                                    ? Theme.error
+                                                    : Theme.on-surface-variant;
+                                                font-family: Theme.font-family;
+                                                font-size: Theme.font-mini;
+                                                wrap: word-wrap;
+                                                width: 100%;
+                                            }
+                                        }
+
+                                        if root.action_composer_open && !root.keybind_editor_is_rename : Rectangle {
+                                            width: 100%;
+                                            border-radius: Theme.radius-lg;
+                                            background: Theme.surface-container;
+                                            border-width: Theme.stroke-thin;
+                                            border-color: Theme.outline-variant;
+
+                                            VerticalLayout {
+                                                width: 100%;
+                                                height: 100%;
+                                                padding: Theme.card-padding;
+                                                spacing: Theme.gap-controls;
+
+                                                VerticalLayout {
+                                                    width: 100%;
+                                                    spacing: Theme.gap-stack;
+
+                                                    HorizontalLayout {
+                                                        width: 100%;
+                                                        spacing: Theme.gap-controls;
+                                                        cross-axis-alignment: center;
+
+                                                        Text {
+                                                            text: "Action arguments";
+                                                            color: Theme.on-surface;
+                                                            font-family: Theme.font-family;
+                                                            font-size: Theme.font-body;
+                                                            font-weight: 600;
+                                                        }
+
+                                                        Text {
+                                                            text: root.action_composer_name;
+                                                            visible: root.action_composer_name != "";
+                                                            color: Theme.on-surface-variant;
+                                                            font-family: Theme.font-mono;
+                                                            font-size: Theme.font-mini;
+                                                            horizontal-stretch: 1;
+                                                            horizontal-alignment: right;
+                                                            overflow: elide;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: root.action_composer_usage;
+                                                        visible: root.action_composer_usage != "";
+                                                        color: Theme.on-surface-variant;
+                                                        font-family: Theme.font-mono;
+                                                        font-size: Theme.font-mini;
+                                                        width: 100%;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+
+                                                if root.action_args.length > 0 : args_viewport := Rectangle {
+                                                    width: 100%;
+                                                    height: min(
+                                                        args_body.preferred-height,
+                                                        max(
+                                                            Theme.action-composer-max-height,
+                                                            root.window_height * Theme.action-composer-height-share
+                                                        )
+                                                    );
+                                                    clip: true;
+
+                                                    FlatScrollView {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        content-width: self.width;
+
+                                                        args_body := VerticalLayout {
+                                                            width: 100%;
+                                                            spacing: Theme.gap-list;
+                                                            padding-right: Theme.space-sm;
+
+                                                            for arg[index] in root.action_args : ActionArgRow {
+                                                                index: index;
+                                                                name: arg.name;
+                                                                label: arg.label;
+                                                                value: arg.value;
+                                                                placeholder: arg.placeholder;
+                                                                required: arg.required;
+                                                                options: arg.options;
+                                                                name_mode: arg.name_mode;
+                                                                edited(i, value) => { root.set_action_arg(i, value); }
+                                                                selected(i, value) => { root.select_action_arg(i, value); }
+                                                                toggle_name_mode => { root.toggle_action_arg_name(index); }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if root.action_composer_hint != "" : Text {
+                                                    text: root.action_composer_hint;
+                                                    color: root.action_composer_ready
+                                                        ? Theme.on-surface-variant
+                                                        : Theme.error;
+                                                    font-family: Theme.font-family;
+                                                    font-size: Theme.font-mini;
+                                                    wrap: word-wrap;
+                                                    width: 100%;
+                                                }
+
+                                                HorizontalLayout {
+                                                    width: 100%;
+                                                    spacing: Theme.gap-controls;
+                                                    alignment: end;
+
+                                                    ToolButton {
+                                                        label: root.action_composer_apply_label;
+                                                        accessible-text: root.action_composer_apply_label;
+                                                        active: root.action_composer_ready;
+                                                        enabled: root.action_composer_ready;
+                                                        clicked => {
+                                                            root.apply_action_args();
+                                                        }
+                                                    }
+
+                                                    ToolButton {
+                                                        label: "Cancel";
+                                                        accessible-text: "Cancel action arguments";
+                                                        clicked => { root.cancel_action_args(); }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if !root.action_composer_open && !root.keybind_editor_is_rename : Rectangle {
+                                            width: 100%;
+                                            border-radius: Theme.radius-lg;
+                                            background: Theme.surface-container;
+                                            border-width: Theme.stroke-thin;
+                                            border-color: Theme.outline-variant;
+
+                                            VerticalLayout {
+                                                width: 100%;
+                                                height: 100%;
+                                                padding: Theme.card-padding;
+                                                spacing: Theme.gap-controls;
+
+                                                Text {
+                                                    text: "Action catalog";
+                                                    color: Theme.on-surface;
+                                                    font-family: Theme.font-family;
+                                                    font-size: Theme.font-body;
+                                                    font-weight: 600;
+                                                    width: 100%;
+                                                }
+
+                                                Text {
+                                                    text: root.keybind_catalog_hint;
+                                                    color: Theme.on-surface-variant;
+                                                    font-family: Theme.font-family;
+                                                    font-size: Theme.font-mini;
+                                                    wrap: word-wrap;
+                                                    width: 100%;
+                                                }
+
+                                                LabeledInput {
+                                                    width: 100%;
+                                                    height: Theme.font-mini + Theme.gap-stack + Theme.control-height;
+                                                    label: "Find an action";
+                                                    text_value <=> root.action_query;
+                                                    placeholder: "window-focus";
+                                                    edited(query) => { root.action_search(query); }
+                                                }
+
+                                                if root.actions.length == 0 : Text {
+                                                    text: "No actions match.";
+                                                    color: Theme.on-surface-variant;
+                                                    font-family: Theme.font-family;
+                                                    font-size: Theme.font-caption;
+                                                }
+
+                                                Rectangle {
+                                                    width: 100%;
+                                                    height: Theme.list-height * 2;
+                                                    clip: true;
+
+                                                    FlatScrollView {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        content-width: self.width;
+
+                                                        VerticalLayout {
+                                                            width: 100%;
+                                                            spacing: Theme.gap-list;
+                                                            padding-right: Theme.space-sm;
+
+                                                            for action in root.actions : ActionRow {
+                                                                name: action.name;
+                                                                usage: action.usage;
+                                                                description: action.description;
+                                                                clicked => {
+                                                                    root.apply_action(action.name);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-controls;
+                                    alignment: end;
+
+                                    if root.keybind_editor_is_new : ToolButton {
+                                        label: "Add keybind";
+                                        accessible-text: "Add keybind";
+                                        active: root.keybind_editor_ready;
+                                        enabled: root.keybind_editor_ready;
+                                        clicked => {
+                                            root.commit-keybind-add();
+                                        }
+                                    }
+
+                                    if root.keybind_editor_is_rename : ToolButton {
+                                        label: "Rename binding";
+                                        accessible-text: "Rename binding";
+                                        active: root.keybind_rename_ready;
+                                        enabled: root.keybind_rename_ready;
+                                        clicked => {
+                                            root.commit-keybind-rename();
+                                        }
+                                    }
+
+                                    if root.keybind_editor_is_new : ToolButton {
+                                        label: "Cancel new keybind";
+                                        accessible-text: "Cancel new keybind";
+                                        clicked => { root.cancel-keybind-editor(); }
+                                    }
+
+                                    if !root.keybind_editor_is_new && !root.keybind_editor_is_rename : ToolButton {
+                                        label: "Cancel change action";
+                                        accessible-text: "Cancel change action";
+                                        clicked => { root.cancel-keybind-editor(); }
+                                    }
+
+                                    if root.keybind_editor_is_rename : ToolButton {
+                                        label: "Cancel change chord";
+                                        accessible-text: "Cancel change chord";
+                                        clicked => { root.cancel-keybind-editor(); }
+                                    }
+                                }
+                            }
+                        }
+
+                    }
+
+                }
+
+                // ------------------------------------------------------------ settings
+                if root.page_kind == "settings" && !root.rules_visible && !root.keybinds_visible : settings_scroll := FlatScrollView {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-panels;
+                        alignment: start;
+
+                        if !root.editing_enabled : Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.panel-padding;
+                                spacing: Theme.gap-stack;
+                                alignment: center;
+
+                                Text {
+                                    text: "Editing is disabled";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "Vespera would write to a packaged config. Create ~/.config/umbriel/config.toml first.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-mini;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+                            }
+                        }
+
+                        if root.groups.length == 0 : Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.space-xl;
+                                spacing: Theme.gap-stack;
+                                alignment: center;
+
+                                Text {
+                                    text: root.page_title == "Outputs"
+                                        ? "No outputs detected"
+                                        : "No settings match";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-title;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.page_title == "Outputs"
+                                        ? "Connect an output or add an [output.<name>] table, then Refresh."
+                                        : "Try a different search, or turn off Advanced filtering.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        for group in root.groups : SettingGroupPanel {
+                            group: group;
+                            show-path: root.advanced;
+                            jump-group: root.jump_group;
+                            jump-tick: root.jump_tick;
+                            jump-to(y) => { settings_scroll.scroll-to(Theme.page-padding - y); }
+                            toggle-group(title, expanded) => { root.toggle-group(title, expanded); }
+                            set-bool(path, value) => { root.set_bool(path, value); }
+                            step-enum(path, delta) => { root.step_enum(path, delta); }
+                            set-enum(path, value) => { root.set_enum(path, value); }
+                            set-number(path, value) => { root.set_number(path, value); }
+                            set-text(path, value) => { root.set_text(path, value); }
+                            set-list-item(path, index, value) => { root.set_list_item(path, index, value); }
+                            add-list-item(path, value) => { root.add_list_item(path, value); }
+                            remove-list-item(path, index) => { root.remove_list_item(path, index); }
+                            pick-list(path) => { root.open_app_picker(); }
+                            reset-key(path) => { root.reset_key(path); }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ file routing
+                if root.page_kind == "routing" : FlatScrollView {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-panels;
+                        alignment: start;
+
+                        Text {
+                            text: "Browse for an existing TOML file inside the config folder, or enter a relative path. Save adds an existing destination to [include] immediately; a missing destination is included on its first routed write. Blank restores the default. Existing entries stay in their original files. Rules still in config.toml load after included rules, so adding new rules to an earlier file may be refused. Include and DRM settings stay in config.toml. The config file inventory is on the Dashboard.";
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-caption;
+                            wrap: word-wrap;
+                            width: 100%;
+                        }
+
+                        if root.routing_error != "" : Text {
+                            text: root.routing_error;
+                            color: Theme.error;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-caption;
+                            wrap: word-wrap;
+                            width: 100%;
+                        }
+
+                        if root.editing_enabled && root.external_change_message == ""
+                            && root.routing_error == "" && (root.dirty || root.raw_dirty) : Text {
+                            text: root.route_blocked_hint;
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-caption;
+                            wrap: word-wrap;
+                            width: 100%;
+                            accessible-label: root.route_blocked_hint;
+                        }
+
+                        for route in root.routes : FileRouteRow {
+                            section: route.section;
+                            label: route.label;
+                            destination: route.destination;
+                            notice: route.notice;
+                            is_main: route.is_main;
+                            // Route drafts stay editable so they can be saved or discarded; Browse and the
+                            // path field are gated too, since a draft cannot be committed while edits are pending.
+                            enabled: root.editing_enabled && root.external_change_message == ""
+                                && root.routing_error == "" && !root.route_picker_busy
+                                && !root.dirty && !root.raw_dirty;
+                            commit(section, destination) => { root.set-route(section, destination); }
+                            draft(section, destination) => { root.route-draft(section, destination); }
+                            pick(section) => { root.pick-route(section); }
+                            use-main(section) => { root.use-main-config(section); }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ raw
+                if root.page_kind == "raw" : Rectangle {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    background: Theme.surface;
+
+                    VerticalLayout {
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-panels;
+
+                        HorizontalLayout {
+                            spacing: Theme.gap-controls;
+
+                            Text {
+                                text: root.raw_path_label;
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-mini;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+
+                            Badge {
+                                text: "Unsaved";
+                                visible: root.raw_dirty;
+                                tint: Theme.secondary;
+                                text-color: Theme.on-primary;
+                            }
+
+                            ToolButton {
+                                label: "Reload";
+                                clicked => { root.reload_raw(); }
+                            }
+
+                            ToolButton {
+                                label: "Save file";
+                                active: root.raw_dirty && root.raw_editable && root.external_change_message == "" && !root.route_dirty;
+                                enabled: root.raw_dirty && root.raw_editable && root.external_change_message == "" && !root.route_dirty;
+                                clicked => { root.save_raw(); }
+                            }
+                        }
+
+                        Text {
+                            text: root.raw_status;
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-mini;
+                            visible: root.raw_status != "";
+                            wrap: word-wrap;
+                            width: 100%;
+                        }
+
+                        HorizontalLayout {
+                            vertical-stretch: 1;
+                            spacing: Theme.gap-panels;
+
+                            Rectangle {
+                                width: Theme.raw-list-width;
+                                border-radius: Theme.radius-lg;
+                                background: Theme.surface-container-low;
+                                border-width: Theme.stroke-thin;
+                                border-color: Theme.outline-variant;
+
+                                FlatScrollView {
+                                    vertical-stretch: 1;
+                                    content-width: self.width;
+
+                                    VerticalLayout {
+                                        width: 100%;
+                                        padding: Theme.panel-padding;
+                                        spacing: Theme.gap-list;
+
+                                        for file in root.raw_files : RawFileRow {
+                                            label: file.label;
+                                            active: file.active;
+                                            clicked => { root.select_raw_file(file.path); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            raw_editor_panel := Rectangle {
+                                // Fixed width, not stretch: the editor panel sits in
+                                // a page column with page padding and a fixed list pane.
+                                width: Math.max(
+                                    0px,
+                                    root.content-inner-width - Theme.raw-list-width - Theme.gap-panels
+                                );
+                                border-radius: Theme.radius-lg;
+                                background: Theme.surface-container-low;
+                                border-width: Theme.stroke-thin;
+                                border-color: Theme.outline-variant;
+
+                                RawEditor {
+                                    width: 100%;
+                                    height: 100%;
+                                    text_value <=> root.raw_content;
+                                    read_only: !root.raw_editable;
+                                    jump_offset <=> root.raw_jump_offset;
+                                    line_numbers: root.raw_line_numbers;
+                                    line_count: root.raw_line_count;
+                                    jump_line: root.raw_jump_line;
+                                    tokens: root.raw_tokens;
+                                    active-line-changed(line) => { root.raw_active_line = line; }
+                                    edited(text) => { root.raw_edited(text); }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.raw_editable
+                                ? "Raw mode writes exactly this text. TOML syntax and Umbriel validation must pass before the file is replaced."
+                                : "Save config or discard pending field changes before editing raw TOML.";
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-mini;
+                            wrap: word-wrap;
+                            width: 100%;
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ dashboard
+                if root.page_kind == "overview" : FlatScrollView {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-panels;
+                        alignment: start;
+
+                        Text {
+                            text: "Your compositor, at a glance";
+                            color: Theme.on-surface;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-title;
+                            font-weight: 600;
+                        }
+
+                        HorizontalLayout {
+                            height: Theme.stat-card-height;
+                            spacing: Theme.gap-panels;
+
+                            StatCard {
+                                width: (parent.width - Theme.gap-panels) / 2;
+                                title: "Compositor";
+                                value: root.version_line;
+                                detail: root.schema_detail;
+                            }
+
+                            StatCard {
+                                width: (parent.width - Theme.gap-panels) / 2;
+                                title: "Configuration";
+                                value: root.config_line;
+                                detail: "main file and includes";
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: Theme.stat-card-height;
+                            spacing: Theme.gap-panels;
+
+                            StatCard {
+                                width: (parent.width - Theme.gap-panels) / 2;
+                                title: "Options";
+                                value: root.schema_line;
+                                detail: "generated from the running binary";
+                            }
+
+                            StatCard {
+                                width: (parent.width - Theme.gap-panels) / 2;
+                                title: "Diagnostics";
+                                value: root.diagnostics_line;
+                                detail: "umbriel config validate --json";
+                            }
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.panel-padding;
+                                spacing: Theme.gap-controls;
+                                alignment: start;
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    Text {
+                                        text: "Config files";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-body;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.config_files.length.to-string-unlocalized();
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-mini;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    ToolButton {
+                                        label: "Rescan";
+                                        accessible-text: "Rescan the config folder";
+                                        clicked => { root.refresh(); }
+                                    }
+
+                                    ToolButton {
+                                        label: "Open folder";
+                                        accessible-text: "Open the Umbriel config folder";
+                                        clicked => { root.open_config_folder(); }
+                                    }
+
+                                    ToolButton {
+                                        label: "Export copy";
+                                        accessible-text: "Export a copy of the config files";
+                                        clicked => { root.export_configs(); }
+                                    }
+                                }
+
+                                Text {
+                                    text: "Every TOML file in the Umbriel folder. Loaded files are used by Umbriel; unloaded files can be included whole or ignored.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-mini;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+
+                                if root.discovery_error != "" : Text {
+                                    text: root.discovery_error;
+                                    color: Theme.error;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-mini;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+
+                                if root.config_files.length == 0 : Text {
+                                    text: "No TOML files found. Rescan after copying files into the folder.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-mini;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-list;
+
+                                    for file in root.config_files : ConfigFileRow {
+                                        compact: true;
+                                        path: file.path;
+                                        status: file.status;
+                                        summary: file.summary;
+                                        loaded: file.loaded;
+                                        ignored: file.ignored;
+                                        loadable: file.loadable;
+                                        actions_enabled: root.editing_enabled && !root.dirty
+                                            && !root.raw_dirty && !root.route_dirty
+                                            && root.external_change_message == "";
+                                        edit(path) => { root.edit_config_file(path); }
+                                        load(path) => { root.load_config_file(path); }
+                                        ignore(path) => { root.ignore_config_file(path); }
+                                        unignore(path) => { root.forget_config_file(path); }
+                                    }
+                                }
+
+                                if root.config_action_status != "" : Text {
+                                    text: root.config_action_status;
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-mini;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.panel-padding;
+                                spacing: Theme.gap-stack;
+                                alignment: center;
+
+                                Text {
+                                    text: "Live preview, validated writes";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: root.mode_line;
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ diagnostics
+                if root.page_kind == "diagnostics" : FlatScrollView {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-list;
+                        alignment: start;
+
+                        if root.diagnostics.length == 0 : Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.space-xl;
+                                spacing: Theme.gap-stack;
+                                alignment: center;
+
+                                Text {
+                                    text: "No diagnostics";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-title;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "Your configuration validates cleanly.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                }
+                            }
+                        }
+
+                        for item in root.diagnostics : DiagnosticEntry {
+                            severity: item.severity;
+                            message: item.message;
+                            location: item.location;
+                            clicked => { root.open_diagnostic(item.file, item.line); }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------------------ about
+                if root.page_kind == "about" : FlatScrollView {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-panels;
+                        alignment: start;
+
+                        VerticalLayout {
+                            width: 100%;
+                            spacing: Theme.gap-stack;
+                            alignment: start;
+
+                            Text {
+                                text: "About Vespera";
+                                color: Theme.on-surface;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-title;
+                                font-weight: 700;
+                            }
+
+                            Text {
+                                text: "A native settings app for the Umbriel Wayland compositor.";
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.font-family;
+                                font-size: Theme.font-caption;
+                                wrap: word-wrap;
+                                width: 100%;
+                            }
+
+                            HorizontalLayout {
+                                width: 100%;
+                                spacing: Theme.gap-controls;
+                                cross-axis-alignment: center;
+
+                                Badge {
+                                    text: "Version " + root.app_version;
+                                }
+
+                                Badge {
+                                    text: root.app_license;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.panel-padding;
+                                spacing: Theme.gap-stack;
+                                alignment: start;
+
+                                Text {
+                                    text: "Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-body;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                    accessible-label: "Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.";
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.panel-padding;
+                                spacing: Theme.gap-controls;
+                                alignment: start;
+
+                                Text {
+                                    text: "Credits";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: "Umbriel provides the configuration schema and user documentation that Vespera reads (MIT).";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+
+                                    Text {
+                                        text: "https://github.com/noctalia-dev/umbriel";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                        accessible-label: "https://github.com/noctalia-dev/umbriel";
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: "The visual language is inspired by Noctalia v5 (MIT). No Noctalia logo, wordmark, or application artwork is used.";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+
+                                    Text {
+                                        text: "https://github.com/noctalia-dev/noctalia";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                        accessible-label: "https://github.com/noctalia-dev/noctalia";
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                padding: Theme.panel-padding;
+                                spacing: Theme.gap-controls;
+                                alignment: start;
+
+                                Text {
+                                    text: "License";
+                                    color: Theme.on-surface;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "Vespera is free software under the GNU General Public License v3.0 or later.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: "Built with Slint under Slint's GPLv3 option.";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+
+                                    Text {
+                                        text: "https://github.com/slint-ui/slint";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                        accessible-label: "https://github.com/slint-ui/slint";
+                                    }
+                                }
+
+                                Text {
+                                    text: "The line icons are original Vespera artwork.";
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.font-family;
+                                    font-size: Theme.font-caption;
+                                    wrap: word-wrap;
+                                    width: 100%;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+        if root.picker_open : Rectangle {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            background: Theme.scrim;
+
+            TouchArea {
+                clicked => { root.close_window_picker(); }
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: Math.min(Theme.dialog-width, parent.width - Theme.page-padding * 2);
+                height: Math.min(Theme.dialog-height, parent.height - Theme.page-padding * 2);
+                border-radius: Theme.radius-xl;
+                background: Theme.surface-container-low;
+                border-width: Theme.stroke-thin;
+                border-color: Theme.outline-variant;
+
+                TouchArea { }
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: Theme.panel-padding;
+                    spacing: Theme.gap-panels;
+
+                    VerticalLayout {
+                        spacing: Theme.gap-stack;
+
+                        Text {
+                            text: root.picker_autostart ? "Pick application" : "Detect window";
+                            color: Theme.on-surface;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-title;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: root.picker_autostart
+                                ? "Pick a running application to add its launch command to General → Autostart."
+                                : "Pick a live window to add its values to the selected rule's match fields. Regex metacharacters are escaped.";
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-mini;
+                            wrap: word-wrap;
+                            width: 100%;
+                        }
+
+                        if !root.picker_autostart && root.picker_state : Text {
+                            text: "State adds exact match conditions, including false values and content type. A rule may stop matching after the window floats or its content type changes.";
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-mini;
+                            wrap: word-wrap;
+                            width: 100%;
+                        }
+                    }
+
+                    if !root.picker_autostart : HorizontalLayout {
+                        spacing: Theme.gap-controls;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "Match";
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-mini;
+                            font-weight: 600;
+                        }
+
+                        ToolButton {
+                            label: "App ID";
+                            active: root.picker_app;
+                            clicked => { root.picker_app = !root.picker_app; }
+                        }
+
+                        ToolButton {
+                            label: "Title";
+                            active: root.picker_title;
+                            clicked => { root.picker_title = !root.picker_title; }
+                        }
+
+                        ToolButton {
+                            label: "State";
+                            active: root.picker_state;
+                            clicked => { root.picker_state = !root.picker_state; }
+                        }
+                    }
+
+                    if root.picker_error != "" : Text {
+                        text: root.picker_error;
+                        color: Theme.error;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-mini;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    if root.picker_items.length == 0 && root.picker_error == "" : Text {
+                        text: root.picker_autostart
+                            ? "No running applications detected. Is Umbriel running?"
+                            : "No windows detected. Is Umbriel running?";
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-caption;
+                    }
+
+                    FlatScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+
+                        VerticalLayout {
+                            width: 100%;
+                            spacing: Theme.gap-list;
+                            padding-right: Theme.space-sm;
+
+                            for item in root.picker_items : Rectangle {
+                                height: Theme.row-height-md;
+                                border-radius: Theme.radius-md;
+                                background: pick_touch.has-hover ? Theme.surface-container-high : Theme.surface-container;
+
+                                pick_touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if root.picker_autostart {
+                                            root.pick_application(item.index);
+                                        } else {
+                                            root.pick_window(item.index);
+                                        }
+                                    }
+                                }
+
+                                accessible-role: button;
+                                accessible-label: item.app_id + " " + item.title;
+                                accessible-description: item.detail;
+                                accessible-action-default => {
+                                    if root.picker_autostart {
+                                        root.pick_application(item.index);
+                                    } else {
+                                        root.pick_window(item.index);
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    padding-left: Theme.row-padding;
+                                    padding-right: Theme.row-padding;
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Theme.gap-stack;
+
+                                        Text {
+                                            text: item.app_id;
+                                            color: Theme.on-surface;
+                                            font-family: Theme.font-mono;
+                                            font-size: Theme.font-caption;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: item.title;
+                                            color: Theme.on-surface-variant;
+                                            font-family: Theme.font-family;
+                                            font-size: Theme.font-mini;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: item.detail;
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.font-mini;
+                                        width: Theme.picker-detail-width;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: Theme.gap-controls;
+
+                        ToolButton {
+                            label: "Refresh";
+                            clicked => {
+                                if root.picker_autostart {
+                                    root.open_app_picker();
+                                } else {
+                                    root.detect_window();
+                                }
+                            }
+                        }
+
+                        ToolButton {
+                            label: "Cancel";
+                            clicked => { root.close_window_picker(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.discovery_open : Rectangle {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            background: Theme.scrim;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: Math.min(Theme.dialog-width, parent.width - Theme.page-padding * 2);
+                height: Math.min(Theme.dialog-height, parent.height - Theme.page-padding * 2);
+                border-radius: Theme.radius-xl;
+                background: Theme.surface-container-low;
+                border-width: Theme.stroke-thin;
+                border-color: Theme.outline-variant;
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: Theme.panel-padding;
+                    spacing: Theme.gap-panels;
+
+                    Text {
+                        text: "Rule files found outside the loaded config";
+                        color: Theme.on-surface;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-title;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    Text {
+                        text: "These local TOML files contain rules but are not included. Load adds the whole file to config.toml's [include].files after validation and a backup; this may also change other settings and rule precedence. Ignore leaves everything untouched.";
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-mini;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    if root.discovery_error != "" : Text {
+                        text: root.discovery_error;
+                        color: Theme.error;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-mini;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    FlatScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+
+                        VerticalLayout {
+                            width: 100%;
+                            spacing: Theme.gap-list;
+                            padding-right: Theme.space-sm;
+
+                            for file in root.discovered_rules : Rectangle {
+                                min-height: Theme.row-height-md;
+                                border-radius: Theme.radius-md;
+                                background: Theme.surface-container;
+
+                                HorizontalLayout {
+                                    padding-left: Theme.row-padding;
+                                    padding-right: Theme.row-padding;
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Theme.gap-stack;
+
+                                        Text {
+                                            text: file.path;
+                                            color: Theme.on-surface;
+                                            font-family: Theme.font-mono;
+                                            font-size: Theme.font-caption;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: file.summary;
+                                            color: file.loadable ? Theme.on-surface-variant : Theme.error;
+                                            font-family: Theme.font-family;
+                                            font-size: Theme.font-mini;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    ToolButton {
+                                        label: "Load";
+                                        accessible-text: "Load " + file.path;
+                                        enabled: file.loadable && root.editing_enabled
+                                            && !root.dirty && !root.raw_dirty && !root.route_dirty
+                                            && root.external_change_message == "";
+                                        clicked => { root.load-discovered-rules(file.path); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+
+                        ToolButton {
+                            label: "Ignore for now";
+                            clicked => { root.ignore-discovered-rules(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,15845 @@
+mod support;
+
+use std::time::Duration;
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, LayoutKind};
+use slint::{ComponentHandle, Model};
+use support::TestApp;
+
+/// Sidebar width plus the one-pixel divider: the main column starts here.
+const KEYBIND_SHELL_INSET: f32 = 249.0;
+/// The centered page column is capped at `Theme.content-max-width`.
+const CONTENT_MAX_WIDTH: f32 = 1100.0;
+/// `Theme.page-padding`, also the minimum gutter on each side.
+const PAGE_PADDING_MIN: f32 = 24.0;
+/// `Theme.panel-padding`, used inside the keybind, rule, and raw panels.
+const PANEL_PADDING: f32 = 16.0;
+/// The keybind panel's inner padding on each side (`Theme.panel-padding`).
+const KEYBIND_PANEL_PADDING: f32 = PANEL_PADDING;
+/// `Theme.gap-controls`, between the header's section glyph and page title.
+const HEADER_GLYPH_GAP: f32 = 8.0;
+
+/// The page column geometry: `(gutter, content)`. Content fills the main column
+/// with `PAGE_PADDING_MIN` gutters until the cap plus both gutters fits; beyond
+/// that (`main > CONTENT_MAX_WIDTH + 2 * PAGE_PADDING_MIN`, a 1397 px window)
+/// the column is capped and the spare space splits evenly:
+///
+/// `main = window - 249`, `gutter = max(24, (main - 1100) / 2)`,
+/// `content = main - 2 * gutter`.
+fn content_column(window_width: f32) -> (f32, f32) {
+    let main = window_width - KEYBIND_SHELL_INSET;
+    let gutter = PAGE_PADDING_MIN.max((main - CONTENT_MAX_WIDTH) / 2.0);
+    (gutter, main - gutter * 2.0)
+}
+
+/// The x of the centered content column.
+fn content_left(window_width: f32) -> f32 {
+    KEYBIND_SHELL_INSET + content_column(window_width).0
+}
+
+/// The keybind list/detail viewport inside the centered panel.
+fn keybind_viewport_width(window_width: f32) -> f32 {
+    content_column(window_width).1 - KEYBIND_PANEL_PADDING * 2.0
+}
+
+/// The rule editor scroll viewport inside the centered editor panel.
+fn rule_scroll_width(window_width: f32) -> f32 {
+    content_column(window_width).1 - RULES_LIST_WIDTH - PANEL_GAP - PANEL_PADDING * 2.0
+}
+
+fn settle(millis: u64) {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(millis));
+}
+
+fn logical_window_size(app: &TestApp) -> (f32, f32) {
+    let physical = app.ui.window().size();
+    let scale = app.ui.window().scale_factor();
+    (
+        physical.width as f32 / scale,
+        physical.height as f32 / scale,
+    )
+}
+
+/// The sidebar list viewport in window coordinates: the `sidebar_scroll`
+/// `FlatScrollView` element's top and bottom. Rows clipped outside it are
+/// absent from the testing backend's accessibility tree, so window bounds alone
+/// would accept a row that is inside the window but hidden by the list clip.
+fn sidebar_viewport(app: &TestApp) -> (f32, f32) {
+    let scroll = ElementHandle::find_by_element_id(&app.ui, "AppWindow::sidebar_scroll")
+        .next()
+        .expect("the sidebar FlatScrollView id is missing");
+    let position = scroll.absolute_position();
+    (position.y, position.y + scroll.size().height)
+}
+
+/// Whether the sidebar section model has a non-header row with this label.
+fn sidebar_has_section(app: &TestApp, label: &str) -> bool {
+    app.ui
+        .get_sections()
+        .iter()
+        .any(|section| !section.show_header && section.label.as_str() == label)
+}
+
+/// The number of non-header rows in the sidebar section model.
+fn sidebar_section_count(app: &TestApp) -> usize {
+    app.ui
+        .get_sections()
+        .iter()
+        .filter(|section| !section.show_header)
+        .count()
+}
+
+/// Asserts a sidebar row is fully inside the sidebar viewport and returns its
+/// top edge. A fully clipped row cannot be found at all: the accessibility
+/// traversal skips items whose clip rectangle does not intersect the viewport.
+fn visible_sidebar_row_top(app: &TestApp, label: &str) -> f32 {
+    let row = app.find_sidebar(label);
+    let position = row.absolute_position();
+    let size = row.size();
+    let (viewport_top, viewport_bottom) = sidebar_viewport(app);
+    assert!(
+        position.y >= viewport_top - 0.5,
+        "sidebar row {label:?} is clipped above the viewport: {} < {viewport_top}",
+        position.y
+    );
+    assert!(
+        position.y + size.height <= viewport_bottom + 0.5,
+        "sidebar row {label:?} is clipped below the viewport: {}..{} > {viewport_bottom}",
+        position.y,
+        position.y + size.height
+    );
+    position.y
+}
+
+/// The keybind and rules page shells are the content-column layouts below the
+/// header. Select by position only: a width regression must surface as a width
+/// mismatch in the assertion, never as a missing element.
+fn content_page_shell(app: &TestApp) -> ElementHandle {
+    let (window_width, _) = logical_window_size(app);
+    ElementQuery::from_root(&app.ui)
+        .match_predicate(|element| element.layout_kind() == Some(LayoutKind::HorizontalLayout))
+        .find_all()
+        .into_iter()
+        .filter(|element| {
+            let position = element.absolute_position();
+            (position.x - KEYBIND_SHELL_INSET).abs() <= 1.0 && position.y >= 40.0
+        })
+        .max_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .unwrap_or_else(|| panic!("content page shell not found at window width {window_width}"))
+}
+
+fn keybind_page_shell(app: &TestApp) -> ElementHandle {
+    content_page_shell(app)
+}
+
+/// The File Routing page scroll view is the only content-column scroll view on
+/// that page.
+fn route_page_shell(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
+        .find(|element| {
+            (element.absolute_position().x - KEYBIND_SHELL_INSET).abs() <= 1.0
+                && element.absolute_position().y >= 40.0
+        })
+        .expect("routing page shell")
+}
+
+/// The About page shell: the page's `FlatScrollView`, which fills the main
+/// column below the header like the other page shells.
+fn about_page_shell(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
+        .find(|element| {
+            (element.absolute_position().x - KEYBIND_SHELL_INSET).abs() <= 1.0
+                && element.absolute_position().y >= 40.0
+        })
+        .expect("about page shell")
+}
+
+/// The rules editor pane, inside the editor card on the right of the list.
+fn rule_editor_scroll(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_id(&app.ui, "AppWindow::rule-scroll")
+        .next()
+        .expect("rule editor scroll view")
+}
+
+/// Counts a badge label inside the keybind detail panel. `Default` badges are
+/// rendered as plain text, so a count works across the always-present panel.
+fn detail_badge_count(app: &TestApp, label: &str) -> usize {
+    keybind_detail_scroll(app)
+        .map(|detail| {
+            detail
+                .query_descendants()
+                .match_accessible_role(AccessibleRole::Text)
+                .match_accessible_label(label)
+                .find_all()
+                .len()
+        })
+        .unwrap_or(0)
+}
+
+/// Sets an explicit window size. The testing backend's default is not the
+/// component's laid-out size, so geometry journeys must always step through a
+/// real size change before measuring.
+fn set_window_size(app: &TestApp, width: u32, height: u32) {
+    app.ui.window().set_size(slint::PhysicalSize::new(800, 600));
+    settle(100);
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(width, height));
+    settle(250);
+}
+
+/// The list page's scroll view holds a KeybindRow. The detail page's advanced
+/// scroll does not, so this lookup is deliberately page-specific.
+fn keybind_list_scroll(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
+        .find(|element| {
+            element
+                .id()
+                .map(|id| id.as_str() != "AppWindow::keybind-group-scroll")
+                .unwrap_or(true)
+                && element
+                    .query_descendants()
+                    .match_type_name("KeybindRow")
+                    .find_first()
+                    .is_some()
+        })
+        .expect("keybind list scroll view")
+}
+
+fn keybind_detail_scroll(app: &TestApp) -> Option<ElementHandle> {
+    ElementHandle::find_by_element_id(&app.ui, "AppWindow::keybind-group-scroll").next()
+}
+
+fn keybind_row(app: &TestApp, chord: &str) -> ElementHandle {
+    let prefix = format!("{chord} · ");
+    ElementQuery::from_root(&app.ui)
+        .match_type_name("KeybindRow")
+        .match_predicate(move |element| {
+            element
+                .accessible_label()
+                .is_some_and(|label| label.starts_with(prefix.as_str()))
+        })
+        .find_first()
+        .unwrap_or_else(|| panic!("keybind row {chord:?} not found"))
+}
+
+/// Opens a binding's detail page and verifies the list page is gone.
+fn open_keybind(app: &TestApp, chord: &str) {
+    keybind_row(app, chord).invoke_accessible_default_action();
+    settle(250);
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "opening {chord:?} did not show the keybind detail page"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        format!("Keybinds / {chord}"),
+        "unexpected breadcrumb after opening {chord:?}"
+    );
+}
+
+/// Returns from the detail page to the list and verifies the list is showing.
+fn back_to_keybinds(app: &TestApp) {
+    app.find_button("Back to keybinds")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(
+        !app.ui.get_keybind_detail_open(),
+        "Back to keybinds did not close the detail page"
+    );
+    assert!(
+        app.find_button_opt("New keybind").is_some(),
+        "the keybind list page is not showing after Back"
+    );
+}
+
+fn keybind_search(app: &TestApp, text: &str) {
+    app.type_into("Search keybinds", text);
+    settle(250);
+}
+
+/// Changes the query through the app callback, for use while the detail page is
+/// mounted and the list's search field is not present.
+fn set_keybind_query(app: &TestApp, text: &str) {
+    app.ui.invoke_search_keybinds(text.into());
+    settle(250);
+}
+
+fn find_accessible_text_containing(app: &TestApp, needle: &str) -> Option<ElementHandle> {
+    let needle = needle.to_string();
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_predicate(move |element| {
+            element
+                .accessible_label()
+                .is_some_and(|label| label.contains(needle.as_str()))
+        })
+        .find_first()
+}
+
+fn find_accessible_text(app: &TestApp, label: &str) -> Option<ElementHandle> {
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label(label)
+        .find_first()
+}
+
+/// The panel is centered in the main column: it starts after the page gutter
+/// and is as wide as the capped content column, independent of which page
+/// (list or detail) is mounted.
+fn keybind_panel_metrics(app: &TestApp) -> (f32, f32) {
+    let (window_width, _) = logical_window_size(app);
+    (content_left(window_width), content_column(window_width).1)
+}
+
+fn assert_keybind_page_widths(app: &TestApp, window_width: f32) {
+    let page = keybind_page_shell(app);
+    let page_position = page.absolute_position();
+    let page_size = page.size();
+    assert!(
+        (page_position.x - KEYBIND_SHELL_INSET).abs() <= 1.0,
+        "keybind page starts at {}, expected {KEYBIND_SHELL_INSET}",
+        page_position.x
+    );
+    assert!(
+        (page_size.width - (window_width - KEYBIND_SHELL_INSET)).abs() <= 1.0,
+        "keybind page width {} != window {window_width} - {KEYBIND_SHELL_INSET}",
+        page_size.width
+    );
+    assert!(
+        page_position.x + page_size.width <= window_width + 0.5,
+        "keybind page right {} exceeds window {window_width}",
+        page_position.x + page_size.width
+    );
+
+    let (gutter, content) = content_column(window_width);
+    let (panel_x, panel_width) = keybind_panel_metrics(app);
+    assert!(
+        (panel_x - (KEYBIND_SHELL_INSET + gutter)).abs() <= 1.0,
+        "keybind panel starts at {panel_x}, expected {}",
+        KEYBIND_SHELL_INSET + gutter
+    );
+    assert!(
+        (panel_width - content).abs() <= 1.0,
+        "keybind panel width {panel_width} != centered content {content}",
+    );
+    assert!(
+        (panel_x + panel_width - (window_width - gutter)).abs() <= 1.0,
+        "keybind panel right {} != window {window_width} - gutter {gutter}",
+        panel_x + panel_width
+    );
+    assert!(
+        panel_x + panel_width <= window_width + 0.5,
+        "keybind panel right {} exceeds window {window_width}",
+        panel_x + panel_width
+    );
+}
+
+/// The browse viewport stays inside the window and its first row starts inside
+/// it. Only valid on the list page.
+fn assert_keybind_browse_geometry(app: &TestApp) {
+    assert!(
+        !app.ui.get_keybind_detail_open(),
+        "browse geometry is only defined on the keybind list page"
+    );
+    let list = keybind_list_scroll(app);
+    let list_position = list.absolute_position();
+    let list_size = list.size();
+    let (_, window_height) = logical_window_size(app);
+    assert!(
+        list_position.y >= 0.0 && list_position.y + list_size.height <= window_height + 1.0,
+        "keybind list viewport {}..{} exceeds window height {window_height}",
+        list_position.y,
+        list_position.y + list_size.height
+    );
+
+    let first = ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow")
+        .next()
+        .expect("first keybind row");
+    let first_y = first.absolute_position().y;
+    assert!(
+        first_y >= list_position.y - 1.0 && first_y < list_position.y + list_size.height,
+        "first keybind row starts outside the list viewport: row {first_y}, viewport {}..{}",
+        list_position.y,
+        list_position.y + list_size.height
+    );
+    assert!(
+        keybind_detail_scroll(app).is_none(),
+        "the advanced detail scroll must not be mounted on the list page"
+    );
+}
+
+fn add_keybind(app: &TestApp, chord: &str, action: &str) {
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", chord);
+    app.type_into("Action", action);
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    settle(400);
+    assert!(
+        !app.ui.get_keybind_editor_open(),
+        "Add keybind left the editor open"
+    );
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "Add keybind should land on the binding's detail page"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        format!("Keybinds / {chord}")
+    );
+}
+
+/// A pending add or rename keeps its Advanced group and fills the detail panel.
+fn assert_pending_keybind_detail(app: &TestApp, chord: &str) {
+    let hint = app.ui.get_keybind_detail_hint();
+    let prefix = format!("Pending binding for {chord}.");
+    assert!(
+        hint.starts_with(&prefix),
+        "detail hint {hint:?} does not start with {prefix:?}"
+    );
+    app.find_group_header(&format!("Advanced · {chord}"));
+    assert!(
+        ElementHandle::find_by_element_type_name(&app.ui, "SettingGroupPanel").count() >= 1,
+        "advanced detail group is missing for {chord}"
+    );
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "the pending binding must stay on the detail page"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        format!("Keybinds / {chord}")
+    );
+    let detail = keybind_detail_scroll(app).expect("advanced detail scroll view");
+    assert_keybind_page_widths(app, logical_window_size(app).0);
+    let position = detail.absolute_position();
+    let width = detail.size().width;
+    let (window_width, _) = logical_window_size(app);
+    assert!(
+        width > 0.0 && position.x + width <= window_width + 0.5,
+        "the advanced detail panel overflows the window: {}..{}",
+        position.x,
+        position.x + width
+    );
+    assert!(
+        app.ui.get_groups().row_count() > 0,
+        "the detail page lost its Advanced groups for {chord}"
+    );
+}
+
+const SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "general.autostart", "type": "string_array", "default": []},
+        {"path": "appearance.rounded_corners", "type": "bool", "default": false},
+        {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8}
+    ]
+}"#;
+
+#[test]
+fn navigate_sections_and_search() {
+    let app = TestApp::new(
+        "navigate",
+        "[appearance]\nrounded_corners = false\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
+    assert_eq!(app.ui.get_version_line().as_str(), "umbriel 9.9.9");
+
+    app.click_sidebar("General");
+    assert_eq!(app.ui.get_page_title().as_str(), "General");
+
+    app.click_sidebar("Appearance");
+    assert_eq!(app.ui.get_page_title().as_str(), "Appearance");
+    assert!(app.ui.get_groups().row_count() > 0);
+
+    app.type_into("Search settings", "corner_radius");
+    assert_eq!(app.ui.get_page_title().as_str(), "Search results");
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 1);
+    let rows = groups.row_data(0).unwrap().rows;
+    assert_eq!(rows.row_count(), 1);
+    assert_eq!(
+        rows.row_data(0).unwrap().key.as_str(),
+        "appearance.corner_radius"
+    );
+
+    app.find_button("Clear search")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_page_title().as_str(), "Appearance");
+}
+
+/// The sidebar keeps the active section row inside its viewport after a
+/// selection, after shrinking the list's layout, on first layout, and when a
+/// search ends. While a search is active there is no active row, so the list
+/// does not scroll.
+///
+/// Rows clipped out by the sidebar scroll viewport are not in the testing
+/// backend's accessibility tree (`ItemTree::is_visible` is clip-based), so a
+/// fully off-screen row cannot be clicked or invoked. This journey drives the
+/// same `select-section` callback a `SidebarItem` click invokes for those, and
+/// keeps the accessible action for a partially clipped row.
+#[test]
+fn sidebar_scrolls_the_active_section_into_view() {
+    // Enough sections that the sidebar list overflows a 600 px window.
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "general.mod_key", "type": "string", "default": "Super"},
+            {"path": "appearance.rounded_corners", "type": "bool", "default": false},
+            {"path": "colors.enabled", "type": "bool", "default": true},
+            {"path": "animation.enabled", "type": "bool", "default": true},
+            {"path": "layout.enabled", "type": "bool", "default": true},
+            {"path": "input.enabled", "type": "bool", "default": true},
+            {"path": "keybinds.enabled", "type": "bool", "default": true},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "layer_rule[].match.namespace", "type": "string", "default": ""},
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "scratchpad[].name", "type": "string", "default": ""},
+            {"path": "hot_corners[].enabled", "type": "bool", "default": false},
+            {"path": "overview.enabled", "type": "bool", "default": true}
+        ]
+    }"#;
+    let config = "[general]\nmod_key = \"Super\"\n";
+    let app = TestApp::new("sidebar-reveal", config, schema);
+
+    // Tall first: all rows fit, so selecting the last row needs no reveal.
+    set_window_size(&app, 920, 1200);
+    assert_eq!(logical_window_size(&app).1, 1200.0);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(200);
+    let section_rows = sidebar_section_count(&app);
+    let materialized = ElementHandle::find_by_element_type_name(&app.ui, "SidebarItem").count();
+    assert_eq!(
+        materialized, section_rows,
+        "all section rows should fit at 920x1200"
+    );
+
+    app.find_sidebar("Raw TOML")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    visible_sidebar_row_top(&app, "Raw TOML");
+
+    // Shrinking changes the scroll view's max-scroll, which re-applies the
+    // stored reveal: a taller viewport could never hide the still-active last
+    // row, so only this direction exercises the re-application.
+    set_window_size(&app, 920, 600);
+    assert_eq!(logical_window_size(&app).1, 600.0);
+    assert!(
+        app.ui.get_active_section_offset() > 600.0,
+        "Raw TOML should sit below a 600 px viewport: offset {}",
+        app.ui.get_active_section_offset()
+    );
+    visible_sidebar_row_top(&app, "Raw TOML");
+    assert!(
+        ElementHandle::find_by_element_type_name(&app.ui, "SidebarItem").count() < section_rows,
+        "the sidebar list should no longer materialize every section row at 600 px"
+    );
+
+    // Dashboard is clipped off above; drive the callback a row click uses.
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_type_name("SidebarItem")
+            .match_accessible_label("Dashboard")
+            .find_first()
+            .is_none(),
+        "Dashboard should be clipped off above after the list scrolled down"
+    );
+    app.ui.invoke_select_section("dashboard".into());
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
+    let dashboard_offset = app.ui.get_active_section_offset();
+    assert!(
+        dashboard_offset < 100.0,
+        "Dashboard sits at the top of the list: offset {dashboard_offset}"
+    );
+    visible_sidebar_row_top(&app, "Dashboard");
+
+    // A row straddling a viewport edge is still reachable through its accessible
+    // action. Pick it by geometry, not by section name.
+    let (viewport_top, viewport_bottom) = sidebar_viewport(&app);
+    let straddling = ElementHandle::find_by_element_type_name(&app.ui, "SidebarItem")
+        .find(|row| {
+            let top = row.absolute_position().y;
+            let bottom = top + row.size().height;
+            (top < viewport_top && bottom > viewport_top)
+                || (top < viewport_bottom && bottom > viewport_bottom)
+        })
+        .expect("a partially clipped sidebar row");
+    let straddling_label = straddling.accessible_label().expect("row label");
+    straddling.invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), straddling_label.as_str());
+    visible_sidebar_row_top(&app, &straddling_label);
+
+    // Back to the top before probing the fully clipped Diagnostics row.
+    app.ui.invoke_select_section("dashboard".into());
+    settle(300);
+    visible_sidebar_row_top(&app, "Dashboard");
+
+    // Diagnostics is fully clipped below, so the tree omits it; select it and
+    // check the reveal.
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_type_name("SidebarItem")
+            .match_accessible_label("Diagnostics")
+            .find_first()
+            .is_none(),
+        "Diagnostics should be clipped out of the sidebar viewport"
+    );
+    app.ui.invoke_select_section("diagnostics".into());
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Diagnostics");
+    assert!(app.ui.get_active_section_offset() >= 0.0);
+    visible_sidebar_row_top(&app, "Diagnostics");
+
+    // Toggling Advanced off before the search leaves the smaller list; turning
+    // it back on during the search grows max-scroll, so the Flickable cannot
+    // clamp the list and any movement would come from re-applying a reveal.
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(300);
+    let sections_without_advanced = sidebar_section_count(&app);
+    assert!(
+        sidebar_has_section(&app, "About"),
+        "About should be visible without Advanced"
+    );
+    assert!(
+        !sidebar_has_section(&app, "Raw TOML"),
+        "Raw TOML should require Advanced"
+    );
+    assert_eq!(app.ui.get_page_title().as_str(), "Diagnostics");
+    visible_sidebar_row_top(&app, "Diagnostics");
+    let before_search = app.find_sidebar("Diagnostics").absolute_position().y;
+
+    // A search has no active section, so the list must not move.
+    app.type_into("Search settings", "no-such-setting-zzz");
+    settle(300);
+    assert_eq!(
+        app.ui.get_active_section_offset(),
+        -1.0,
+        "a search query should leave no active sidebar section"
+    );
+    let during_search = app.find_sidebar("Diagnostics").absolute_position().y;
+    assert!(
+        (during_search - before_search).abs() <= 0.5,
+        "the sidebar list moved during a search: {before_search} -> {during_search}"
+    );
+
+    // Growing the list changes the section list and increases max-scroll while
+    // the offset is the -1 sentinel. The stored "nothing to reveal" must not
+    // re-snap the list to a row.
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(300);
+    let sections_with_advanced = sidebar_section_count(&app);
+    assert_eq!(
+        sections_with_advanced,
+        sections_without_advanced + 1,
+        "Advanced should add exactly one sidebar row"
+    );
+    assert!(
+        sidebar_has_section(&app, "About"),
+        "About should stay visible with Advanced"
+    );
+    assert!(
+        sidebar_has_section(&app, "Raw TOML"),
+        "the row Advanced adds should be Raw TOML"
+    );
+    assert_eq!(
+        app.ui.get_active_section_offset(),
+        -1.0,
+        "a search query should still leave no active sidebar section"
+    );
+    let after_toggle = app.find_sidebar("Diagnostics").absolute_position().y;
+    assert!(
+        (after_toggle - during_search).abs() <= 0.5,
+        "the stored -1 reveal re-snapped the list: {during_search} -> {after_toggle}"
+    );
+
+    app.find_button("Clear search")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_active_section_offset() >= 0.0);
+    assert_eq!(app.ui.get_page_title().as_str(), "Diagnostics");
+    visible_sidebar_row_top(&app, "Diagnostics");
+
+    // Launch path: opened directly on Raw with Advanced enabled, without any
+    // size helper or selection. The reveal request is remembered and re-applied
+    // when the content's scrollable range appears (`changed max-scroll`) on the
+    // first layout tick.
+    drop(app);
+    let first = TestApp::new_in_section_advanced("sidebar-first-layout", config, schema, "raw");
+    settle(300);
+    assert_eq!(first.ui.get_page_title().as_str(), "Raw TOML");
+    assert!(first.ui.get_active_section_offset() >= 0.0);
+    visible_sidebar_row_top(&first, "Raw TOML");
+}
+
+/// The About page is reachable without Advanced, states the version, license,
+/// disclaimer, and credits, and keeps its copy inside the centered page column.
+#[test]
+fn about_page_shows_version_license_and_disclaimer() {
+    let app = TestApp::new("about", "[general]\nmod_key = \"Super\"\n", SCHEMA);
+    set_window_size(&app, 920, 1200);
+    assert_eq!(logical_window_size(&app).1, 1200.0);
+    assert!(!app.ui.get_advanced());
+
+    // The System group ends with Diagnostics, About.
+    let diagnostics = app.find_sidebar("Diagnostics").absolute_position().y;
+    let about = app.find_sidebar("About");
+    let about_y = about.absolute_position().y;
+    assert!(
+        about_y > diagnostics,
+        "About should follow Diagnostics: {about_y} <= {diagnostics}"
+    );
+    about.invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "About");
+
+    for text in [
+        "About Vespera",
+        "A native settings app for the Umbriel Wayland compositor.",
+        "Version 0.1.0",
+        "GPL-3.0-or-later",
+        "Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.",
+        "Umbriel provides the configuration schema and user documentation that Vespera reads (MIT).",
+        "The visual language is inspired by Noctalia v5 (MIT). No Noctalia logo, wordmark, or application artwork is used.",
+        "https://github.com/noctalia-dev/umbriel",
+        "https://github.com/noctalia-dev/noctalia",
+        "Vespera is free software under the GNU General Public License v3.0 or later.",
+        "Built with Slint under Slint's GPLv3 option.",
+        "https://github.com/slint-ui/slint",
+        "The line icons are original Vespera artwork.",
+    ] {
+        assert!(
+            find_accessible_text(&app, text).is_some(),
+            "the About page is missing {text:?}"
+        );
+    }
+
+    // No artwork inside the page; the only main-column image above it is the
+    // section glyph in the header.
+    let shell = about_page_shell(&app);
+    assert!(
+        shell
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Image)
+            .find_all()
+            .is_empty(),
+        "the About page content should contain no images"
+    );
+    let shell_top = shell.absolute_position().y;
+    let header_images: Vec<ElementHandle> = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Image)
+        .find_all()
+        .into_iter()
+        .filter(|image| {
+            let position = image.absolute_position();
+            position.x >= KEYBIND_SHELL_INSET - 1.0 && position.y < shell_top
+        })
+        .collect();
+    assert_eq!(
+        header_images.len(),
+        1,
+        "only the section glyph should be an image in the page header"
+    );
+
+    // At the minimum window the shell fills the main column and its copy stays
+    // inside it; anything below the viewport is clipped by the scroll view.
+    set_window_size(&app, 920, 600);
+    assert_eq!(logical_window_size(&app).1, 600.0);
+    let shell = about_page_shell(&app);
+    let position = shell.absolute_position();
+    let size = shell.size();
+    assert!(
+        (position.x - KEYBIND_SHELL_INSET).abs() <= 1.0,
+        "the About shell starts at x={}, expected {KEYBIND_SHELL_INSET}",
+        position.x
+    );
+    assert!(
+        (size.width - (920.0 - KEYBIND_SHELL_INSET)).abs() <= 1.0,
+        "the About shell width {} does not fill the main column",
+        size.width
+    );
+    assert!(
+        position.y + size.height <= 600.5,
+        "the About shell overflows the window: {}..{}",
+        position.y,
+        position.y + size.height
+    );
+
+    let copy = shell
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all();
+    assert!(!copy.is_empty(), "the About page rendered no copy");
+    let mut clipped_below = 0;
+    let mut max_bottom: f32 = 0.0;
+    for text in &copy {
+        let text_position = text.absolute_position();
+        let text_size = text.size();
+        assert!(
+            text_position.x >= position.x - 0.5
+                && text_position.x + text_size.width <= position.x + size.width + 0.5,
+            "About copy overflows the shell horizontally: {}..{}",
+            text_position.x,
+            text_position.x + text_size.width
+        );
+        let bottom = text_position.y + text_size.height;
+        max_bottom = max_bottom.max(bottom);
+        if bottom > position.y + size.height + 0.5 {
+            clipped_below += 1;
+        }
+    }
+    assert_eq!(
+        shell.type_name().as_deref(),
+        Some("FlatScrollView"),
+        "the About page must be a scroll view, not an overflowing layout"
+    );
+    assert!(
+        clipped_below >= 1,
+        "the About copy should exceed the 600 px viewport and be clipped for \
+         scrolling (tallest bottom {max_bottom})"
+    );
+
+    // `--section about` opens the page without a selection, with Advanced off.
+    drop(app);
+    let launched = TestApp::new_in_section(
+        "about-launch",
+        "[general]\nmod_key = \"Super\"\n",
+        SCHEMA,
+        "about",
+    );
+    settle(300);
+    assert!(!launched.ui.get_advanced());
+    assert_eq!(launched.ui.get_page_title().as_str(), "About");
+    assert!(find_accessible_text(&launched, "About Vespera").is_some());
+}
+
+#[test]
+fn toggle_undo_redo_discard_and_save() {
+    let app = TestApp::new("edit", "[appearance]\nrounded_corners = false\n", SCHEMA);
+    app.click_sidebar("Appearance");
+
+    let toggle = app.find_switch("Rounded Corners");
+    assert_eq!(toggle.accessible_checked(), Some(false));
+
+    toggle.invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+    assert!(app.ui.get_can_undo());
+    assert!(
+        app.ui
+            .get_pending_label()
+            .contains("Previewing 1 unsaved change")
+    );
+    assert!(
+        app.preview_calls()
+            .contains("set appearance.rounded_corners true")
+    );
+
+    app.find_button("Undo").invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    assert!(app.ui.get_can_redo());
+
+    app.find_button("Redo").invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Reset Rounded Corners")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    assert_eq!(
+        app.find_switch("Rounded Corners").accessible_checked(),
+        Some(false)
+    );
+
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    app.find_button("Discard")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("appearance")
+            .and_then(|table| table.get("rounded_corners"))
+            .and_then(toml::Value::as_bool),
+        Some(true)
+    );
+}
+
+#[test]
+fn external_atomic_replace_waits_for_an_explicit_refresh() {
+    let app = TestApp::new(
+        "watch-clean",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    app.find_button("Undo").invoke_accessible_default_action();
+    assert!(app.ui.get_can_redo());
+    let replacement = app.config.with_file_name("replacement.toml");
+    std::fs::write(&replacement, "[appearance]\nrounded_corners = true\n").unwrap();
+    std::fs::rename(&replacement, &app.config).unwrap();
+
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1100));
+    assert!(app.ui.get_external_change_message().contains("config.toml"));
+    assert_eq!(
+        app.find_switch("Rounded Corners").accessible_checked(),
+        Some(false)
+    );
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert!(!app.ui.get_can_redo());
+    assert_eq!(
+        app.find_switch("Rounded Corners").accessible_checked(),
+        Some(true)
+    );
+}
+
+#[test]
+fn external_edit_keeps_a_draft_and_requires_discard_to_refresh() {
+    let app = TestApp::new(
+        "watch-pending",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
+    app.click_sidebar("Appearance");
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    std::fs::write(
+        &app.config,
+        "[appearance]\nrounded_corners = false\n# external\n",
+    )
+    .unwrap();
+
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().contains("config.toml"));
+    assert!(app.ui.get_dirty());
+    assert_eq!(
+        app.find_switch("Rounded Corners").accessible_checked(),
+        Some(true)
+    );
+    let refresh = app.find_button("Discard changes & Refresh");
+    assert!(refresh.absolute_position().y + refresh.size().height <= 600.0);
+    app.ui.invoke_apply_changes();
+    assert!(
+        std::fs::read_to_string(&app.config)
+            .unwrap()
+            .contains("# external")
+    );
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Discard changes & Refresh")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert!(!app.ui.get_dirty());
+    assert_eq!(
+        app.find_switch("Rounded Corners").accessible_checked(),
+        Some(false)
+    );
+    assert!(
+        app.preview_calls()
+            .contains("unset appearance.rounded_corners")
+    );
+}
+
+#[test]
+fn external_include_and_route_edits_trigger_the_same_conflict() {
+    let app = TestApp::new(
+        "watch-dependencies",
+        "[include]\nfiles = [\"appearance.toml\"]\n",
+        SCHEMA,
+    );
+    let included = app.config.parent().unwrap().join("appearance.toml");
+    std::fs::write(&included, "[appearance]\nrounded_corners = false\n").unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    std::fs::write(&included, "[appearance]\nrounded_corners = true\n").unwrap();
+    app.ui.invoke_check_files();
+    assert!(
+        app.ui
+            .get_external_change_message()
+            .contains("appearance.toml")
+    );
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_external_change_message().is_empty());
+
+    let sidecar = app
+        .config
+        .parent()
+        .unwrap()
+        .join(".config.toml.vespera-routes.toml");
+    std::fs::write(
+        &sidecar,
+        "[routes]\nappearance = \"sections/appearance.toml\"\n",
+    )
+    .unwrap();
+    app.ui.invoke_check_files();
+    assert!(
+        app.ui
+            .get_external_change_message()
+            .contains("vespera-routes.toml")
+    );
+    app.click_sidebar("File Routing");
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.find_text_input("File for Appearance")
+            .accessible_value()
+            .as_deref(),
+        Some("sections/appearance.toml")
+    );
+}
+
+#[test]
+fn external_change_preserves_raw_draft_until_explicit_discard() {
+    let app = TestApp::new("watch-raw", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    app.find_editor("Raw TOML")
+        .set_accessible_value("[appearance]\ncorner_radius = 12\n");
+    assert!(app.ui.get_raw_dirty());
+    std::fs::write(&app.config, "[appearance]\ncorner_radius = 9\n").unwrap();
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().contains("config.toml"));
+    assert!(app.ui.get_raw_content().contains("corner_radius = 12"));
+    app.ui.invoke_save_raw();
+    assert!(
+        std::fs::read_to_string(&app.config)
+            .unwrap()
+            .contains("corner_radius = 9")
+    );
+
+    app.find_button("Discard changes & Refresh")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_raw_dirty());
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert!(app.ui.get_raw_content().contains("corner_radius = 9"));
+}
+
+#[test]
+fn external_change_preserves_an_unsubmitted_route_path() {
+    let app = TestApp::new(
+        "watch-route-draft",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert_eq!(
+        route_page_shell(&app).size().width,
+        920.0 - KEYBIND_SHELL_INSET,
+        "the routing page should fill the main column"
+    );
+    let route = app.find_text_input("File for Appearance");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("sections/appearance.toml");
+    assert!(app.ui.get_route_dirty());
+    std::fs::write(
+        &app.config,
+        "[appearance]\nrounded_corners = false\n# external\n",
+    )
+    .unwrap();
+    app.ui.invoke_check_files();
+    settle(300);
+    assert!(app.ui.get_external_change_message().contains("config.toml"));
+    assert_eq!(
+        route_page_shell(&app).size().width,
+        920.0 - KEYBIND_SHELL_INSET,
+        "the routing page width must survive the external-change rebuild"
+    );
+    assert_eq!(
+        app.find_text_input("File for Appearance")
+            .accessible_value()
+            .as_deref(),
+        Some("sections/appearance.toml")
+    );
+
+    app.find_button("Discard changes & Refresh")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_route_dirty());
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert_eq!(
+        app.find_text_input("File for Appearance")
+            .accessible_value()
+            .as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn route_draft_requires_explicit_discard_before_manual_refresh() {
+    let app = TestApp::new(
+        "watch-route-refresh",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    app.click_sidebar("File Routing");
+    let route = app.find_text_input("File for Appearance");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("settings.toml");
+    assert!(app.ui.get_route_dirty());
+    let close = app
+        .ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)
+        .unwrap();
+    assert_eq!(close, slint::platform::WindowEventDispatchResult::Rejected);
+    app.ui.invoke_refresh();
+    assert!(app.ui.get_error_message().contains("route paths"));
+    assert!(app.ui.get_route_dirty());
+    app.find_button("Discard route edits")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_route_dirty());
+    assert_eq!(
+        app.find_text_input("File for Appearance")
+            .accessible_value()
+            .as_deref(),
+        Some("")
+    );
+    app.ui.invoke_refresh();
+    assert!(app.ui.get_error_message().is_empty());
+}
+
+#[test]
+fn refresh_drops_a_raw_file_selection_that_is_no_longer_included() {
+    let app = TestApp::new(
+        "watch-removed-include",
+        "[include]\nfiles = [\"appearance.toml\"]\n",
+        SCHEMA,
+    );
+    let included = app.config.parent().unwrap().join("appearance.toml");
+    std::fs::write(&included, "[appearance]\ncorner_radius = 12\n").unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    app.find_button("appearance.toml")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_raw_content().contains("corner_radius = 12"));
+
+    std::fs::write(&app.config, "[appearance]\ncorner_radius = 8\n").unwrap();
+    app.ui.invoke_check_files();
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_raw_path_label().contains("config.toml"));
+    assert!(app.ui.get_raw_content().contains("corner_radius = 8"));
+    assert_eq!(app.ui.get_raw_files().row_count(), 1);
+}
+
+#[test]
+fn refreshing_an_include_list_updates_the_watched_files() {
+    let app = TestApp::new(
+        "watch-include-list",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+    let included = app.config.parent().unwrap().join("appearance.toml");
+    std::fs::write(&included, "[appearance]\ncorner_radius = 10\n").unwrap();
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+
+    std::fs::write(&app.config, "[include]\nfiles = [\"appearance.toml\"]\n").unwrap();
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().contains("config.toml"));
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    std::fs::write(&included, "[appearance]\ncorner_radius = 12\n").unwrap();
+    app.ui.invoke_check_files();
+    assert!(
+        app.ui
+            .get_external_change_message()
+            .contains("appearance.toml")
+    );
+
+    std::fs::write(&app.config, "[appearance]\ncorner_radius = 8\n").unwrap();
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    std::fs::write(&included, "[appearance]\ncorner_radius = 16\n").unwrap();
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+}
+
+const EDIT_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "appearance.mode", "type": "enum", "values": ["auto", "dark", "light"], "default": "auto"},
+        {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8},
+        {"path": "appearance.font", "type": "string", "default": "Inter 10"}
+    ]
+}"#;
+
+#[test]
+fn enum_slider_and_text_controls_edit() {
+    let app = TestApp::new(
+        "controls",
+        "[appearance]\nmode = \"auto\"\ncorner_radius = 8\nfont = \"Inter 10\"\n",
+        EDIT_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+
+    let mode = app.find_combobox("Mode");
+    assert_eq!(mode.accessible_value().as_deref(), Some("auto"));
+    mode.invoke_accessible_increment_action();
+    assert!(app.ui.get_dirty());
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("dark")
+    );
+
+    app.find_slider("Corner Radius")
+        .invoke_accessible_increment_action();
+    assert!(app.ui.get_dirty());
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("9")
+    );
+
+    let font = app.find_text_input("Font");
+    font.mock_single_click(slint::platform::PointerEventButton::Left);
+    font.set_accessible_value("Inter 12");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let appearance = saved.get("appearance").unwrap();
+    assert_eq!(
+        appearance.get("mode").and_then(toml::Value::as_str),
+        Some("dark")
+    );
+    assert_eq!(
+        appearance
+            .get("corner_radius")
+            .and_then(toml::Value::as_integer),
+        Some(9)
+    );
+    assert_eq!(
+        appearance.get("font").and_then(toml::Value::as_str),
+        Some("Inter 12")
+    );
+}
+
+#[test]
+fn single_value_schema_enum_does_not_create_a_draft() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.mode", "type": "enum", "values": ["auto"], "default": "auto"}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "single-value-enum",
+        "[appearance]\nmode = \"auto\"\n",
+        schema,
+    );
+    app.click_sidebar("Appearance");
+
+    let mode = app.find_combobox("Mode");
+    assert_eq!(mode.accessible_value().as_deref(), Some("auto"));
+    mode.invoke_accessible_increment_action();
+
+    assert!(!app.ui.get_dirty());
+    assert!(!app.ui.get_can_undo());
+    assert!(app.preview_calls().is_empty());
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("auto")
+    );
+}
+
+const RULE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "window_rule[].match.app_id", "type": "string_or_string_array", "default": ""},
+        {"path": "window_rule[].match.title", "type": "string_or_string_array", "default": ""},
+        {"path": "window_rule[].blur", "type": "bool", "default": false}
+    ]
+}"#;
+
+#[test]
+fn add_a_window_rule_and_save() {
+    let app = TestApp::new(
+        "rules",
+        "[[window_rule]]\nmatch.app_id = \"^kitty$\"\nblur = false\n",
+        RULE_SCHEMA,
+    );
+    app.click_sidebar("Window Rules");
+    assert!(app.ui.get_rules_visible());
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+
+    app.find_button("Add").invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+    assert_eq!(app.ui.get_rules().row_count(), 2);
+    assert!(app.ui.get_rule_summary().contains("1 pending"));
+
+    app.find_rule("Any window")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_rule_selected_title().as_str(), "Any window");
+
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^new$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let rules = saved.get("window_rule").unwrap().as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(
+        rules[1]
+            .get("match")
+            .and_then(|matcher| matcher.get("app_id"))
+            .and_then(toml::Value::as_str),
+        Some("^new$")
+    );
+}
+
+/// The live match count follows `match.is_maximized`: `true` counts windows
+/// maximized to the edges too, and `false` excludes every maximized window.
+#[test]
+fn window_rule_live_match_count_covers_is_maximized() {
+    let app = TestApp::new(
+        "rule-match-maximized",
+        "[[window_rule]]\nmatch.app_id = \"^max$\"\nmatch.is_maximized = true\n\n\
+         [[window_rule]]\nmatch.app_id = \"^plain$\"\nmatch.is_maximized = false\n",
+        RULE_SCHEMA,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[
+            {"id":"win-max","app_id":"max","title":"Max","maximized":true},
+            {"id":"win-edges","app_id":"max","title":"Edges","maximized":true,"maximized_to_edges":true},
+            {"id":"win-tile","app_id":"max","title":"Tile","maximized":false},
+            {"id":"win-plain","app_id":"plain","title":"Plain","maximized":false},
+            {"id":"win-plain-max","app_id":"plain","title":"Plain max","maximized":true,"maximized_to_edges":true}
+        ]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let detail = app.ui.get_rule_selected_detail();
+    assert!(
+        detail.contains("2 windows"),
+        "is_maximized = true should match both maximized windows and skip the tiled one: {detail}"
+    );
+
+    app.find_rule("^plain$").invoke_accessible_default_action();
+    settle(200);
+    let detail = app.ui.get_rule_selected_detail();
+    assert!(
+        detail.contains("1 window"),
+        "is_maximized = false should match only the unmaximized window: {detail}"
+    );
+    assert!(
+        !detail.contains("2 windows"),
+        "is_maximized = false counted maximized windows: {detail}"
+    );
+}
+
+#[test]
+fn window_rule_draft_saves_match_and_position_as_one_rule() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].match.title", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.anchor", "type": "enum", "values": ["top_left", "center"], "default": "center"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000},
+            {"path": "window_rule[].default_position.y", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let original = "[[workspace]]\nname = \"main\"\n\n[output.DP-2.layout]\nmode = \"scrolling\"\n";
+    let app = TestApp::new("window-rule-format", original, schema);
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    for (label, value) in [("Application ID", "discord"), ("Title", "optinen's Stream")] {
+        let field = app.find_text_input(label);
+        field.mock_single_click(slint::platform::PointerEventButton::Left);
+        field.set_accessible_value(value);
+        app.ui
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    }
+    app.find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    app.find_switch("Default Floating")
+        .invoke_accessible_default_action();
+    app.find_group_header("Default Position")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    app.find_combobox("Anchor")
+        .invoke_accessible_increment_action();
+    for label in ["X offset", "Y offset"] {
+        let field = app.find_text_input(label);
+        field.mock_single_click(slint::platform::PointerEventButton::Left);
+        field.set_accessible_value("10");
+        app.ui
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    }
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_error_message().is_empty());
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(text.starts_with(original));
+    assert!(text.contains("match.app_id = \"discord\""));
+    assert!(text.contains("match.title = \"optinen's Stream\""));
+    assert!(text.contains("default_position = {"));
+    assert!(!text.contains("[window_rule.match]"));
+    let parsed: toml::Value = toml::from_str(&text).unwrap();
+    let rules = parsed["window_rule"].as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["match"].as_table().unwrap().len(), 2);
+    assert_eq!(rules[0]["default_floating"].as_bool(), Some(true));
+    assert_eq!(
+        rules[0]["default_position"]["anchor"].as_str(),
+        Some("top_left")
+    );
+    assert_eq!(rules[0]["default_position"]["x"].as_integer(), Some(10));
+    assert_eq!(rules[0]["default_position"]["y"].as_integer(), Some(10));
+}
+
+#[test]
+fn file_routing_page_sends_new_rules_to_an_automatic_include() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "file-route",
+        "[output.DP-2.layout]\nmode = \"scrolling\"\n",
+        schema,
+    );
+    app.click_sidebar("File Routing");
+    let route = app.find_text_input("File for Window Rules");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("rules/window-rules.toml");
+    app.find_button("Save route for Window Rules")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_error_message().is_empty());
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+    let sidecar = app
+        .config
+        .parent()
+        .unwrap()
+        .join(".config.toml.vespera-routes.toml");
+    assert!(
+        std::fs::read_to_string(sidecar)
+            .unwrap()
+            .contains("rules/window-rules.toml")
+    );
+    assert!(!app.config.parent().unwrap().join("rules").exists());
+    assert!(
+        !std::fs::read_to_string(&app.config)
+            .unwrap()
+            .contains("rules/window-rules.toml")
+    );
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^discord$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_error_message().is_empty());
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+    let main = std::fs::read_to_string(&app.config).unwrap();
+    assert!(main.contains("rules/window-rules.toml"));
+    assert!(!main.contains("match.app_id"));
+    let rule_file = app.config.parent().unwrap().join("rules/window-rules.toml");
+    let rules = std::fs::read_to_string(&rule_file).unwrap();
+    assert!(rules.contains("# Vespera: wrote new window_rule entry"));
+    assert!(rules.contains("match.app_id = \"^discord$\""));
+
+    app.click_sidebar("File Routing");
+    app.find_button("Use default for Window Rules")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_error_message().is_empty());
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert!(
+        !std::fs::read_to_string(
+            app.config
+                .parent()
+                .unwrap()
+                .join(".config.toml.vespera-routes.toml")
+        )
+        .unwrap()
+        .contains("rules/window-rules.toml")
+    );
+    assert_eq!(std::fs::read_to_string(&rule_file).unwrap(), rules);
+    assert!(
+        std::fs::read_to_string(&app.config)
+            .unwrap()
+            .contains("rules/window-rules.toml")
+    );
+}
+
+#[test]
+fn saving_an_existing_route_adds_it_to_the_main_include_immediately() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].layout.mode","type":"enum","values":["scrolling","tiled"]}]}"#;
+    let original =
+        "[include]\n# hand-written note\nfiles = [\n]\n\n[appearance]\ncorner_radius = 8\n";
+    let app = TestApp::new("route-existing", original, schema);
+    let selected = app.config.parent().unwrap().join("workspace-rules.toml");
+    std::fs::write(&selected, "[[workspace]]\nname = \"main\"\n").unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    app.click_sidebar("File Routing");
+    let field = app.find_text_input("File for Workspace Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("workspace-rules.toml");
+    app.find_button("Save route for Workspace Rules")
+        .invoke_accessible_default_action();
+
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(!app.ui.get_route_dirty());
+    let saved = std::fs::read_to_string(&app.config).unwrap();
+    assert!(saved.contains("# hand-written note"));
+    assert_eq!(
+        toml::from_str::<toml::Value>(&saved).unwrap()["include"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.as_str() == Some("workspace-rules.toml"))
+            .count(),
+        1
+    );
+    assert!(app.ui.get_raw_content().contains("workspace-rules.toml"));
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&selected).unwrap(),
+        "[[workspace]]\nname = \"main\"\n"
+    );
+    app.find_button("Save route for Workspace Rules")
+        .invoke_accessible_default_action();
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), saved);
+}
+
+#[test]
+fn rejected_include_restores_the_main_file_and_keeps_the_route_draft() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].layout.mode","type":"enum","values":["scrolling","tiled"]}]}"#;
+    let original = "[appearance]\ncorner_radius = 8\n";
+    let app = TestApp::new("route-invalid-include", original, schema);
+    std::fs::write(
+        app.config.parent().unwrap().join("workspace-rules.toml"),
+        "[[workspace]]\nname = \"main\"\n",
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    app.click_sidebar("File Routing");
+    let field = app.find_text_input("File for Workspace Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("workspace-rules.toml");
+    std::fs::write(
+        app.config.parent().unwrap().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"error","message":"invalid included rule","file":"workspace-rules.toml","line":2,"column":1}]}"#,
+    )
+    .unwrap();
+    app.find_button("Save route for Workspace Rules")
+        .invoke_accessible_default_action();
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("workspace-rules.toml:2:1")
+    );
+    assert!(app.ui.get_route_dirty());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    assert!(
+        !app.config
+            .parent()
+            .unwrap()
+            .join(".config.toml.vespera-routes.toml")
+            .exists()
+    );
+}
+
+#[test]
+fn saving_a_route_does_not_duplicate_an_existing_optional_include() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string","default":""}]}"#;
+    let original = "[include.optional]\nfiles = [\"workspace-rules.toml\"]\n";
+    let app = TestApp::new("route-optional", original, schema);
+    std::fs::write(
+        app.config.parent().unwrap().join("workspace-rules.toml"),
+        "[[workspace]]\nname = \"main\"\n",
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("File Routing");
+    let field = app.find_text_input("File for Workspace Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("workspace-rules.toml");
+    app.find_button("Save route for Workspace Rules")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_error_message().is_empty());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+}
+
+const MAIN_ROUTE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+        {"path": "window_rule[].match.is_scratchpad", "type": "bool"},
+        {"path": "window_rule[].border_color_focused", "type": "color"},
+        {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "stacking"], "default": "scrolling"}
+    ]
+}"#;
+
+const MAIN_ROUTE_CONFIG: &str = "\
+[include]
+files = [\"window-rules.toml\"]
+
+[include.optional]
+files = [\"noctalia.toml\"]
+";
+
+const MAIN_ROUTE_CONFIG_NO_OPTIONAL: &str = "\
+[include]
+files = [\"window-rules.toml\"]
+";
+
+const MAIN_ROUTE_WINDOW_RULES: &str = "[[window_rule]]\nmatch.app_id = \"kitty\"\n";
+
+const MAIN_ROUTE_NOCTALIA: &str = "\
+[[window_rule]]
+match.is_scratchpad = true
+border_color_focused = \"#ff0000ff\"
+";
+
+const MAIN_ROUTE_SIDECAR: &str = ".config.toml.vespera-routes.toml";
+
+fn main_route_app(name: &str, route: Option<&str>, optional_noctalia: bool) -> TestApp {
+    let sidecar = route.map(|route| format!("[routes]\nwindow_rule = \"{route}\"\n"));
+    let mut files: Vec<(&str, &str)> = vec![("window-rules.toml", MAIN_ROUTE_WINDOW_RULES)];
+    if optional_noctalia {
+        files.push(("noctalia.toml", MAIN_ROUTE_NOCTALIA));
+    }
+    if let Some(sidecar) = sidecar.as_deref() {
+        files.push((MAIN_ROUTE_SIDECAR, sidecar));
+    }
+    TestApp::with_files(
+        name,
+        if optional_noctalia {
+            MAIN_ROUTE_CONFIG
+        } else {
+            MAIN_ROUTE_CONFIG_NO_OPTIONAL
+        },
+        MAIN_ROUTE_SCHEMA,
+        &files,
+    )
+}
+
+fn file_route_row(app: &TestApp, label: &str) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FileRouteRow")
+        .find(|row| {
+            row.query_descendants()
+                .match_accessible_role(AccessibleRole::Text)
+                .match_accessible_label(label)
+                .find_first()
+                .is_some()
+        })
+        .unwrap_or_else(|| panic!("route row {label:?} not found"))
+}
+
+/// The Appearance row's path field and its three always-present actions share
+/// one enabled state; the hint, the routing error line, and the external-change
+/// banner explain the different reasons the row can be disabled.
+fn assert_route_controls(app: &TestApp, enabled: bool) {
+    assert_eq!(
+        app.find_text_input("File for Appearance")
+            .accessible_enabled(),
+        Some(enabled),
+        "the route path enabled state should be {enabled}"
+    );
+    for label in [
+        "Browse file for Appearance",
+        "Save route for Appearance",
+        "Use default for Appearance",
+    ] {
+        assert_eq!(
+            app.find_button(label).accessible_enabled(),
+            Some(enabled),
+            "route action {label:?} enabled state should be {enabled}"
+        );
+    }
+}
+
+const ROUTE_HINT_PENDING: &str = "Save or discard pending changes to change file routes.";
+const ROUTE_HINT_ROUTE: &str =
+    "Discard route edits, then save or discard pending changes to change file routes.";
+const ROUTE_HINT_RAW: &str = "Save or discard the raw TOML edits to change file routes.";
+const ROUTE_HINT_ROUTE_RAW: &str =
+    "Discard route edits, then save or discard the raw TOML edits to change file routes.";
+
+fn assert_route_hint(app: &TestApp, text: &str) {
+    for candidate in [
+        ROUTE_HINT_PENDING,
+        ROUTE_HINT_ROUTE,
+        ROUTE_HINT_RAW,
+        ROUTE_HINT_ROUTE_RAW,
+    ] {
+        assert_eq!(
+            find_accessible_text(app, candidate).is_some(),
+            candidate == text,
+            "route hint {candidate:?} should be {}",
+            if candidate == text {
+                "present"
+            } else {
+                "absent"
+            }
+        );
+    }
+}
+
+fn assert_no_route_hint(app: &TestApp) {
+    for text in [
+        ROUTE_HINT_PENDING,
+        ROUTE_HINT_ROUTE,
+        ROUTE_HINT_RAW,
+        ROUTE_HINT_ROUTE_RAW,
+    ] {
+        assert!(
+            find_accessible_text(app, text).is_none(),
+            "unexpected route hint {text:?}"
+        );
+    }
+}
+
+fn assert_route_row_inside_page(app: &TestApp) {
+    let row = file_route_row(app, "Window Rules");
+    let row_position = row.absolute_position();
+    let row_size = row.size();
+    let (window_width, _) = logical_window_size(app);
+    let shell = route_page_shell(app);
+    let shell_position = shell.absolute_position();
+    let shell_size = shell.size();
+    assert!(
+        row_position.x >= shell_position.x - 1.0
+            && row_position.x + row_size.width <= shell_position.x + shell_size.width + 1.0,
+        "the route row overflows the page: {}..{} in {}..{}",
+        row_position.x,
+        row_position.x + row_size.width,
+        shell_position.x,
+        shell_position.x + shell_size.width
+    );
+    assert!(
+        row_position.x >= 0.0 && row_position.x + row_size.width <= window_width + 0.5,
+        "the route row overflows the {window_width} px window: {}..{}",
+        row_position.x,
+        row_position.x + row_size.width
+    );
+}
+
+#[test]
+fn file_routing_suggests_main_config_for_a_later_noctalia_rule() {
+    let app = main_route_app("route-main-notice", Some("window-rules.toml"), true);
+    app.click_sidebar("File Routing");
+    settle(250);
+
+    let routes = app.ui.get_routes();
+    let window_route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules route");
+    assert_eq!(window_route.destination.as_str(), "window-rules.toml");
+    assert!(!window_route.is_main);
+    assert!(
+        window_route
+            .notice
+            .contains("A later Window Rules rule lives in")
+    );
+    assert!(window_route.notice.contains("noctalia.toml"));
+    assert!(window_route.notice.contains("use the main config"));
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_some()
+    );
+
+    let workspace_route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "workspace")
+        .expect("Workspace Rules route");
+    assert!(workspace_route.notice.is_empty());
+    assert!(!workspace_route.is_main);
+    assert!(
+        app.find_button_opt("Use main config for Workspace Rules")
+            .is_none()
+    );
+    assert!(find_accessible_text(&app, "Main config").is_none());
+
+    set_window_size(&app, 1180, 780);
+    assert_route_row_inside_page(&app);
+    set_window_size(&app, 920, 600);
+    assert_route_row_inside_page(&app);
+}
+
+#[test]
+fn use_main_config_routes_window_rules_to_the_main_file() {
+    let app = main_route_app("route-main-use", Some("window-rules.toml"), true);
+    let original = std::fs::read_to_string(&app.config).unwrap();
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    app.click_sidebar("File Routing");
+    settle(250);
+    let use_main = app.find_button("Use main config for Window Rules");
+    assert_eq!(
+        use_main.accessible_enabled(),
+        Some(false),
+        "route actions stay disabled while a rule draft is pending"
+    );
+    assert_eq!(
+        app.find_text_input("File for Window Rules")
+            .accessible_enabled(),
+        Some(false),
+        "the route path stays read-only while a rule draft is pending"
+    );
+    assert_eq!(
+        app.find_button("Browse file for Window Rules")
+            .accessible_enabled(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find_button("Save route for Window Rules")
+            .accessible_enabled(),
+        Some(false)
+    );
+    assert_eq!(
+        app.find_button("Use default for Window Rules")
+            .accessible_enabled(),
+        Some(false)
+    );
+    assert_route_hint(&app, ROUTE_HINT_PENDING);
+
+    // A disabled route control is inert through the accessibility tree too.
+    use_main.invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(!app.ui.get_route_dirty());
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules route");
+    assert_eq!(route.destination.as_str(), "window-rules.toml");
+    assert!(!route.is_main);
+
+    // The UI gate now keeps users out of this branch, so call the callback
+    // directly to pin that the backend still refuses pending edits.
+    app.ui
+        .invoke_set_route("window_rule".into(), "config.toml".into());
+    settle(250);
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("Save or discard pending changes before changing file routes."),
+        "the backend pending-edit guard is missing: {:?}",
+        app.ui.get_error_message()
+    );
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules route");
+    assert_eq!(route.destination.as_str(), "window-rules.toml");
+    assert!(!route.is_main);
+    assert!(!app.ui.get_route_dirty());
+
+    app.find_button("Discard")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(!app.ui.get_dirty(), "Discard did not clear the rule draft");
+    assert_eq!(
+        app.find_button("Use main config for Window Rules")
+            .accessible_enabled(),
+        Some(true),
+        "discarding the rule draft should re-enable the route actions"
+    );
+    assert_no_route_hint(&app);
+
+    let field = app.find_text_input("File for Window Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("config.toml");
+    assert!(app.ui.get_route_dirty());
+    // Route drafts update the dirty flag immediately but the row model is only
+    // rebuilt on the next render.
+    app.click_sidebar("File Routing");
+    settle(250);
+    let routes = app.ui.get_routes();
+    let draft = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules route draft");
+    assert_eq!(draft.destination.as_str(), "config.toml");
+    assert!(!draft.is_main);
+    assert!(find_accessible_text(&app, "Main config").is_none());
+
+    app.find_button("Discard route edits")
+        .invoke_accessible_default_action();
+    settle(250);
+    app.find_button("Use main config for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules main route");
+    assert_eq!(route.destination.as_str(), "config.toml");
+    assert!(route.is_main);
+    assert!(route.notice.is_empty());
+    assert_eq!(
+        app.find_text_input("File for Window Rules")
+            .accessible_value()
+            .as_deref(),
+        Some("config.toml")
+    );
+    assert!(find_accessible_text(&app, "Main config").is_some());
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_none()
+    );
+    assert!(find_accessible_text_containing(&app, "A later Window Rules rule").is_none());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    let parsed: toml::Value = toml::from_str(&original).unwrap();
+    assert_eq!(
+        parsed["include"]["files"].as_array().unwrap(),
+        &[toml::Value::String("window-rules.toml".to_string())]
+    );
+    assert_eq!(
+        parsed["include"]["optional"]["files"].as_array().unwrap(),
+        &[toml::Value::String("noctalia.toml".to_string())]
+    );
+    let sidecar =
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap();
+    assert!(sidecar.contains("window_rule = \"config.toml\""));
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+}
+
+/// With a pending field edit the route row is disabled and the combined hint
+/// names a reachable action in its prescribed order: discard the route edits,
+/// then save or discard pending changes. This journey discards the field edit
+/// first, which leaves the draft alive, enabled, and savable.
+#[test]
+fn file_route_controls_disable_for_a_pending_field_edit() {
+    let app = TestApp::new(
+        "route-gate-field",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("File Routing");
+    settle(300);
+    let route = app.find_text_input("File for Appearance");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("sections/appearance.toml");
+    settle(250);
+    assert!(app.ui.get_route_dirty(), "the route draft was not pending");
+    assert!(!app.ui.get_dirty());
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+
+    app.click_sidebar("Appearance");
+    settle(250);
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    settle(200);
+    assert!(app.ui.get_dirty(), "the field edit was not pending");
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert!(
+        app.ui.get_route_dirty(),
+        "route draft lost after the field edit"
+    );
+    assert_route_controls(&app, false);
+    // `route_dirty` ranks above `dirty`, so the kept draft selects the
+    // combined hint rather than the plain pending-changes text.
+    assert_route_hint(&app, ROUTE_HINT_ROUTE);
+
+    // Disabled route actions are inert through the accessibility tree too.
+    app.find_button("Save route for Appearance")
+        .invoke_accessible_default_action();
+    app.find_button("Use default for Appearance")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(
+        app.ui.get_route_dirty(),
+        "a disabled route action saved or discarded the draft"
+    );
+    assert_eq!(
+        app.ui
+            .get_routes()
+            .iter()
+            .find(|route| route.section.as_str() == "appearance")
+            .expect("Appearance route draft")
+            .destination
+            .as_str(),
+        "sections/appearance.toml",
+        "a disabled route action changed the draft"
+    );
+
+    app.find_button("Discard")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_dirty());
+    assert!(
+        app.ui.get_route_dirty(),
+        "discarding the field edit also discarded the route draft"
+    );
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+
+    // The surviving draft is still savable, so the exclusion of `route_dirty`
+    // from the gate keeps drafts usable.
+    app.find_button("Save route for Appearance")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(!app.ui.get_route_dirty());
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+}
+
+/// A dirty raw buffer gates the route rows like a pending field edit does.
+#[test]
+fn file_route_controls_disable_for_a_dirty_raw_buffer() {
+    let app = TestApp::new(
+        "route-gate-raw",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(250);
+    app.find_editor("Raw TOML")
+        .set_accessible_value("[appearance]\nrounded_corners = true\n");
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert_route_controls(&app, false);
+    assert_route_hint(&app, ROUTE_HINT_RAW);
+
+    // The UI gate hides the backend guard, so call the callback directly to
+    // pin that `set_route` still refuses while the raw buffer is dirty.
+    app.ui
+        .invoke_set_route("appearance".into(), "config.toml".into());
+    settle(250);
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("Save or discard pending changes before changing file routes."),
+        "the backend dirty-raw guard is missing: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(
+        app.ui
+            .get_routes()
+            .iter()
+            .find(|route| route.section.as_str() == "appearance")
+            .expect("Appearance route")
+            .destination
+            .is_empty(),
+        "the backend guard changed the Appearance route"
+    );
+    assert!(!app.ui.get_route_dirty());
+
+    app.click_sidebar("Raw TOML");
+    settle(250);
+    app.find_button("Reload").invoke_accessible_default_action();
+    settle(250);
+    assert!(!app.ui.get_raw_dirty());
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "Reload did not clear the guard error"
+    );
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+}
+
+/// A kept route draft plus a dirty raw buffer show the combined hint. Once the
+/// raw buffer is clean again the draft alone keeps the rows usable.
+#[test]
+fn route_and_raw_drafts_show_the_combined_hint() {
+    let app = TestApp::new(
+        "route-gate-route-raw",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("File Routing");
+    settle(300);
+    let route = app.find_text_input("File for Appearance");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("sections/appearance.toml");
+    settle(250);
+    assert!(app.ui.get_route_dirty(), "the route draft was not pending");
+
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.click_sidebar("Raw TOML");
+    settle(250);
+    app.find_editor("Raw TOML")
+        .set_accessible_value("[appearance]\nrounded_corners = true\n");
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+    assert!(
+        app.ui.get_route_dirty(),
+        "opening Raw TOML dropped the route draft"
+    );
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert_route_controls(&app, false);
+    assert_route_hint(&app, ROUTE_HINT_ROUTE_RAW);
+
+    app.click_sidebar("Raw TOML");
+    settle(250);
+    app.find_button("Reload").invoke_accessible_default_action();
+    settle(250);
+    assert!(!app.ui.get_raw_dirty());
+    assert!(app.ui.get_route_dirty(), "Reload dropped the route draft");
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+}
+
+/// A route draft alone keeps the row usable so the draft can be saved or
+/// discarded, and it never shows the pending-edit hint.
+#[test]
+fn route_draft_keeps_route_controls_enabled_without_the_hint() {
+    let app = TestApp::new(
+        "route-gate-draft",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("File Routing");
+    settle(300);
+
+    let route = app.find_text_input("File for Appearance");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("sections/appearance.toml");
+    settle(250);
+    assert!(app.ui.get_route_dirty());
+    assert!(!app.ui.get_dirty());
+    assert!(
+        app.find_button_opt("Discard route edits").is_some(),
+        "the route draft should be discardable"
+    );
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+
+    app.find_button("Save route for Appearance")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(!app.ui.get_route_dirty());
+    assert_route_controls(&app, true);
+    assert_no_route_hint(&app);
+}
+
+/// A routing sidecar that fails to parse leaves the rows disabled and shows the
+/// routing error line instead of the pending-edit hint.
+#[test]
+fn file_route_controls_disable_when_the_routing_load_fails() {
+    let app = TestApp::new(
+        "route-load-error",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    std::fs::write(
+        app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR),
+        "[routes\n",
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+    let routing_error = app.ui.get_routing_error();
+    assert!(
+        !routing_error.is_empty(),
+        "the routing sidecar error was not reported"
+    );
+    assert!(app.ui.get_external_change_message().is_empty());
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert!(
+        find_accessible_text(&app, routing_error.as_str()).is_some(),
+        "the routing error line is not rendered"
+    );
+    assert_route_controls(&app, false);
+    assert_no_route_hint(&app);
+
+    // A routing error suppresses the hint even while a field edit is pending:
+    // this is the only state where `routing_error` and `dirty` coexist.
+    app.click_sidebar("Appearance");
+    settle(250);
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    settle(200);
+    assert!(app.ui.get_dirty(), "the field edit was not pending");
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert!(
+        !app.ui.get_routing_error().is_empty(),
+        "the routing error did not survive the field edit"
+    );
+    assert_route_controls(&app, false);
+    assert_no_route_hint(&app);
+}
+
+#[test]
+fn new_window_rule_saves_into_the_main_config_after_noctalia() {
+    let app = main_route_app("route-main-add", Some("config.toml"), true);
+    let original_main = std::fs::read_to_string(&app.config).unwrap();
+    let original_rules =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    let original_noctalia =
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^new$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(
+        !app.ui
+            .get_error_message()
+            .contains("Could not make that change")
+    );
+    let main = std::fs::read_to_string(&app.config).unwrap();
+    let parsed: toml::Value = toml::from_str(&main).unwrap();
+    assert_eq!(
+        parsed["include"]["files"].as_array().unwrap(),
+        &[toml::Value::String("window-rules.toml".to_string())]
+    );
+    assert_eq!(
+        parsed["include"]["optional"]["files"].as_array().unwrap(),
+        &[toml::Value::String("noctalia.toml".to_string())]
+    );
+    assert!(!main.contains("config.toml\""));
+    assert!(main.contains("match.app_id = \"^new$\""));
+    assert!(
+        main.find("[[window_rule]]").unwrap() > main.find("[include.optional]").unwrap(),
+        "the new rule should be appended after the include section"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap(),
+        original_rules
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
+        original_noctalia
+    );
+    assert_ne!(main, original_main);
+
+    app.click_sidebar("Window Rules");
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 3);
+    assert_eq!(rules.row_data(2).unwrap().title.as_str(), "^new$");
+}
+
+#[test]
+fn main_config_route_clear_restores_the_old_destination() {
+    let app = main_route_app("route-main-clear", Some("config.toml"), true);
+    app.click_sidebar("File Routing");
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules main route");
+    assert!(route.is_main);
+
+    app.find_button("Use default for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("cleared Window Rules route");
+    assert!(route.destination.is_empty());
+    assert!(!route.is_main);
+    assert!(route.notice.is_empty());
+    assert!(find_accessible_text(&app, "Main config").is_none());
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_none()
+    );
+    let sidecar =
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap();
+    assert!(!sidecar.contains("window_rule"));
+
+    let field = app.find_text_input("File for Window Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("window-rules.toml");
+    app.find_button("Save route for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules non-main route");
+    assert_eq!(route.destination.as_str(), "window-rules.toml");
+    assert!(!route.is_main);
+    assert!(route.notice.contains("A later Window Rules rule lives in"));
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_some()
+    );
+
+    let main_before = std::fs::read_to_string(&app.config).unwrap();
+    let rules_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    let noctalia_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    let error = app.ui.get_error_message();
+    assert!(error.contains("later window_rule rule lives in"), "{error}");
+    assert!(error.contains("Use Main config in File Routing"), "{error}");
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), main_before);
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap(),
+        rules_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
+        noctalia_before
+    );
+}
+
+#[test]
+fn non_main_route_before_a_later_rule_still_refuses() {
+    let app = main_route_app("route-later-refuse", Some("window-rules.toml"), true);
+    let main_before = std::fs::read_to_string(&app.config).unwrap();
+    let rules_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    let noctalia_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+    let sidecar_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap();
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    let error = app.ui.get_error_message();
+    assert!(
+        error.contains("A later window_rule rule lives in"),
+        "{error}"
+    );
+    assert!(error.contains("Use Main config in File Routing"), "{error}");
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), main_before);
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap(),
+        rules_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
+        noctalia_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap(),
+        sidecar_before
+    );
+}
+
+#[test]
+fn main_config_route_survives_refresh_and_undo() {
+    let app = main_route_app("route-main-refresh", Some("config.toml"), true);
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^saved$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(
+        !app.ui.get_can_undo(),
+        "a successful save clears the edit history"
+    );
+
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules main route after refresh");
+    assert!(route.is_main);
+    assert_eq!(route.destination.as_str(), "config.toml");
+    let main = std::fs::read_to_string(&app.config).unwrap();
+    assert!(main.contains("match.app_id = \"^saved$\""));
+    let sidecar =
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap();
+    assert!(sidecar.contains("window_rule = \"config.toml\""));
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 3);
+    assert_eq!(rules.row_data(2).unwrap().title.as_str(), "^saved$");
+}
+
+#[test]
+fn main_config_route_has_no_notice_when_no_later_rule_exists() {
+    let app = main_route_app("route-no-later", Some("window-rules.toml"), false);
+    let original = std::fs::read_to_string(&app.config).unwrap();
+    app.click_sidebar("File Routing");
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules route");
+    assert!(route.notice.is_empty());
+    assert!(!route.is_main);
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_none()
+    );
+
+    let field = app.find_text_input("File for Window Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("config.toml");
+    app.find_button("Save route for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules main route");
+    assert!(route.is_main);
+    assert_eq!(route.destination.as_str(), "config.toml");
+    assert!(find_accessible_text(&app, "Main config").is_some());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+}
+
+#[test]
+fn clearing_the_route_adds_new_window_rules_to_the_main_config() {
+    let app = main_route_app("route-clear-fallback", Some("window-rules.toml"), true);
+    let original_rules =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    let original_noctalia =
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+
+    app.click_sidebar("File Routing");
+    settle(250);
+    app.find_button("Use default for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("cleared Window Rules route");
+    assert!(route.destination.is_empty());
+    assert!(route.notice.is_empty());
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^fallback$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    assert!(app.ui.get_error_message().is_empty());
+    let main = std::fs::read_to_string(&app.config).unwrap();
+    let parsed: toml::Value = toml::from_str(&main).unwrap();
+    assert_eq!(
+        parsed["include"]["files"].as_array().unwrap(),
+        &[toml::Value::String("window-rules.toml".to_string())]
+    );
+    assert_eq!(
+        parsed["include"]["optional"]["files"].as_array().unwrap(),
+        &[toml::Value::String("noctalia.toml".to_string())]
+    );
+    assert!(main.contains("match.app_id = \"^fallback$\""));
+    assert!(
+        main.find("[[window_rule]]").unwrap() > main.find("[include.optional]").unwrap(),
+        "the new rule should be appended to the main config after the includes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap(),
+        original_rules
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
+        original_noctalia
+    );
+    app.click_sidebar("Window Rules");
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 3);
+    assert_eq!(rules.row_data(2).unwrap().title.as_str(), "^fallback$");
+}
+
+#[test]
+fn drafting_a_non_main_destination_from_a_main_route_shows_the_notice() {
+    let app = main_route_app("route-main-draft", Some("config.toml"), true);
+    app.click_sidebar("File Routing");
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules main route");
+    assert!(route.is_main);
+    assert!(find_accessible_text(&app, "Main config").is_some());
+
+    let field = app.find_text_input("File for Window Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("window-rules.toml");
+    assert!(app.ui.get_route_dirty());
+    // Drafts update the dirty flag immediately but rebuild the row model on render.
+    app.click_sidebar("File Routing");
+    settle(250);
+
+    let routes = app.ui.get_routes();
+    let draft = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("Window Rules route draft");
+    assert_eq!(draft.destination.as_str(), "window-rules.toml");
+    assert!(draft.is_main, "the persisted route is still main");
+    assert!(draft.notice.contains("A later Window Rules rule lives in"));
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_some()
+    );
+    assert!(find_accessible_text(&app, "Main config").is_some());
+
+    app.find_button("Save route for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let committed = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("committed non-main route");
+    assert_eq!(committed.destination.as_str(), "window-rules.toml");
+    assert!(!committed.is_main);
+    assert!(
+        committed
+            .notice
+            .contains("A later Window Rules rule lives in")
+    );
+    assert!(find_accessible_text(&app, "Main config").is_none());
+
+    app.find_button("Use main config for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let restored = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("restored main route");
+    assert!(restored.is_main);
+    assert_eq!(restored.destination.as_str(), "config.toml");
+    assert!(restored.notice.is_empty());
+    assert!(find_accessible_text(&app, "Main config").is_some());
+}
+
+#[test]
+fn main_badge_and_notice_row_fit_at_minimum_window() {
+    let app = main_route_app("route-main-badge-notice", Some("config.toml"), true);
+    app.click_sidebar("File Routing");
+    settle(250);
+
+    let mut base_heights = Vec::new();
+    for (width, height) in [(920, 600), (1180, 780)] {
+        set_window_size(&app, width, height);
+        base_heights.push(file_route_row(&app, "Window Rules").size().height);
+    }
+
+    let field = app.find_text_input("File for Window Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("window-rules.toml");
+    assert!(app.ui.get_route_dirty());
+    // Route drafts rebuild the row model on render, not on the dirty flag.
+    app.click_sidebar("File Routing");
+    settle(250);
+
+    for (index, (width, height)) in [(920, 600), (1180, 780)].into_iter().enumerate() {
+        set_window_size(&app, width, height);
+        let row = file_route_row(&app, "Window Rules");
+        let row_position = row.absolute_position();
+        let row_size = row.size();
+        assert!(
+            row_size.height > base_heights[index],
+            "the notice row did not grow at {width}x{height}: {} <= {}",
+            row_size.height,
+            base_heights[index]
+        );
+
+        let label = row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("Window Rules")
+            .find_first()
+            .expect("Window Rules label");
+        let badge = row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("Main config")
+            .find_first()
+            .expect("Main config badge");
+        let notice = row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_predicate(|element| {
+                element
+                    .accessible_label()
+                    .is_some_and(|label| label.contains("A later Window Rules rule lives in"))
+            })
+            .find_first()
+            .expect("later-rule notice");
+        let use_main = app.find_button("Use main config for Window Rules");
+        let field = app.find_text_input("File for Window Rules");
+        let browse = app.find_button("Browse file for Window Rules");
+        let save = app.find_button("Save route for Window Rules");
+
+        assert!(label.size().width > 0.0, "row label collapsed");
+        assert!(field.size().width > 0.0, "destination field collapsed");
+        for (name, element) in [
+            ("label", label),
+            ("Main config badge", badge),
+            ("notice", notice),
+            ("Use main config", use_main),
+            ("destination field", field),
+            ("Browse", browse),
+            ("Save", save),
+        ] {
+            let position = element.absolute_position();
+            let size = element.size();
+            assert!(
+                position.x >= row_position.x - 1.0
+                    && position.x + size.width <= row_position.x + row_size.width + 1.0,
+                "{name} overflows the row horizontally at {width}x{height}: {}..{} in {}..{}",
+                position.x,
+                position.x + size.width,
+                row_position.x,
+                row_position.x + row_size.width
+            );
+            assert!(
+                position.y >= row_position.y - 1.0
+                    && position.y + size.height <= row_position.y + row_size.height + 1.0,
+                "{name} overflows the row vertically at {width}x{height}: {}..{} in {}..{}",
+                position.y,
+                position.y + size.height,
+                row_position.y,
+                row_position.y + row_size.height
+            );
+        }
+        assert!(
+            row_position.x >= 0.0 && row_position.x + row_size.width <= width as f32 + 0.5,
+            "the route row overflows the {width} px window"
+        );
+        assert_route_row_inside_page(&app);
+    }
+
+    app.find_button("Use main config for Window Rules")
+        .invoke_accessible_default_action();
+    settle(250);
+    let routes = app.ui.get_routes();
+    let route = routes
+        .iter()
+        .find(|route| route.section.as_str() == "window_rule")
+        .expect("restored main route");
+    assert!(route.is_main);
+    assert_eq!(route.destination.as_str(), "config.toml");
+    assert!(route.notice.is_empty());
+    assert!(
+        app.find_button_opt("Use main config for Window Rules")
+            .is_none()
+    );
+    let row = file_route_row(&app, "Window Rules");
+    assert!(find_accessible_text(&app, "Main config").is_some());
+    assert!(
+        (row.size().height - base_heights[1]).abs() <= 0.5,
+        "the row did not return to the plain main layout height: {} != {}",
+        row.size().height,
+        base_heights[1]
+    );
+}
+
+#[test]
+fn main_config_route_row_fits_at_minimum_window() {
+    let app = main_route_app("route-main-fit", Some("config.toml"), true);
+    app.click_sidebar("File Routing");
+    settle(250);
+
+    for (width, height) in [(920, 600), (1180, 780)] {
+        set_window_size(&app, width, height);
+        let row = file_route_row(&app, "Window Rules");
+        let row_position = row.absolute_position();
+        let row_size = row.size();
+        let field = app.find_text_input("File for Window Rules");
+        let browse = app.find_button("Browse file for Window Rules");
+        let save = app.find_button("Save route for Window Rules");
+        let badge = row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("Main config")
+            .find_first()
+            .expect("Main config badge");
+        let label = row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("Window Rules")
+            .find_first()
+            .expect("Window Rules label");
+
+        assert!(label.size().width > 0.0, "row label collapsed");
+        assert!(field.size().width > 0.0, "destination field collapsed");
+        assert!(
+            field.absolute_position().x + field.size().width
+                <= row_position.x + row_size.width + 1.0,
+            "destination field overflows the row at {width}x{height}"
+        );
+        for (name, element) in [("badge", badge), ("Browse", browse), ("Save", save)] {
+            let position = element.absolute_position();
+            let size = element.size();
+            assert!(
+                position.x >= row_position.x - 1.0
+                    && position.x + size.width <= row_position.x + row_size.width + 1.0,
+                "{name} overflows the row at {width}x{height}: {}..{} in {}..{}",
+                position.x,
+                position.x + size.width,
+                row_position.x,
+                row_position.x + row_size.width
+            );
+        }
+        assert!(
+            row_position.x >= 0.0 && row_position.x + row_size.width <= width as f32 + 0.5,
+            "the route row overflows the {width} px window"
+        );
+        assert_route_row_inside_page(&app);
+    }
+}
+
+#[test]
+fn main_route_add_survives_a_pending_rule_delete() {
+    let app = main_route_app("route-main-delete-add", Some("config.toml"), true);
+    let original_noctalia =
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+
+    app.click_sidebar("Window Rules");
+    app.find_rule("kitty").invoke_accessible_default_action();
+    settle(250);
+    app.find_button("Delete").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^added$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    assert!(app.ui.get_error_message().is_empty());
+    assert_eq!(app.ui.get_diagnostics().row_count(), 0);
+    let rules_file =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    assert!(!rules_file.contains("match.app_id = \"kitty\""));
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
+        original_noctalia
+    );
+    let main = std::fs::read_to_string(&app.config).unwrap();
+    assert!(main.contains("match.app_id = \"^added$\""));
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 2);
+    assert_eq!(rules.row_data(1).unwrap().title.as_str(), "^added$");
+}
+
+#[test]
+fn startup_rule_discovery_can_ignore_backup_and_load_without_moving_originals() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let original = "[include]\n# keep this note\nfiles = [\"window-rules.toml\"]\n";
+    let orphan = "# a hand-written rule\n[[workspace]]\nname = \"main\"\n";
+    let app = TestApp::with_files(
+        "discovery-startup",
+        original,
+        schema,
+        &[
+            ("window-rules.toml", "[[window_rule]]\nblur = true\n"),
+            ("rules/workspace-rules.toml", orphan),
+            ("layer-rules.toml", "\n"),
+            ("other.toml", "[appearance]\nblur = true\n"),
+        ],
+    );
+    assert!(app.ui.get_discovery_open());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 2);
+    // other.toml is settings-only; it is listed before the orphaned rule file.
+    let other = app.ui.get_discovered_rules().row_data(0).unwrap();
+    assert_eq!(other.path.as_str(), "other.toml");
+    assert!(other.summary.contains("section"));
+    assert_eq!(
+        app.ui
+            .get_discovered_rules()
+            .row_data(1)
+            .unwrap()
+            .path
+            .as_str(),
+        "rules/workspace-rules.toml"
+    );
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_discovery_open());
+    assert!(app.ui.get_discovery_ignored());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    app.find_button("Back up ignored files")
+        .invoke_accessible_default_action();
+    let status = app.ui.get_status_left().to_string();
+    let saved = status.strip_prefix("Copied rule files to ").unwrap();
+    let saved = saved.strip_suffix('.').unwrap();
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(saved).join("rules/workspace-rules.toml"))
+            .unwrap(),
+        orphan
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            app.config
+                .parent()
+                .unwrap()
+                .join("rules/workspace-rules.toml")
+        )
+        .unwrap(),
+        orphan
+    );
+    app.find_button("Review rule files")
+        .invoke_accessible_default_action();
+    app.find_button("Load rules/workspace-rules.toml")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_discovery_open());
+    assert!(!app.ui.get_discovery_ignored());
+    let saved = std::fs::read_to_string(&app.config).unwrap();
+    assert!(saved.contains("# keep this note"));
+    assert!(saved.contains("rules/workspace-rules.toml"));
+    assert!(
+        app.ui
+            .get_raw_content()
+            .contains("rules/workspace-rules.toml")
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            app.config
+                .parent()
+                .unwrap()
+                .join("rules/workspace-rules.toml")
+        )
+        .unwrap(),
+        orphan
+    );
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+}
+
+#[test]
+fn rejected_discovered_rule_include_rolls_back_and_stays_reviewable() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let original = "# keep\n[appearance]\ncorner_radius = 8\n";
+    let app = TestApp::with_files(
+        "discovery-invalid",
+        original,
+        schema,
+        &[("workspace-rules.toml", "[[workspace]]\nname = \"main\"\n")],
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"error","message":"bad workspace","file":"workspace-rules.toml","line":2,"column":1}]}"#,
+    )
+    .unwrap();
+    app.find_button("Load workspace-rules.toml")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_discovery_open());
+    assert!(
+        app.ui
+            .get_discovery_error()
+            .contains("workspace-rules.toml:2:1")
+    );
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_discovery_open());
+}
+
+#[test]
+fn discovered_rule_load_refuses_stale_files_and_unsaved_edits() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let original = "[include]\nfiles = []\n";
+    let app = TestApp::with_files(
+        "discovery-stale",
+        original,
+        schema,
+        &[("workspace-rules.toml", "[[workspace]]\nname = \"main\"\n")],
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("workspace-rules.toml"),
+        "[[workspace]]\nname = \"changed\"\n",
+    )
+    .unwrap();
+    app.ui
+        .invoke_load_discovered_rules("workspace-rules.toml".into());
+    assert!(
+        app.ui
+            .get_discovery_error()
+            .contains("changed since discovery")
+    );
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    app.click_sidebar("File Routing");
+    let field = app.find_text_input("File for Workspace Rules");
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value("pending.toml");
+    assert!(app.ui.get_route_dirty());
+    app.find_button("Review rule files")
+        .invoke_accessible_default_action();
+    app.ui
+        .invoke_load_discovered_rules("workspace-rules.toml".into());
+    assert!(app.ui.get_discovery_error().contains("pending changes"));
+    assert!(app.ui.get_route_dirty());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+}
+
+#[test]
+fn settings_only_discovered_file_loads_and_validates() {
+    let schema = r#"{"version":"test","options":[{"path":"appearance.corner_radius","type":"int","min":0,"max":24,"default":8}]}"#;
+    let original = "[include]\nfiles = []\n";
+    let app = TestApp::with_files(
+        "discovery-settings-only",
+        original,
+        schema,
+        &[("other.toml", "[appearance]\ncorner_radius = 4\n")],
+    );
+    assert!(app.ui.get_discovery_open());
+    let discovered = app.ui.get_discovered_rules();
+    assert_eq!(discovered.row_count(), 1);
+    let row = discovered.row_data(0).unwrap();
+    assert_eq!(row.path.as_str(), "other.toml");
+    assert!(row.summary.contains("section"));
+    assert!(row.loadable);
+
+    app.find_button("Load other.toml")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(app.ui.get_discovery_error().is_empty());
+    let saved = std::fs::read_to_string(&app.config).unwrap();
+    assert!(saved.contains("other.toml"), "{saved}");
+    let value: toml::Value = toml::from_str(&saved).unwrap();
+    assert!(
+        value["include"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_str() == Some("other.toml"))
+    );
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 0);
+}
+
+#[test]
+fn discovery_ignore_persists_across_apps() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let original = "[include]\nfiles = []\n";
+    let rules_a = "[[workspace]]\nname = \"main\"\n";
+    let rules_b = "[[workspace]]\nname = \"main\"\nsmooth = true\n";
+    // The three Apps below share the "discovery-persist" state directory, so
+    // this journey's ignore decisions are the only ones they can read.
+    let rules_file = "discovery-persist-rules.toml";
+    let app = TestApp::with_persisted_ignores(
+        "discovery-persist",
+        original,
+        schema,
+        &[(rules_file, rules_a)],
+    );
+    assert!(app.ui.get_discovery_open());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 1);
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_discovery_ignored());
+    drop(app);
+
+    // Same state manifest and same file content: nothing is listed again.
+    let app = TestApp::with_persisted_ignores(
+        "discovery-persist",
+        original,
+        schema,
+        &[(rules_file, rules_a)],
+    );
+    assert!(!app.ui.get_discovery_open());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 0);
+    drop(app);
+
+    // Edited content no longer matches the stored hash: it is listed again.
+    let app = TestApp::with_persisted_ignores(
+        "discovery-persist",
+        original,
+        schema,
+        &[(rules_file, rules_b)],
+    );
+    assert!(app.ui.get_discovery_open());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 1);
+    assert_eq!(
+        app.ui
+            .get_discovered_rules()
+            .row_data(0)
+            .unwrap()
+            .path
+            .as_str(),
+        rules_file
+    );
+}
+
+#[test]
+fn state_isolation_survives_an_unrelated_test_app() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let original = "[include]\nfiles = []\n";
+    let rules = "[[workspace]]\nname = \"main\"\n";
+    let rules_file = "state-isolation-rules.toml";
+    let app = TestApp::with_persisted_ignores(
+        "state-isolation",
+        original,
+        schema,
+        &[(rules_file, rules)],
+    );
+    assert!(app.ui.get_discovery_open());
+    app.find_button("Ignore for now")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_discovery_ignored());
+    drop(app);
+
+    // Every other journey building an App here must not clear the persisted
+    // ignore state that the next App of this name will read.
+    let unrelated = TestApp::new(
+        "state-isolation-unrelated",
+        "[appearance]\nblur = true\n",
+        r#"{"version":"test","options":[]}"#,
+    );
+    drop(unrelated);
+
+    let app = TestApp::with_persisted_ignores(
+        "state-isolation",
+        original,
+        schema,
+        &[(rules_file, rules)],
+    );
+    assert!(!app.ui.get_discovery_open());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 0);
+}
+
+#[test]
+fn a_leftover_preview_journal_does_not_leak_into_the_next_app() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.rounded_corners", "type": "bool", "default": false}
+        ]
+    }"#;
+    let state = TestApp::reserve_state("preview-journal-leak");
+    let reserved = state.path().to_path_buf();
+    let state_dir = reserved.join("vespera");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        state_dir.join("preview-journal.json"),
+        r#"{"appearance.rounded_corners":{"value":false,"had_override":false}}"#,
+    )
+    .unwrap();
+
+    let app = TestApp::with_reserved_state(
+        state,
+        "[appearance]\nrounded_corners = false\n",
+        schema,
+        &[],
+    );
+    assert_eq!(app.state_root(), reserved);
+    assert!(
+        app.preview_calls().is_empty(),
+        "a fresh App replayed another App's preview journal: {}",
+        app.preview_calls()
+    );
+    assert!(!app.ui.get_status_left().contains("Recovered"));
+}
+
+#[test]
+fn stale_ignore_state_from_a_previous_run_is_not_read() {
+    let schema = r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let rules = "[[workspace]]\nname = \"main\"\n";
+    let rules_file = "stale-run-rules.toml";
+    // A previous run wrote an ignore entry for this relative path. Its state
+    // directory differs by process id and run nonce, so it must not be read.
+    let stale = support::state_root_for_run(
+        "stale-ignore",
+        std::process::id().wrapping_add(1),
+        0x5a17_0000_0000_0001,
+    );
+    std::fs::create_dir_all(stale.join("vespera")).unwrap();
+    std::fs::write(
+        stale.join("vespera").join("discovered.json"),
+        format!(
+            r#"{{"version":1,"ignored":{{"{rules_file}":"{}"}}}}"#,
+            discovery_hash(rules.as_bytes())
+        ),
+    )
+    .unwrap();
+
+    let app = TestApp::with_persisted_ignores(
+        "stale-ignore",
+        "[include]\nfiles = []\n",
+        schema,
+        &[(rules_file, rules)],
+    );
+    assert!(app.ui.get_discovery_open());
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 1);
+}
+
+/// The FNV-1a hash of a file's text, as the discovery ignore manifest stores it.
+fn discovery_hash(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[test]
+fn comment_only_empty_and_hidden_files_are_not_discovered() {
+    let schema = r#"{"version":"test","options":[]}"#;
+    let app = TestApp::with_files(
+        "discovery-skipped",
+        "[include]\nfiles = []\n",
+        schema,
+        &[
+            ("comments.toml", "# a comment\n\n   # indented comment\n"),
+            ("empty.toml", ""),
+            ("whitespace.toml", "   \n\t\n"),
+            (".hidden.toml", "blur = true\n"),
+        ],
+    );
+    assert_eq!(app.ui.get_discovered_rules().row_count(), 0);
+    assert!(!app.ui.get_discovery_open());
+}
+
+#[test]
+fn file_routing_controls_fit_the_minimum_window() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string"}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "file-route-width",
+        "[general]\nmod_key = \"Super\"\n",
+        schema,
+    );
+    app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
+    app.click_sidebar("File Routing");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let field = app.find_text_input("File for Window Rules");
+    assert!(field.size().width >= 120.0);
+    assert!(field.absolute_position().x + field.size().width <= 920.0);
+    let button = app.find_button("Use default for Window Rules");
+    assert!(button.absolute_position().x + button.size().width <= 920.0);
+    let browse = app.find_button("Browse file for Window Rules");
+    assert!(browse.absolute_position().x + browse.size().width <= 920.0);
+}
+
+const WORKSPACE_RULE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "window_rule[].default_workspace", "type": "int_or_string", "min": 1, "max": 64}
+    ]
+}"#;
+
+#[test]
+fn window_rule_default_workspace_edits_as_position_or_name() {
+    let app = TestApp::new(
+        "rule-workspace",
+        "[[window_rule]]\ndefault_workspace = 2\n",
+        WORKSPACE_RULE_SCHEMA,
+    );
+    app.click_sidebar("Window Rules");
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let workspace = app.find_text_input("Default workspace");
+    workspace.mock_single_click(slint::platform::PointerEventButton::Left);
+    workspace.set_accessible_value("3");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("window_rule")
+            .and_then(|rules| rules.get(0))
+            .and_then(|rule| rule.get("default_workspace"))
+            .and_then(toml::Value::as_integer),
+        Some(3)
+    );
+
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    let workspace = app.find_text_input("Default workspace");
+    workspace.mock_single_click(slint::platform::PointerEventButton::Left);
+    workspace.set_accessible_value("web");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("window_rule")
+            .and_then(|rules| rules.get(0))
+            .and_then(|rule| rule.get("default_workspace"))
+            .and_then(toml::Value::as_str),
+        Some("web")
+    );
+}
+
+const KEYBIND_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "keybinds.<name>", "type": "string", "default": ""},
+        {"path": "general.mod_key", "type": "enum", "values": ["Super", "Alt"], "default": "Super"}
+    ]
+}"#;
+
+const KEYBIND_DETAIL_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "keybinds.<name>", "type": "string_or_table", "default": ""},
+        {"path": "keybinds.<name>.action", "type": "string", "default": ""},
+        {"path": "keybinds.<name>.repeat", "type": "bool", "default": false},
+        {"path": "keybinds.<name>.cooldown_ms", "type": "int", "min": 0, "max": 10000, "default": 0},
+        {"path": "general.mod_key", "type": "enum", "values": ["Super", "Alt"], "default": "Super"}
+    ]
+}"#;
+
+const KEYBIND_DETAIL_CONFIG: &str = "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Return\" = \"spawn kitty\"\n\"Super+Q\" = \"close-window\"\n";
+
+const KEYBIND_SEARCH_CONFIG: &str = "[general]\nmod_key = \"Super\"\n\n[include]\nfiles = [\"extra-keys.toml\"]\n\n[keybinds]\n\"Mod+Shift+Q\" = \"spawn kitty\"\n\"Super+X\" = \"close-window\"\n\n[keybinds.\"Super+R\"]\naction = \"focus-next\"\nsubmap = \"resize\"\n";
+
+const KEYBIND_SEARCH_INCLUDE: &str = "[keybinds]\n\"Super+E\" = \"spawn editor\"\n";
+
+const KEYBIND_ONE_CONFIG: &str =
+    "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+S\" = \"spawn solo\"\n";
+
+fn many_keybind_config(count: usize) -> String {
+    let mut config = String::from("[general]\nmod_key = \"Super\"\n\n[keybinds]\n");
+    for index in 0..count {
+        config.push_str(&format!("\"Mod+F{index}\" = \"spawn app{index}\"\n"));
+    }
+    config
+}
+
+#[test]
+fn add_conflicting_keybind_delete_and_save() {
+    let app = TestApp::new(
+        "keybinds",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Return\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    assert!(app.ui.get_keybinds_visible());
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert!(!app.ui.get_keybind_editor_open());
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_editor_is_new());
+    app.type_into("Chord", "Super+T");
+    app.type_into("Action", "spawn foot");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_keybinds().row_count(), 2);
+    assert!(!app.ui.get_keybind_editor_open());
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "");
+    assert!(app.ui.get_dirty());
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "Add keybind should land on Super+T's detail page"
+    );
+
+    back_to_keybinds(&app);
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Mod+Return");
+    app.type_into("Action", "spawn kitty");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 3);
+    assert!(keybinds.iter().any(|binding| binding.conflict));
+
+    back_to_keybinds(&app);
+    open_keybind(&app, "Super+Return");
+    app.find_button("Delete Super+Return")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_keybinds().row_count(), 2);
+    assert!(
+        !app.ui.get_keybind_detail_open(),
+        "deleting a binding should return to the list"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+T").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert_eq!(
+        bindings.get("Mod+Return").and_then(toml::Value::as_str),
+        Some("spawn kitty")
+    );
+    assert!(!bindings.contains_key("Super+Return"));
+}
+
+#[test]
+fn keybind_view_keeps_full_width_after_add() {
+    for (width, height) in [(920, 600), (1180, 780)] {
+        let app = TestApp::new(
+            &format!("keybind-width-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_DETAIL_SCHEMA,
+        );
+        set_window_size(&app, width, height);
+        app.click_sidebar("Keybinds");
+        settle(300);
+        assert!(!app.ui.get_keybind_detail_open(), "expected the list page");
+        assert_keybind_page_widths(&app, width as f32);
+        assert_keybind_browse_geometry(&app);
+        let list_width = keybind_list_scroll(&app).size().width;
+        assert!(
+            (list_width - keybind_viewport_width(width as f32)).abs() <= 1.0,
+            "keybind list width {list_width} != centered viewport {}",
+            keybind_viewport_width(width as f32)
+        );
+
+        add_keybind(&app, "Super+T", "spawn foot");
+        assert!(app.ui.get_dirty());
+        assert!(
+            app.ui.get_keybind_detail_open(),
+            "the added binding should open on the detail page"
+        );
+        assert_eq!(
+            app.ui.get_keybind_breadcrumb().as_str(),
+            "Keybinds / Super+T"
+        );
+        assert_keybind_page_widths(&app, width as f32);
+        assert!(
+            ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow")
+                .next()
+                .is_none(),
+            "the list rows must not be mounted on the detail page"
+        );
+        let detail = keybind_detail_scroll(&app).expect("detail advanced scroll view");
+        let detail_width = detail.size().width;
+        assert!(
+            (detail_width - keybind_viewport_width(width as f32)).abs() <= 1.0,
+            "detail panel width {detail_width} != centered viewport {}",
+            keybind_viewport_width(width as f32)
+        );
+        let detail_right = detail.absolute_position().x + detail_width;
+        assert!(
+            detail_right <= width as f32 + 0.5,
+            "detail panel right edge {detail_right} exceeds window {width}"
+        );
+
+        back_to_keybinds(&app);
+        assert_keybind_page_widths(&app, width as f32);
+        assert_keybind_browse_geometry(&app);
+        let after = keybind_list_scroll(&app).size().width;
+        assert_eq!(
+            list_width, after,
+            "the keybind list width must not change when the dirty header appears"
+        );
+    }
+}
+
+#[test]
+fn keybind_page_shell_and_panel_fill_the_window_at_every_size() {
+    for (width, height) in [
+        (920, 600),
+        (1007, 941),
+        (1180, 780),
+        (1310, 766),
+        (1373, 900),
+        (1600, 900),
+    ] {
+        let app = TestApp::new(
+            &format!("keybind-shell-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_DETAIL_SCHEMA,
+        );
+        set_window_size(&app, width, height);
+        app.click_sidebar("Keybinds");
+        settle(300);
+        assert_keybind_page_widths(&app, width as f32);
+        assert_keybind_browse_geometry(&app);
+        open_keybind(&app, "Super+Return");
+        assert_keybind_page_widths(&app, width as f32);
+        back_to_keybinds(&app);
+
+        add_keybind(&app, "Mod+F5", "spawn --single-instance galculator");
+        assert!(
+            app.ui.get_dirty(),
+            "add did not dirty the header at {width}"
+        );
+        assert!(
+            app.ui.get_keybind_detail_open(),
+            "the added binding should open on the detail page at {width}"
+        );
+        assert_keybind_page_widths(&app, width as f32);
+        let detail_width = keybind_detail_scroll(&app)
+            .expect("detail advanced scroll view")
+            .size()
+            .width;
+        assert!(
+            (detail_width - keybind_viewport_width(width as f32)).abs() <= 1.0,
+            "detail panel width {detail_width} != centered viewport {}",
+            keybind_viewport_width(width as f32)
+        );
+
+        // `main_width` follows `changed width`; a resize while the dirty header
+        // is showing must not leave the page at its old width.
+        app.ui
+            .window()
+            .set_size(slint::PhysicalSize::new(width + 1, height));
+        settle(150);
+        app.ui
+            .window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        settle(250);
+        assert_keybind_page_widths(&app, width as f32);
+        let resized_detail_width = keybind_detail_scroll(&app)
+            .expect("detail advanced scroll view")
+            .size()
+            .width;
+        assert_eq!(
+            resized_detail_width, detail_width,
+            "the detail width changed after a resize at {width}x{height}"
+        );
+
+        // An external change rebuilds the page under the conflict banner. The
+        // width binding must keep the list viewport at its full width.
+        back_to_keybinds(&app);
+        assert_keybind_browse_geometry(&app);
+        let list_width = keybind_list_scroll(&app).size().width;
+        assert!(
+            (list_width - keybind_viewport_width(width as f32)).abs() <= 1.0,
+            "keybind list width {list_width} != centered viewport {}",
+            keybind_viewport_width(width as f32)
+        );
+        std::fs::write(
+            &app.config,
+            format!("{KEYBIND_DETAIL_CONFIG}# external change\n"),
+        )
+        .unwrap();
+        app.ui.invoke_check_files();
+        settle(300);
+        assert!(
+            app.ui.get_external_change_message().contains("config.toml"),
+            "the external edit was not detected at {width}x{height}"
+        );
+        let rebuilt_width = keybind_list_scroll(&app).size().width;
+        assert_eq!(
+            rebuilt_width, list_width,
+            "the keybind list width changed after the external-change rebuild at {width}x{height}"
+        );
+        assert!(
+            (rebuilt_width - keybind_viewport_width(width as f32)).abs() <= 1.0,
+            "rebuilt keybind list width {rebuilt_width} != centered viewport {}",
+            keybind_viewport_width(width as f32)
+        );
+        assert_keybind_page_widths(&app, width as f32);
+        assert_keybind_browse_geometry(&app);
+    }
+}
+
+/// Theme values for the two list panes and the panel gap, mirroring
+/// `Theme.rules-list-width`, `Theme.raw-list-width`, and `Theme.gap-panels`.
+const RULES_LIST_WIDTH: f32 = 320.0;
+const RAW_LIST_WIDTH: f32 = 250.0;
+const PANEL_GAP: f32 = 12.0;
+/// `Theme.raw-gutter-width`, reserved for the raw editor line numbers.
+const RAW_GUTTER_WIDTH: f32 = 48.0;
+
+/// The laid-out width of a named panel element.
+fn panel_width(app: &TestApp, element_id: &str) -> f32 {
+    let handle = ElementHandle::find_by_element_id(&app.ui, element_id)
+        .next()
+        .unwrap_or_else(|| panic!("panel {element_id} not found"));
+    handle.size().width
+}
+
+fn assert_panel_width(app: &TestApp, element_id: &str, expected: f32, context: &str) {
+    let measured = panel_width(app, element_id);
+    assert!(
+        (measured - expected).abs() <= 1.0,
+        "{element_id} width {measured} != {expected} ({context})"
+    );
+}
+
+fn assert_panel_right(app: &TestApp, element_id: &str, expected: f32, context: &str) {
+    let handle = ElementHandle::find_by_element_id(&app.ui, element_id)
+        .next()
+        .unwrap_or_else(|| panic!("panel {element_id} not found"));
+    let right = handle.absolute_position().x + handle.size().width;
+    assert!(
+        (right - expected).abs() <= 1.0,
+        "{element_id} right edge {right} != {expected} ({context})"
+    );
+}
+
+/// The settings page's scroll view: the whole main-column shell.
+fn settings_page_shell(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_id(&app.ui, "AppWindow::settings_scroll")
+        .next()
+        .expect("settings page shell")
+}
+
+/// The first settings group panel on the page, measured by its header row,
+/// which spans the panel's full width.
+fn first_settings_group(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_id(&app.ui, "SettingGroupPanel::group_header")
+        .filter(|element| element.absolute_position().x >= KEYBIND_SHELL_INSET)
+        .min_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .expect("first settings group panel")
+}
+
+/// The page title in the header, not a sidebar or content label with the same
+/// text.
+fn header_page_title(app: &TestApp, title: &str) -> ElementHandle {
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label(title)
+        .find_all()
+        .into_iter()
+        .filter(|element| element.absolute_position().x >= KEYBIND_SHELL_INSET)
+        .min_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+        .unwrap_or_else(|| panic!("header page title {title:?} not found"))
+}
+
+/// The leading section glyph of the page header, inside the main column.
+fn header_section_glyph(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "SectionGlyph")
+        .find(|element| element.absolute_position().x >= KEYBIND_SHELL_INSET)
+        .expect("header section glyph")
+}
+
+/// Asserts the settings shell fills the main column, the content column is
+/// centered at the capped width, and the header starts that same column.
+fn assert_settings_column(app: &TestApp, window_width: f32, title: &str) {
+    let (gutter, content) = content_column(window_width);
+    let column_left = content_left(window_width);
+    let shell = settings_page_shell(app);
+    let shell_position = shell.absolute_position();
+    assert!(
+        (shell_position.x - KEYBIND_SHELL_INSET).abs() <= 1.0,
+        "settings shell x {} != {KEYBIND_SHELL_INSET}",
+        shell_position.x
+    );
+    assert!(
+        (shell.size().width - (window_width - KEYBIND_SHELL_INSET)).abs() <= 1.0,
+        "settings shell width {} != window {window_width} - {KEYBIND_SHELL_INSET}",
+        shell.size().width
+    );
+
+    let group = first_settings_group(app);
+    let group_position = group.absolute_position();
+    assert!(
+        (group_position.x - column_left).abs() <= 1.0,
+        "content column x {} != {column_left}",
+        group_position.x
+    );
+    assert!(
+        (group.size().width - content).abs() <= 1.0,
+        "content column width {} != {content}",
+        group.size().width
+    );
+    assert!(
+        (group_position.x + group.size().width - (window_width - gutter)).abs() <= 1.0,
+        "content column right {} != window {window_width} - gutter {gutter}",
+        group_position.x + group.size().width
+    );
+
+    // The header's section glyph starts the same centered column; the page
+    // title follows it by the glyph width and `Theme.gap-controls`.
+    let glyph = header_section_glyph(app);
+    let glyph_position = glyph.absolute_position();
+    assert!(
+        (glyph_position.x - column_left).abs() <= 1.0,
+        "header title column x {} != {column_left}",
+        glyph_position.x
+    );
+    let title_x = header_page_title(app, title).absolute_position().x;
+    assert!(
+        (title_x - (glyph_position.x + glyph.size().width + HEADER_GLYPH_GAP)).abs() <= 1.0,
+        "page title x {title_x} != header glyph right {} + {HEADER_GLYPH_GAP}",
+        glyph_position.x + glyph.size().width
+    );
+}
+
+/// A panel wraps a nested layout whose maximum width is its content width, so a
+/// stretch binding clamps the cell and the panel shrinks to short content. The
+/// panels take `root.content-inner-width` instead.
+#[test]
+fn keybind_panel_fills_the_page_with_short_content() {
+    for (width, height) in [(920, 600), (1180, 780), (1600, 900)] {
+        let app = TestApp::new(
+            &format!("keybind-panel-width-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_DETAIL_SCHEMA,
+        );
+        set_window_size(&app, width, height);
+        app.click_sidebar("Keybinds");
+        settle(300);
+
+        let expected = content_column(width as f32).1;
+        assert!(
+            app.ui.get_keybinds().row_count() > 0,
+            "the populated state needs rows at {width}x{height}"
+        );
+        assert_panel_width(&app, "AppWindow::keybind-panel", expected, "populated");
+
+        keybind_search(&app, "zzzz");
+        assert!(
+            app.ui.get_keybind_no_matches(),
+            "the query should empty the list at {width}x{height}"
+        );
+        assert_panel_width(&app, "AppWindow::keybind-panel", expected, "no-match");
+    }
+
+    let rules_schema =
+        r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#;
+    let rules = TestApp::new("rule-panel-width", "", rules_schema);
+    set_window_size(&rules, 1180, 780);
+    rules.click_sidebar("Workspace Rules");
+    settle(300);
+    assert_panel_width(
+        &rules,
+        "AppWindow::rule-editor-panel",
+        content_column(1180.0).1 - RULES_LIST_WIDTH - PANEL_GAP,
+        "empty rule list",
+    );
+    // `TestApp` holds the suite's serial lock for its lifetime, so two apps
+    // built in one test would deadlock.
+    drop(rules);
+
+    let raw = TestApp::new("raw-panel-width", "[appearance]\n", SCHEMA);
+    set_window_size(&raw, 1180, 780);
+    raw.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(200);
+    raw.click_sidebar("Raw TOML");
+    settle(300);
+    assert_panel_width(
+        &raw,
+        "AppWindow::raw-editor-panel",
+        content_column(1180.0).1 - RAW_LIST_WIDTH - PANEL_GAP,
+        "empty raw editor",
+    );
+}
+
+/// An Outputs settings page with two configured groups so the first
+/// `SettingGroupPanel` is unambiguous and wide content is present.
+const OUTPUT_GEOMETRY_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+        {"path": "output.<name>.scale", "type": "float", "min": 0.5, "max": 3.0, "default": 1.0},
+        {"path": "output.<name>.mode", "type": "string", "format": "output_mode", "default": "1920x1080"},
+        {"path": "output.<name>.workspaces", "type": "int_or_string_array", "values": ["dynamic"], "min": 1, "max": 64, "default": "dynamic"},
+        {"path": "output.<name>.position", "type": "int_array", "min": -100000, "max": 100000}
+    ]
+}"#;
+
+const OUTPUT_GEOMETRY_CONFIG: &str = "[output.DP-1]\nhdr = \"on\"\nscale = 1.0\nmode = \"1920x1080\"\nworkspaces = [2, \"web\"]\nposition = [0, 0]\n";
+
+fn outputs_geometry_app(name: &str) -> TestApp {
+    let app = TestApp::new(name, OUTPUT_GEOMETRY_CONFIG, OUTPUT_GEOMETRY_SCHEMA);
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name": "DP-1"}, {"name": "HDMI-A-1"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(200);
+    app
+}
+
+/// The reported defect: an external change banner rebuilt the Outputs page and
+/// collapsed its content to a ~340 px strip. The shell fills the main column and
+/// the content column stays centered at the cap, before and after the banner.
+#[test]
+fn settings_page_fills_the_window_with_and_without_an_external_change_banner() {
+    let app = outputs_geometry_app("settings-banner-geometry");
+    for (width, height) in [(920, 600), (1180, 780), (1600, 900), (2000, 900)] {
+        set_window_size(&app, width, height);
+        app.click_sidebar("Outputs");
+        settle(300);
+        if !app.ui.get_external_change_message().is_empty() {
+            app.find_button("Refresh files")
+                .invoke_accessible_default_action();
+            settle(300);
+        }
+        assert!(
+            app.ui.get_external_change_message().is_empty(),
+            "the page should start without a banner at {width}x{height}"
+        );
+        assert_settings_column(&app, width as f32, "Outputs");
+
+        std::fs::write(
+            &app.config,
+            format!("{OUTPUT_GEOMETRY_CONFIG}# external change at {width}x{height}\n"),
+        )
+        .unwrap();
+        app.ui.invoke_check_files();
+        settle(300);
+        assert!(
+            app.ui.get_external_change_message().contains("config.toml"),
+            "the external edit was not detected at {width}x{height}"
+        );
+        assert_settings_column(&app, width as f32, "Outputs");
+    }
+}
+
+/// Adaptivity, not a one-time layout: the centered column follows the window
+/// through a narrow-wide-narrow resize.
+#[test]
+fn settings_page_content_stays_centered_while_the_window_resizes() {
+    let app = outputs_geometry_app("settings-resize");
+    app.click_sidebar("Outputs");
+    settle(300);
+    for (width, height) in [(920, 600), (2000, 900), (1180, 780)] {
+        set_window_size(&app, width, height);
+        settle(300);
+        assert_settings_column(&app, width as f32, "Outputs");
+    }
+}
+
+/// Five Appearance groups so the category strip renders one row of tabs.
+const TAB_STRIP_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8},
+        {"path": "appearance.blur.enabled", "type": "bool", "default": false},
+        {"path": "appearance.shadow.radius", "type": "int", "min": 0, "max": 64, "default": 12},
+        {"path": "appearance.tab_bar.enabled", "type": "bool", "default": true},
+        {"path": "appearance.title_bar.enabled", "type": "bool", "default": true}
+    ]
+}"#;
+
+fn group_tab_titles(app: &TestApp) -> Vec<String> {
+    app.ui
+        .get_groups()
+        .iter()
+        .map(|group| group.title.to_string())
+        .collect()
+}
+
+/// The bottom edge of the header divider: the header body plus the one-pixel
+/// stroke below it. The category strip's top inset starts here.
+fn header_divider_bottom(app: &TestApp) -> f32 {
+    let header = ElementHandle::find_by_element_id(&app.ui, "AppWindow::header_body")
+        .next()
+        .expect("header body");
+    header.absolute_position().y + header.size().height + 1.0
+}
+
+/// The visible banner panel: the smallest `Rectangle` that contains the banner
+/// title text. The banner has no element id, and the title's x/y includes the
+/// panel padding, so the panel is measured instead of the text.
+fn banner_panel(app: &TestApp, title: &str) -> ElementHandle {
+    let label = find_accessible_text(app, title).expect("banner title");
+    let label_position = label.absolute_position();
+    let label_size = label.size();
+    ElementHandle::find_by_element_type_name(&app.ui, "Rectangle")
+        .filter(|rect| {
+            let position = rect.absolute_position();
+            let size = rect.size();
+            position.x <= label_position.x + 0.5
+                && position.x + size.width >= label_position.x + label_size.width - 0.5
+                && position.y <= label_position.y + 0.5
+                && position.y + size.height >= label_position.y + label_size.height - 0.5
+        })
+        .min_by(|a, b| {
+            let area = |element: &ElementHandle| element.size().width * element.size().height;
+            area(a).total_cmp(&area(b))
+        })
+        .expect("banner panel")
+}
+
+/// The strip owns the top inset and the settings content owns the bottom one, so
+/// both sides of a tab row read as `page-padding`.
+#[test]
+fn category_tabs_have_symmetric_vertical_insets() {
+    let app = TestApp::new(
+        "tab-strip-insets",
+        "[appearance]\ncorner_radius = 8\n",
+        TAB_STRIP_SCHEMA,
+    );
+    for (width, height) in [(920, 600), (1180, 780), (1600, 900)] {
+        set_window_size(&app, width, height);
+        app.click_sidebar("Appearance");
+        settle(300);
+
+        let titles = group_tab_titles(&app);
+        assert!(
+            titles.len() >= 5,
+            "expected five Appearance groups at {width}x{height}: {titles:?}"
+        );
+        let first = app.find_group_tab(&titles[0]);
+        let first_position = first.absolute_position();
+        let first_size = first.size();
+        let first_panel_y = first_settings_group(&app).absolute_position().y;
+        let gap_above = first_position.y - header_divider_bottom(&app);
+        let gap_below = first_panel_y - (first_position.y + first_size.height);
+
+        assert!(
+            (gap_above - PAGE_PADDING_MIN).abs() <= 1.0,
+            "tab strip top inset {gap_above} != {PAGE_PADDING_MIN} at {width}x{height}"
+        );
+        assert!(
+            (gap_below - PAGE_PADDING_MIN).abs() <= 1.0,
+            "tab strip bottom inset {gap_below} != {PAGE_PADDING_MIN} at {width}x{height}"
+        );
+        assert!(
+            (gap_above - gap_below).abs() <= 1.0,
+            "tab strip insets are asymmetric at {width}x{height}: {gap_above} / {gap_below}"
+        );
+
+        let expected_left = content_left(width as f32);
+        assert!(
+            (first_position.x - expected_left).abs() <= 1.0,
+            "first tab x {} != centered column {expected_left} at {width}x{height}",
+            first_position.x
+        );
+    }
+
+    // A banner replaces the content's lower inset with a small strip inset so the
+    // tab row never touches it.
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Appearance");
+    settle(300);
+    std::fs::write(
+        &app.config,
+        "[appearance]\ncorner_radius = 8\n# external change\n",
+    )
+    .unwrap();
+    app.ui.invoke_check_files();
+    settle(300);
+    assert!(
+        app.ui.get_external_change_message().contains("config.toml"),
+        "the external edit was not detected"
+    );
+
+    let titles = group_tab_titles(&app);
+    let first = app.find_group_tab(&titles[0]);
+    let first_position = first.absolute_position();
+    let first_size = first.size();
+    let banner = banner_panel(&app, "Config files changed outside Vespera");
+    let banner_position = banner.absolute_position();
+    let banner_size = banner.size();
+    let first_panel_y = first_settings_group(&app).absolute_position().y;
+    let gap_above = first_position.y - header_divider_bottom(&app);
+    let gap_to_banner = banner_position.y - (first_position.y + first_size.height);
+    let gap_below_banner = first_panel_y - (banner_position.y + banner_size.height);
+
+    assert!(
+        (gap_above - PAGE_PADDING_MIN).abs() <= 1.0,
+        "banner state: tab strip top inset {gap_above} != {PAGE_PADDING_MIN}"
+    );
+    assert!(
+        (gap_to_banner - 4.0).abs() <= 1.0 && gap_to_banner > 0.0,
+        "banner state: tab row to banner gap {gap_to_banner} != 4 px"
+    );
+    assert!(
+        (gap_below_banner - PAGE_PADDING_MIN).abs() <= 1.0,
+        "banner state: banner to first panel gap {gap_below_banner} != {PAGE_PADDING_MIN}"
+    );
+
+    let (gutter, content) = content_column(1180.0);
+    assert!(
+        (banner_position.x - content_left(1180.0)).abs() <= 1.0,
+        "banner left {} != centered column {}",
+        banner_position.x,
+        content_left(1180.0)
+    );
+    assert!(
+        ((banner_position.x + banner_size.width) - (1180.0 - gutter)).abs() <= 1.0,
+        "banner right {} != window - gutter {}",
+        banner_position.x + banner_size.width,
+        1180.0 - gutter
+    );
+    assert!(
+        (banner_size.width - content).abs() <= 1.0
+            && banner_size.height > 0.0
+            && banner_position.y >= first_position.y + first_size.height
+            && first_panel_y >= banner_position.y + banner_size.height
+            && banner_position.x + banner_size.width <= 1180.0 + 0.5,
+        "banner overlaps or clips: position {banner_position:?} size {banner_size:?}, panel y {first_panel_y}"
+    );
+
+    app.find_button("Refresh files")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        app.ui.get_external_change_message().is_empty(),
+        "the refresh did not clear the banner"
+    );
+    assert!(
+        find_accessible_text(&app, "Config files changed outside Vespera").is_none(),
+        "the banner stayed mounted after a clean reload"
+    );
+    let titles = group_tab_titles(&app);
+    let first = app.find_group_tab(&titles[0]);
+    let first_position = first.absolute_position();
+    let first_size = first.size();
+    let first_panel_y = first_settings_group(&app).absolute_position().y;
+    let gap_above = first_position.y - header_divider_bottom(&app);
+    let gap_below = first_panel_y - (first_position.y + first_size.height);
+    assert!(
+        (gap_above - PAGE_PADDING_MIN).abs() <= 1.0
+            && (gap_below - PAGE_PADDING_MIN).abs() <= 1.0
+            && (gap_above - gap_below).abs() <= 1.0,
+        "the banner-free insets did not reset: {gap_above} / {gap_below}"
+    );
+    drop(app);
+
+    // A wrapped strip keeps the same insets and stays inside the centered column.
+    let mut options = vec![
+        r#"{"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8}"#
+            .to_string(),
+    ];
+    for group in [
+        "blur",
+        "shadow",
+        "tab_bar",
+        "title_bar",
+        "border",
+        "gaps",
+        "layout",
+        "animation",
+        "effects",
+        "input",
+        "misc",
+        "extra",
+    ] {
+        options.push(format!(
+            r#"{{"path": "appearance.{group}.enabled", "type": "bool", "default": true}}"#
+        ));
+    }
+    let schema = format!(
+        r#"{{"version": "test", "options": [{}]}}"#,
+        options.join(",")
+    );
+    let app = TestApp::new("tab-strip-wrap", "[appearance]\n", &schema);
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Appearance");
+    settle(300);
+
+    let titles = group_tab_titles(&app);
+    assert!(
+        titles.len() >= 12,
+        "expected a wrapping strip at 920x600: {titles:?}"
+    );
+    let tabs: Vec<ElementHandle> = titles
+        .iter()
+        .map(|title| app.find_group_tab(title))
+        .collect();
+    let row_top = tabs
+        .iter()
+        .map(|tab| tab.absolute_position().y)
+        .fold(f32::MAX, f32::min);
+    let last_row_top = tabs
+        .iter()
+        .map(|tab| tab.absolute_position().y)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        last_row_top > row_top,
+        "the tab strip did not wrap at 920x600"
+    );
+
+    let row_height = tabs[0].size().height;
+    let first_panel_y = first_settings_group(&app).absolute_position().y;
+    let gap_above = row_top - header_divider_bottom(&app);
+    let gap_below = first_panel_y - (last_row_top + row_height);
+    assert!(
+        (gap_above - PAGE_PADDING_MIN).abs() <= 1.0,
+        "wrapped strip top inset {gap_above} != {PAGE_PADDING_MIN}"
+    );
+    assert!(
+        (gap_below - PAGE_PADDING_MIN).abs() <= 1.0,
+        "wrapped strip bottom inset {gap_below} != {PAGE_PADDING_MIN}"
+    );
+    assert!(
+        (gap_above - gap_below).abs() <= 1.0,
+        "wrapped strip insets are asymmetric: {gap_above} / {gap_below}"
+    );
+
+    let left = content_left(920.0);
+    let right = left + content_column(920.0).1;
+    for tab in tabs
+        .iter()
+        .filter(|tab| (tab.absolute_position().y - last_row_top).abs() <= 0.5)
+    {
+        let position = tab.absolute_position();
+        assert!(
+            position.x >= left - 1.0 && position.x + tab.size().width <= right + 1.0,
+            "last-row tab at {}..{} escaped the content column {left}..{right}",
+            position.x,
+            position.x + tab.size().width
+        );
+    }
+}
+
+/// Guard for the reported regression class: under the external-change banner
+/// the first Outputs group must keep the full centered width instead of
+/// clamping to its own content.
+#[test]
+fn outputs_group_does_not_clamp_to_content_under_the_external_banner() {
+    let app = outputs_geometry_app("settings-banner-outputs-group");
+    set_window_size(&app, 1600, 900);
+    app.click_sidebar("Outputs");
+    settle(300);
+    std::fs::write(
+        &app.config,
+        format!("{OUTPUT_GEOMETRY_CONFIG}# external change\n"),
+    )
+    .unwrap();
+    app.ui.invoke_check_files();
+    settle(300);
+    assert!(
+        app.ui.get_external_change_message().contains("config.toml"),
+        "the external edit was not detected"
+    );
+
+    let (gutter, content) = content_column(1600.0);
+    let group = first_settings_group(&app);
+    let group_width = group.size().width;
+    assert!(
+        group_width >= 1000.0,
+        "the first setting group clamped to {group_width} px, expected at least 1000"
+    );
+    assert!(
+        (group_width - content).abs() <= 1.0,
+        "the first setting group width {group_width} != centered content {content}"
+    );
+    let right = group.absolute_position().x + group_width;
+    assert!(
+        (right - (1600.0 - gutter)).abs() <= 1.0,
+        "the first setting group right edge {right} != window 1600 - gutter {gutter}"
+    );
+}
+
+/// Keybind, rule editor, and raw editor panels also live in the centered
+/// column: capped at the content width and right-aligned at `window - gutter`.
+#[test]
+fn keybinds_and_rules_panels_stay_inside_the_centered_column() {
+    for (width, height) in [(920, 600), (1600, 900), (2000, 900)] {
+        let (gutter, content) = content_column(width as f32);
+        let right = width as f32 - gutter;
+
+        let keybinds = TestApp::new(
+            &format!("centered-keybind-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_DETAIL_SCHEMA,
+        );
+        set_window_size(&keybinds, width, height);
+        keybinds.click_sidebar("Keybinds");
+        settle(300);
+        assert_panel_width(
+            &keybinds,
+            "AppWindow::keybind-panel",
+            content,
+            "keybind panel",
+        );
+        assert_panel_right(
+            &keybinds,
+            "AppWindow::keybind-panel",
+            right,
+            "keybind panel",
+        );
+        drop(keybinds);
+
+        let rules = TestApp::new(
+            &format!("centered-rules-{width}x{height}"),
+            "",
+            r#"{"version":"test","options":[{"path":"workspace[].name","type":"string"}]}"#,
+        );
+        set_window_size(&rules, width, height);
+        rules.click_sidebar("Workspace Rules");
+        settle(300);
+        assert_panel_width(
+            &rules,
+            "AppWindow::rule-editor-panel",
+            content - RULES_LIST_WIDTH - PANEL_GAP,
+            "rule editor panel",
+        );
+        assert_panel_right(
+            &rules,
+            "AppWindow::rule-editor-panel",
+            right,
+            "rule editor panel",
+        );
+        drop(rules);
+
+        let raw = TestApp::new(
+            &format!("centered-raw-{width}x{height}"),
+            "[appearance]\n",
+            SCHEMA,
+        );
+        set_window_size(&raw, width, height);
+        raw.find_button("Advanced")
+            .invoke_accessible_default_action();
+        settle(200);
+        raw.click_sidebar("Raw TOML");
+        settle(300);
+        assert_panel_width(
+            &raw,
+            "AppWindow::raw-editor-panel",
+            content - RAW_LIST_WIDTH - PANEL_GAP,
+            "raw editor panel",
+        );
+        assert_panel_right(
+            &raw,
+            "AppWindow::raw-editor-panel",
+            right,
+            "raw editor panel",
+        );
+    }
+}
+
+#[test]
+fn dirty_header_controls_fit_and_save_at_the_minimum_window() {
+    let app = TestApp::new(
+        "keybind-header-minimum",
+        KEYBIND_DETAIL_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
+    settle(300);
+    app.click_sidebar("Keybinds");
+    settle(300);
+    add_keybind(&app, "Super+T", "spawn foot");
+    assert!(app.ui.get_dirty());
+
+    let page_top = keybind_page_shell(&app).absolute_position().y;
+    for label in ["Undo", "Redo", "Discard", "Save config", "Advanced"] {
+        let button = app.find_button(label);
+        let right = button.absolute_position().x + button.size().width;
+        let bottom = button.absolute_position().y + button.size().height;
+        assert!(
+            right <= 920.0,
+            "{label} overflows the minimum window: right edge {right}"
+        );
+        assert!(
+            bottom <= page_top + 0.5,
+            "{label} is clipped or overlaps the page: bottom {bottom}, page top {page_top}"
+        );
+    }
+
+    let save = app.find_button("Save config");
+    assert_eq!(save.accessible_label().as_deref(), Some("Save config"));
+    let visible_save = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label("Save")
+        .find_first()
+        .expect("the compact header should show Save instead of Save config");
+    let visible_right = visible_save.absolute_position().x + visible_save.size().width;
+    assert!(
+        visible_right <= 920.0,
+        "compact Save label overflows the minimum window: right edge {visible_right}"
+    );
+
+    save.invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty(), "Save did not clear the pending edits");
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|keybinds| keybinds.get("Super+T"))
+            .and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+}
+
+/// Restart-required, a route draft, and a field draft together: six action
+/// buttons plus the restart badge (seven header controls) must still fit in one
+/// wrapped action row without clipping or overlapping the page.
+#[test]
+fn combined_header_state_fits_at_the_minimum_window() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "general.xwayland", "type": "bool", "default": true},
+            {"path": "appearance.rounded_corners", "type": "bool", "default": false},
+            {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "header-combined",
+        "[general]\nxwayland = true\n\n[appearance]\nrounded_corners = false\n",
+        schema,
+    );
+    set_window_size(&app, 920, 600);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(200);
+    // Draft the route while nothing is pending: route drafts stay editable, so
+    // drafting first is the reachable order for this combined dirty state.
+    app.click_sidebar("File Routing");
+    settle(250);
+    let route = app.find_text_input("File for Appearance");
+    route.mock_single_click(slint::platform::PointerEventButton::Left);
+    route.set_accessible_value("sections/appearance.toml");
+    settle(300);
+    assert!(app.ui.get_route_dirty(), "the route draft was not pending");
+    assert!(!app.ui.get_dirty());
+
+    app.click_sidebar("General");
+    settle(250);
+    app.find_switch("XWayland")
+        .invoke_accessible_default_action();
+    settle(200);
+    assert!(
+        app.ui.get_restart_needed(),
+        "the restart-required badge did not appear"
+    );
+
+    app.click_sidebar("Appearance");
+    settle(250);
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    settle(200);
+    assert!(app.ui.get_dirty(), "the field edit was not pending");
+
+    app.click_sidebar("File Routing");
+    settle(300);
+    assert!(app.ui.get_route_dirty(), "the route draft was lost");
+    assert!(app.ui.get_dirty(), "the field edit was lost");
+    assert!(app.ui.get_restart_needed());
+
+    let page_top = route_page_shell(&app).absolute_position().y;
+    let buttons: Vec<ElementHandle> =
+        ElementHandle::find_by_element_type_name(&app.ui, "ToolButton")
+            .filter(|button| button.absolute_position().y < page_top)
+            .collect();
+    assert_eq!(buttons.len(), 6, "expected six header action buttons");
+    let restart = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label("Restart required")
+        .find_first()
+        .expect("the restart-required badge should be in the header");
+    let restart_position = restart.absolute_position();
+    let restart_right = restart_position.x + restart.size().width;
+    assert!(
+        restart_right <= 920.0,
+        "the restart-required badge overflows the minimum window: right edge {restart_right}"
+    );
+    let title = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label(app.ui.get_page_title().as_str())
+        .match_predicate(|element| element.absolute_position().x >= KEYBIND_SHELL_INSET)
+        .find_first()
+        .expect("the page title should be in the header");
+    let title_top = title.absolute_position().y;
+    let title_bottom = title_top + title.size().height;
+    assert!(
+        restart_position.y >= title_top - 0.5
+            && restart_position.y + restart.size().height <= title_bottom + 0.5,
+        "the restart-required badge ({:?}) does not share the title row ({title_top}..{title_bottom})",
+        (
+            restart_position.y,
+            restart_position.y + restart.size().height
+        )
+    );
+
+    for element in buttons.iter().chain(std::iter::once(&restart)) {
+        let right = element.absolute_position().x + element.size().width;
+        assert!(
+            right <= 920.0,
+            "header control {:?} overflows the minimum window: right edge {right}",
+            element.accessible_label()
+        );
+    }
+
+    let row = buttons[0].absolute_position().y;
+    for button in &buttons {
+        assert!(
+            (button.absolute_position().y - row).abs() <= 0.5,
+            "{:?} sits on a different action row",
+            button.accessible_label()
+        );
+        let bottom = button.absolute_position().y + button.size().height;
+        assert!(
+            bottom <= page_top + 0.5,
+            "{:?} is clipped by the page: bottom {bottom}, page top {page_top}",
+            button.accessible_label()
+        );
+    }
+    assert!(
+        restart.absolute_position().y < row,
+        "the restart badge should sit in the title row above the wrapped action row"
+    );
+
+    let shell = route_page_shell(&app);
+    let shell_bottom = shell.absolute_position().y + shell.size().height;
+    assert!(
+        shell_bottom <= 600.5,
+        "the routing page extends below the window: {shell_bottom}"
+    );
+    let input = app.find_text_input("File for Appearance");
+    let input_bottom = input.absolute_position().y + input.size().height;
+    assert!(
+        input_bottom <= 600.5,
+        "the route input was pushed below the window: {input_bottom}"
+    );
+    assert!(
+        input.absolute_position().x + input.size().width <= 920.0,
+        "the route input overflows the minimum window"
+    );
+}
+
+#[test]
+fn pending_add_and_rename_keep_the_advanced_detail_panel() {
+    for (width, height) in [(1180, 780), (920, 600)] {
+        let app = TestApp::new(
+            &format!("keybind-detail-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_DETAIL_SCHEMA,
+        );
+        set_window_size(&app, width, height);
+        assert_eq!(
+            logical_window_size(&app),
+            (width as f32, height as f32),
+            "the geometry journey needs the component laid out at {width}x{height}"
+        );
+        app.click_sidebar("Keybinds");
+        settle(300);
+        open_keybind(&app, "Super+Return");
+        back_to_keybinds(&app);
+
+        add_keybind(&app, "Mod+F5", "spawn --single-instance galculator");
+        assert_pending_keybind_detail(&app, "Mod+F5");
+
+        app.find_button("Change chord")
+            .invoke_accessible_default_action();
+        settle(200);
+        app.type_into("Chord", "Mod+F6");
+        app.find_button("Rename binding")
+            .invoke_accessible_default_action();
+        settle(400);
+        assert_pending_keybind_detail(&app, "Mod+F6");
+    }
+}
+
+#[test]
+fn saved_keybind_keeps_advanced_fields_and_clears_the_pending_hint() {
+    let app = TestApp::new(
+        "keybind-saved-detail",
+        KEYBIND_DETAIL_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1180, 780));
+    settle(300);
+    app.click_sidebar("Keybinds");
+    settle(300);
+    add_keybind(&app, "Super+T", "spawn foot");
+    assert!(
+        app.ui
+            .get_keybind_detail_hint()
+            .as_str()
+            .starts_with("Pending binding for Super+T.")
+    );
+
+    app.find_switch("Repeat").invoke_accessible_default_action();
+    let cooldown = app.find_text_input("Cooldown");
+    cooldown.mock_single_click(slint::platform::PointerEventButton::Left);
+    cooldown.set_accessible_value("250");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    settle(300);
+    assert!(
+        app.ui
+            .get_keybind_detail_hint()
+            .as_str()
+            .starts_with("Pending binding for Super+T.")
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_dirty());
+
+    let hint = app.ui.get_keybind_detail_hint();
+    assert!(
+        !hint.contains("Pending binding"),
+        "saved binding still reports a pending hint: {hint:?}"
+    );
+    assert!(!hint.is_empty());
+    app.find_group_header("Advanced · Super+T");
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(true),
+        "the saved Repeat value was not shown"
+    );
+    assert_eq!(
+        app.find_text_input("Cooldown")
+            .accessible_value()
+            .as_deref(),
+        Some("250"),
+        "the saved Cooldown value was not shown"
+    );
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let keybind = saved
+        .get("keybinds")
+        .and_then(|keybinds| keybinds.get("Super+T"))
+        .unwrap();
+    assert_eq!(
+        keybind.get("repeat").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        keybind.get("cooldown_ms").and_then(toml::Value::as_integer),
+        Some(250)
+    );
+}
+
+#[test]
+fn keybinds_list_shows_every_row_and_detail_shows_the_binding_summary() {
+    let app = TestApp::new(
+        "keybind-no-selection",
+        &many_keybind_config(12),
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    assert_eq!(
+        logical_window_size(&app),
+        (1180.0, 780.0),
+        "the geometry journey needs the component laid out at 1180x780"
+    );
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    // List page: every binding is listed, no detail pane and no placeholder.
+    assert!(!app.ui.get_keybind_detail_open());
+    assert_eq!(app.ui.get_groups().row_count(), 0);
+    assert!(app.ui.get_keybind_detail_hint().is_empty());
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+    assert!(app.find_button_opt("Back to keybinds").is_none());
+    assert!(app.find_button_opt("New keybind").is_some());
+    assert!(app.find_text_input_opt("Search keybinds").is_some());
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("This binding has no advanced options.")
+            .find_first()
+            .is_none(),
+        "the detail placeholder must not be mounted on the list page"
+    );
+    assert_eq!(app.ui.get_keybinds().row_count(), 12);
+    assert!(
+        ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow").count() > 0,
+        "the list page should render binding rows"
+    );
+    let list = keybind_list_scroll(&app);
+    let (_, window_height) = logical_window_size(&app);
+    assert!(list.size().height > 0.0);
+    assert!(
+        list.absolute_position().y + list.size().height <= window_height + 0.5,
+        "the browse list extends below the window"
+    );
+    assert_keybind_browse_geometry(&app);
+
+    let first = ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow")
+        .next()
+        .expect("first keybind row");
+    let before = first.absolute_position().y;
+    list.scroll(0.0, -120.0);
+    settle(100);
+    let after = first.absolute_position().y;
+    assert!(
+        after < before - 1.0,
+        "the browse list did not scroll ({before} -> {after})"
+    );
+    list.scroll(0.0, -10_000.0);
+    settle(150);
+    keybind_row(&app, "Mod+F11");
+    list.scroll(0.0, 10_000.0);
+    settle(150);
+    keybind_row(&app, "Mod+F0");
+
+    // Detail page: opening one row shows its summary and advanced fields.
+    open_keybind(&app, "Mod+F0");
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Mod+F0"
+    );
+    assert!(app.ui.get_keybind_detail_hint().contains("Mod+F0"));
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("spawn app0")
+            .find_first()
+            .is_some(),
+        "the detail page should show the binding's action summary"
+    );
+    assert!(
+        app.ui.get_groups().row_count() > 0,
+        "the detail page should show the advanced fields"
+    );
+    assert!(
+        keybind_detail_scroll(&app).is_some(),
+        "the detail page should show its advanced scroll"
+    );
+    assert!(app.find_button_opt("Back to keybinds").is_some());
+    assert!(app.find_button_opt("New keybind").is_none());
+    assert!(app.find_text_input_opt("Search keybinds").is_none());
+
+    back_to_keybinds(&app);
+    keybind_search(&app, "app9");
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 12 bindings"
+    );
+    app.find_button("Clear keybind search")
+        .invoke_accessible_default_action();
+    settle(150);
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+}
+
+#[test]
+fn keybind_search_matches_chord_action_source_and_submap_case_insensitively() {
+    let app = TestApp::with_files(
+        "keybind-search-fields",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    assert_eq!(app.ui.get_keybinds().row_count(), 4);
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+    assert_eq!(app.ui.get_keybind_query().as_str(), "");
+
+    keybind_search(&app, "MOD+SHIFT");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 4 bindings"
+    );
+    assert_eq!(
+        app.ui.get_keybinds().row_data(0).unwrap().chord.as_str(),
+        "Mod+Shift+Q"
+    );
+
+    keybind_search(&app, "kitty");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert_eq!(
+        app.ui.get_keybinds().row_data(0).unwrap().action.as_str(),
+        "spawn kitty"
+    );
+
+    keybind_search(&app, "extra-keys");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    let included = app.ui.get_keybinds().row_data(0).unwrap();
+    assert_eq!(included.chord.as_str(), "Super+E");
+    assert!(
+        included.source.contains("extra-keys.toml"),
+        "unexpected include source: {}",
+        included.source
+    );
+
+    keybind_search(&app, "RESIZE");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    let submap = app.ui.get_keybinds().row_data(0).unwrap();
+    assert_eq!(submap.chord.as_str(), "Super+R");
+    assert_eq!(submap.submap.as_str(), "resize");
+
+    keybind_search(&app, "spawn");
+    assert_eq!(app.ui.get_keybinds().row_count(), 2);
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "2 of 4 bindings"
+    );
+    app.find_button("Clear keybind search")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "");
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+    assert_eq!(app.ui.get_keybinds().row_count(), 4);
+}
+
+#[test]
+fn keybind_search_summary_uses_the_singular_for_one_binding() {
+    let app = TestApp::new(
+        "keybind-search-singular",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    keybind_search(&app, "solo");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 1 binding"
+    );
+}
+
+#[test]
+fn keybind_search_no_matches_shows_the_empty_state_and_clears() {
+    let app = TestApp::with_files(
+        "keybind-search-no-match",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    keybind_search(&app, "no-such-binding");
+    assert!(app.ui.get_keybind_no_matches());
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+    assert_eq!(
+        ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow").count(),
+        0,
+        "no rows should render for a missing query"
+    );
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "0 of 4 bindings"
+    );
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("No keybinds match this search.")
+            .find_first()
+            .is_some(),
+        "the no-match empty state should be shown"
+    );
+
+    let clear = app.find_button("Clear keybind search");
+    let (window_width, window_height) = logical_window_size(&app);
+    assert!(
+        clear.absolute_position().x + clear.size().width <= window_width + 0.5
+            && clear.absolute_position().y + clear.size().height <= window_height + 0.5,
+        "the Clear keybind search control is outside the window"
+    );
+    clear.invoke_accessible_default_action();
+    settle(250);
+
+    assert!(!app.ui.get_keybind_no_matches());
+    assert_eq!(app.ui.get_keybind_query().as_str(), "");
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+    assert_eq!(app.ui.get_keybinds().row_count(), 4);
+    assert!(
+        ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow").count() > 0,
+        "clearing the query should restore the rows"
+    );
+}
+
+#[test]
+fn keybind_query_with_zero_bindings_shows_the_empty_configuration_state() {
+    let app = TestApp::new(
+        "keybind-zero-query",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+    assert!(
+        find_accessible_text(&app, "No keybinds in the merged configuration.").is_some(),
+        "the empty configuration message should be shown"
+    );
+
+    keybind_search(&app, "anything");
+    assert!(
+        !app.ui.get_keybind_no_matches(),
+        "an empty configuration must not enter the search no-match state"
+    );
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+    assert!(
+        find_accessible_text(&app, "No keybinds in the merged configuration.").is_some(),
+        "the empty configuration message should survive a query"
+    );
+    assert!(
+        find_accessible_text(&app, "No keybinds match this search.").is_none(),
+        "the search no-match state must not replace the empty configuration state"
+    );
+    assert!(
+        app.find_button_opt("Clear search").is_none(),
+        "the no-match Clear search control must not be mounted"
+    );
+}
+
+#[test]
+fn keybind_detail_survives_filtering_and_back_shows_the_filtered_rows() {
+    let app = TestApp::with_files(
+        "keybind-search-detail",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Super+R");
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+R"
+    );
+    assert_eq!(app.ui.get_keybind_detail_chord().as_str(), "Super+R");
+    assert_eq!(app.ui.get_keybind_detail_action().as_str(), "focus-next");
+    assert!(
+        app.ui.get_keybind_detail_source().contains("config.toml"),
+        "unexpected detail source: {}",
+        app.ui.get_keybind_detail_source()
+    );
+    assert_eq!(app.ui.get_keybind_detail_submap().as_str(), "resize");
+    assert!(app.find_button_opt("Delete Super+R").is_some());
+
+    set_keybind_query(&app, "kitty");
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "filtering must keep the detail page open"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+R"
+    );
+    assert!(
+        find_accessible_text(&app, "Super+R").is_some(),
+        "the detail page lost its chord"
+    );
+    assert!(
+        find_accessible_text(&app, "focus-next").is_some(),
+        "the detail page lost its action"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "config.toml").is_some(),
+        "the detail page lost its source"
+    );
+    assert!(
+        find_accessible_text(&app, "Submap · resize").is_some(),
+        "the detail page lost its submap line"
+    );
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 4 bindings"
+    );
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+
+    back_to_keybinds(&app);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "kitty");
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 4 bindings"
+    );
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    keybind_row(&app, "Mod+Shift+Q");
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_type_name("KeybindRow")
+            .match_predicate(|element| {
+                element
+                    .accessible_label()
+                    .is_some_and(|label| label.starts_with("Super+R · "))
+            })
+            .find_first()
+            .is_none(),
+        "the filtered list should not show the unfiltered binding"
+    );
+}
+
+#[test]
+fn keybind_change_action_keeps_the_active_filter_and_drops_a_non_matching_row() {
+    let app = TestApp::with_files(
+        "keybind-filter-change-action",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    keybind_search(&app, "kitty");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 4 bindings"
+    );
+    open_keybind(&app, "Mod+Shift+Q");
+    assert_eq!(app.ui.get_keybind_detail_action().as_str(), "spawn kitty");
+
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    app.click_action("close-window");
+    settle(300);
+
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "the detail page should stay open after the action change"
+    );
+    assert_eq!(
+        app.ui.get_keybind_query().as_str(),
+        "kitty",
+        "a successful action change must keep the active filter"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Mod+Shift+Q"
+    );
+    assert_eq!(app.ui.get_keybind_detail_action().as_str(), "close-window");
+
+    back_to_keybinds(&app);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "kitty");
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "0 of 4 bindings"
+    );
+    assert!(app.ui.get_keybind_no_matches());
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+    assert_eq!(
+        ElementHandle::find_by_element_type_name(&app.ui, "KeybindRow").count(),
+        0,
+        "the edited row no longer matches the query and must disappear"
+    );
+    assert!(
+        find_accessible_text(&app, "No keybinds match this search.").is_some(),
+        "the filtered-empty state should be shown"
+    );
+}
+
+#[test]
+fn keybind_search_and_detail_reset_on_section_change_and_refresh() {
+    let app = TestApp::with_files(
+        "keybind-search-reset",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    keybind_search(&app, "spawn");
+    open_keybind(&app, "Mod+Shift+Q");
+    app.click_sidebar("General");
+    settle(250);
+    app.click_sidebar("Keybinds");
+    settle(300);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "");
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+    assert!(!app.ui.get_keybind_detail_open());
+    assert_eq!(app.ui.get_keybinds().row_count(), 4);
+
+    keybind_search(&app, "spawn");
+    open_keybind(&app, "Mod+Shift+Q");
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(400);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "");
+    assert_eq!(app.ui.get_keybind_filter_summary().as_str(), "");
+    assert!(!app.ui.get_keybind_detail_open());
+    assert_eq!(app.ui.get_keybinds().row_count(), 4);
+}
+
+#[test]
+fn keybind_detail_shows_breadcrumb_action_source_and_submap() {
+    let app = TestApp::with_files(
+        "keybind-detail-summary",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    assert!(!app.ui.get_keybind_detail_open());
+    assert_eq!(app.ui.get_groups().row_count(), 0);
+    assert!(app.ui.get_keybind_detail_hint().is_empty());
+    assert!(keybind_detail_scroll(&app).is_none());
+    assert!(app.find_button_opt("Back to keybinds").is_none());
+    assert!(app.find_text_input_opt("Search keybinds").is_some());
+
+    open_keybind(&app, "Mod+Shift+Q");
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Mod+Shift+Q"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "spawn kitty").is_some(),
+        "the detail page should show the action"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "config.toml").is_some(),
+        "the detail page should show the binding's source"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "Submap ·").is_none(),
+        "a binding without a submap must not show a submap line"
+    );
+    assert!(app.ui.get_groups().row_count() > 0);
+    assert!(keybind_detail_scroll(&app).is_some());
+    assert!(app.find_button_opt("Back to keybinds").is_some());
+    assert!(app.find_button_opt("New keybind").is_none());
+    assert!(app.find_text_input_opt("Search keybinds").is_none());
+
+    back_to_keybinds(&app);
+    open_keybind(&app, "Super+R");
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+R"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "focus-next").is_some(),
+        "the detail page should show the submap binding's action"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "Submap · resize").is_some(),
+        "the detail page should show the submap line"
+    );
+}
+
+#[test]
+fn add_keybind_opens_the_new_detail_page_and_back_lists_the_row() {
+    let app = TestApp::new(
+        "keybind-add-detail",
+        KEYBIND_DETAIL_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    add_keybind(&app, "Super+T", "spawn foot");
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+T"
+    );
+    assert!(app.ui.get_groups().row_count() > 0);
+    assert!(keybind_detail_scroll(&app).is_some());
+    assert!(app.find_button_opt("New keybind").is_none());
+    assert!(app.find_text_input_opt("Search keybinds").is_none());
+
+    back_to_keybinds(&app);
+    assert_eq!(app.ui.get_keybinds().row_count(), 3);
+    keybind_row(&app, "Super+T");
+    assert!(app.find_text_input_opt("Search keybinds").is_some());
+}
+
+#[test]
+fn keybind_add_and_rename_keep_the_current_filter() {
+    let app = TestApp::with_files(
+        "keybind-filter-add-rename",
+        KEYBIND_SEARCH_CONFIG,
+        KEYBIND_DETAIL_SCHEMA,
+        &[("extra-keys.toml", KEYBIND_SEARCH_INCLUDE)],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    keybind_search(&app, "spawn");
+    assert_eq!(app.ui.get_keybinds().row_count(), 2);
+    add_keybind(&app, "Super+T", "spawn tux");
+    assert_eq!(
+        app.ui.get_keybind_query().as_str(),
+        "spawn",
+        "a successful add must keep the active filter"
+    );
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "3 of 5 bindings"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+T"
+    );
+
+    back_to_keybinds(&app);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "spawn");
+    assert_eq!(app.ui.get_keybinds().row_count(), 3);
+    keybind_row(&app, "Super+T");
+
+    open_keybind(&app, "Super+T");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+Shift+T");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.ui.get_keybind_query().as_str(),
+        "spawn",
+        "a successful rename must keep the active filter"
+    );
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "3 of 5 bindings"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+Shift+T"
+    );
+
+    back_to_keybinds(&app);
+    assert_eq!(app.ui.get_keybind_query().as_str(), "spawn");
+    assert_eq!(app.ui.get_keybinds().row_count(), 3);
+    keybind_row(&app, "Super+Shift+T");
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_type_name("KeybindRow")
+            .match_predicate(|element| {
+                element
+                    .accessible_label()
+                    .is_some_and(|label| label.starts_with("Super+T · "))
+            })
+            .find_first()
+            .is_none(),
+        "the old chord should not remain after the rename"
+    );
+}
+
+#[test]
+fn keybind_detail_without_advanced_options_shows_the_message_without_a_panel() {
+    for (width, height) in [(920, 600), (1180, 780)] {
+        let app = TestApp::new(
+            &format!("keybind-no-advanced-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_SCHEMA,
+        );
+        set_window_size(&app, width, height);
+        app.click_sidebar("Keybinds");
+        settle(300);
+
+        open_keybind(&app, "Super+Return");
+        assert_eq!(
+            app.ui.get_keybind_breadcrumb().as_str(),
+            "Keybinds / Super+Return"
+        );
+        assert_eq!(app.ui.get_groups().row_count(), 0);
+        assert!(
+            keybind_detail_scroll(&app).is_none(),
+            "no advanced panel should be mounted without advanced options"
+        );
+        let message = find_accessible_text(&app, "This binding has no advanced options.")
+            .expect("the no-advanced-options message should be shown");
+        let (window_width, window_height) = logical_window_size(&app);
+        let position = message.absolute_position();
+        let size = message.size();
+        assert!(
+            position.x + size.width <= window_width + 0.5
+                && position.y + size.height <= window_height + 0.5,
+            "the no-advanced-options message is outside {width}x{height}: {}..{}, {}..{}",
+            position.x,
+            position.x + size.width,
+            position.y,
+            position.y + size.height
+        );
+    }
+}
+
+#[test]
+fn keybind_detail_page_stays_inside_the_window_at_minimum_sizes() {
+    for (width, height) in [(920, 600), (1180, 780)] {
+        let app = TestApp::new(
+            &format!("keybind-detail-geometry-{width}x{height}"),
+            KEYBIND_DETAIL_CONFIG,
+            KEYBIND_DETAIL_SCHEMA,
+        );
+        set_window_size(&app, width, height);
+        app.click_sidebar("Keybinds");
+        settle(300);
+
+        assert_keybind_page_widths(&app, width as f32);
+        assert_keybind_browse_geometry(&app);
+        let list_shell_width = keybind_page_shell(&app).size().width;
+
+        open_keybind(&app, "Super+Return");
+        assert_eq!(
+            keybind_page_shell(&app).size().width,
+            list_shell_width,
+            "the shell width changed when opening the detail page at {width}x{height}"
+        );
+        assert_keybind_page_widths(&app, width as f32);
+
+        let page = keybind_page_shell(&app);
+        let page_bottom = page.absolute_position().y + page.size().height;
+        assert!(
+            page_bottom <= height as f32 + 0.5,
+            "the detail page extends below the window at {width}x{height}: {page_bottom}"
+        );
+        let detail = keybind_detail_scroll(&app).expect("detail advanced scroll view");
+        let detail_bottom = detail.absolute_position().y + detail.size().height;
+        assert!(
+            detail_bottom <= height as f32 + 0.5,
+            "the advanced scroll extends below the window at {width}x{height}: {detail_bottom}"
+        );
+        let page_top = page.absolute_position().y;
+        for button in ElementHandle::find_by_element_type_name(&app.ui, "ToolButton")
+            .filter(|button| button.absolute_position().y >= page_top - 0.5)
+        {
+            let bottom = button.absolute_position().y + button.size().height;
+            assert!(
+                bottom <= height as f32 + 0.5,
+                "detail control {:?} extends below the window at {width}x{height}: {bottom}",
+                button.accessible_label()
+            );
+        }
+
+        back_to_keybinds(&app);
+        assert_eq!(
+            keybind_page_shell(&app).size().width,
+            list_shell_width,
+            "the shell width changed after returning to the list at {width}x{height}"
+        );
+        assert_keybind_page_widths(&app, width as f32);
+        assert_keybind_browse_geometry(&app);
+    }
+}
+
+#[test]
+fn renaming_a_table_binding_shows_source_values_and_reverts_field_edits() {
+    let app = TestApp::new(
+        "keybind-rename-source",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds.\"Super+Q\"]\naction = \"close-window\"\nrepeat = true\ncooldown_ms = 250\n",
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+    open_keybind(&app, "Super+Q");
+    settle(300);
+
+    app.find_group_header("Advanced · Super+Q");
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(true),
+        "the source table's Repeat value was not shown"
+    );
+    assert_eq!(
+        app.find_text_input("Cooldown")
+            .accessible_value()
+            .as_deref(),
+        Some("250"),
+        "the source table's Cooldown value was not shown"
+    );
+    assert_eq!(
+        detail_badge_count(&app, "Default"),
+        0,
+        "a configured source field must not show a Default badge"
+    );
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+Shift+Q");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(400);
+
+    let hint = app.ui.get_keybind_detail_hint();
+    assert!(
+        hint.starts_with("Pending binding for Super+Shift+Q."),
+        "unexpected rename hint: {hint:?}"
+    );
+    assert!(
+        hint.contains("Table-form options for Super+Shift+Q."),
+        "the pending rename lost its table-form wording: {hint:?}"
+    );
+    app.find_group_header("Advanced · Super+Shift+Q");
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(true),
+        "the pending rename fell back to the default Repeat value"
+    );
+    assert_eq!(
+        app.find_text_input("Cooldown")
+            .accessible_value()
+            .as_deref(),
+        Some("250"),
+        "the pending rename fell back to the default Cooldown value"
+    );
+    assert_eq!(
+        detail_badge_count(&app, "Default"),
+        0,
+        "the pending rename must report the source's configured fields, not Default"
+    );
+
+    app.find_switch("Repeat").invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(false),
+        "toggling Repeat after a rename did not take effect"
+    );
+    assert!(app.ui.get_dirty());
+    assert_eq!(
+        detail_badge_count(&app, "Preview"),
+        1,
+        "the pending field edit should show a Preview badge"
+    );
+
+    app.find_button("Reset Repeat")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(true),
+        "the row reset did not restore the source's Repeat value"
+    );
+    assert_eq!(
+        detail_badge_count(&app, "Preview"),
+        0,
+        "the row reset left the field edit pending"
+    );
+    assert!(
+        app.ui
+            .get_keybind_detail_hint()
+            .starts_with("Pending binding for Super+Shift+Q."),
+        "the row reset discarded the pending rename"
+    );
+    assert!(
+        app.ui.get_dirty(),
+        "the pending rename should still be dirty"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(300);
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let keybinds = saved.get("keybinds").unwrap().as_table().unwrap();
+    let renamed = keybinds.get("Super+Shift+Q").unwrap();
+    assert_eq!(
+        renamed.get("repeat").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        renamed.get("cooldown_ms").and_then(toml::Value::as_integer),
+        Some(250)
+    );
+    assert!(!keybinds.contains_key("Super+Q"));
+}
+
+/// Deletes `Super+Q`, then renames `Super+W` onto that chord through the UI.
+fn rename_onto_a_deleted_chord(app: &TestApp) {
+    open_keybind(app, "Super+Q");
+    settle(200);
+    app.find_button("Delete Super+Q")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        !app.ui
+            .get_keybinds()
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+Q"),
+        "the deleted binding is still listed"
+    );
+
+    open_keybind(app, "Super+W");
+    settle(200);
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+Q");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(400);
+}
+
+#[test]
+fn renaming_into_a_deleted_chord_shows_the_binding_and_detail() {
+    let app = TestApp::new(
+        "keybind-rename-deleted",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n\"Super+W\" = \"spawn foot\"\n",
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    rename_onto_a_deleted_chord(&app);
+
+    let keybinds = app.ui.get_keybinds();
+    assert!(
+        keybinds.iter().any(|binding| {
+            binding.chord.as_str() == "Super+Q" && binding.action.as_str() == "spawn foot"
+        }),
+        "the renamed binding is missing from the list"
+    );
+    assert!(
+        !keybinds
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+W"),
+        "the source binding is still listed after the rename"
+    );
+    assert!(
+        !app.ui.get_keybind_detail_hint().is_empty(),
+        "the detail panel lost its hint after renaming into a deleted chord"
+    );
+    assert!(
+        app.ui.get_groups().row_count() > 0,
+        "the detail panel should show the renamed binding's fields"
+    );
+    assert!(
+        keybind_detail_scroll(&app).is_some(),
+        "the detail panel is missing after renaming into a deleted chord"
+    );
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "renaming into a deleted chord should stay on the detail page"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+Q",
+        "the breadcrumb should follow the renamed chord"
+    );
+}
+
+/// Regression for the save half of the delete-then-rename flow: once the
+/// destination is deleted pending, a rename onto it must replace the saved
+/// entry instead of failing with "already exists".
+#[test]
+fn saving_a_rename_into_a_deleted_chord_replaces_the_saved_entry() {
+    let app = TestApp::new(
+        "keybind-rename-deleted-save",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n\"Super+W\" = \"spawn foot\"\n",
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    rename_onto_a_deleted_chord(&app);
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "Save failed: {}",
+        app.ui.get_error_message()
+    );
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    let keybind_section = text
+        .split_once("[keybinds]\n")
+        .map(|(_, section)| section)
+        .expect("[keybinds] section");
+    assert_eq!(
+        keybind_section,
+        "# Vespera: wrote keybind Super+Q; hand edits are welcome.\n\"Super+Q\" = \"spawn foot\"\n",
+        "the saved keybinds section should contain exactly the renamed entry"
+    );
+    let saved: toml::Value = toml::from_str(&text).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+Q").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert!(!bindings.contains_key("Super+W"));
+}
+
+#[test]
+fn renaming_into_a_shadowed_deleted_chord_replaces_both_file_copies() {
+    let app = TestApp::with_files(
+        "keybind-rename-shadowed",
+        "[include]\nfiles = [\"keys.toml\"]\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n",
+        KEYBIND_DETAIL_SCHEMA,
+        &[(
+            "keys.toml",
+            "[keybinds]\n\"Super+Q\" = \"spawn terminal\"\n\"Super+W\" = \"spawn foot\"\n",
+        )],
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+    assert_eq!(
+        app.ui.get_keybinds().row_count(),
+        2,
+        "the merged list should start with the shadowing Super+Q and Super+W"
+    );
+
+    open_keybind(&app, "Super+Q");
+    settle(200);
+    app.find_button("Delete Super+Q")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    open_keybind(&app, "Super+W");
+    settle(200);
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+Q");
+    assert!(
+        !app.ui.get_keybind_chord_blocked(),
+        "the pending delete should allow the shadowed chord: {}",
+        app.ui.get_keybind_chord_warning()
+    );
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(400);
+
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(
+        keybinds.row_count(),
+        1,
+        "the merged list should keep exactly one binding"
+    );
+    let binding = keybinds.row_data(0).unwrap();
+    assert_eq!(binding.chord.as_str(), "Super+Q");
+    assert_eq!(binding.action.as_str(), "spawn foot");
+    assert!(
+        !keybinds
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+W"),
+        "the source chord survived the rename"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "Save failed: {}",
+        app.ui.get_error_message()
+    );
+    assert!(!app.ui.get_dirty(), "Save left the app dirty");
+
+    let main_text = std::fs::read_to_string(&app.config).unwrap();
+    let main: toml::Value = toml::from_str(&main_text).unwrap();
+    assert!(
+        main.get("keybinds")
+            .and_then(toml::Value::as_table)
+            .and_then(|table| table.get("Super+Q"))
+            .is_none(),
+        "config.toml still defines Super+Q after the shadowed delete: {main_text}"
+    );
+
+    let keys_path = app.config.parent().unwrap().join("keys.toml");
+    let keys_text = std::fs::read_to_string(&keys_path).unwrap();
+    let keys: toml::Value = toml::from_str(&keys_text).unwrap();
+    let bindings = keys
+        .get("keybinds")
+        .and_then(toml::Value::as_table)
+        .expect("keys.toml keybinds table");
+    assert_eq!(
+        bindings.len(),
+        1,
+        "keys.toml should keep exactly one binding: {keys_text}"
+    );
+    assert_eq!(
+        bindings.get("Super+Q").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert!(
+        !keys_text.contains("Super+W"),
+        "the old chord survived in keys.toml: {keys_text}"
+    );
+    assert!(
+        !keys_text.contains("spawn terminal"),
+        "the shadowed action survived in keys.toml: {keys_text}"
+    );
+}
+
+#[test]
+fn deleting_a_binding_only_clears_the_detail_panel_and_actions() {
+    let app = TestApp::new(
+        "keybind-delete-only",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n\"Super+W\" = \"spawn foot\"\n",
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Super+Q");
+    settle(200);
+    app.find_button("Delete Super+Q")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    assert!(
+        !app.ui
+            .get_keybinds()
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+Q"),
+        "the deleted binding is still listed"
+    );
+    assert!(
+        app.ui
+            .get_keybinds()
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+W"),
+        "deleting one binding removed an unrelated one"
+    );
+    assert_eq!(
+        app.ui.get_groups().row_count(),
+        0,
+        "a lone delete should not leave detail rows behind"
+    );
+    assert!(
+        app.ui.get_keybind_detail_hint().is_empty(),
+        "a lone delete should not leave a detail hint"
+    );
+    assert!(
+        keybind_detail_scroll(&app).is_none(),
+        "a lone delete should hide the detail scroll view"
+    );
+    assert!(
+        !app.ui.get_keybind_detail_open(),
+        "deleting the selected binding should return to the list page"
+    );
+    assert!(
+        app.find_button_opt("New keybind").is_some(),
+        "the list page should be showing after the delete"
+    );
+    assert!(
+        app.find_button_opt("Back to keybinds").is_none(),
+        "a lone delete left the detail page mounted"
+    );
+    assert!(
+        app.find_text_input_opt("Search keybinds").is_some(),
+        "the list page should show its search field after the delete"
+    );
+    assert!(
+        app.find_button_opt("Change action").is_none(),
+        "a lone delete left an orphan Change action button"
+    );
+    assert!(
+        app.find_button_opt("Change chord").is_none(),
+        "a lone delete left an orphan Change chord button"
+    );
+}
+
+/// Add a pending binding, delete the saved binding at another chord, then
+/// re-key the pending add onto the deleted chord. The detail panel must stay
+/// present and Save must write exactly one entry.
+#[test]
+fn pending_add_rekeyed_into_a_deleted_chord_keeps_the_detail_and_saves_once() {
+    let app = TestApp::new(
+        "keybind-add-rekey-deleted",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n",
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    add_keybind(&app, "Super+W", "spawn foot");
+    assert!(
+        keybind_detail_scroll(&app).is_some(),
+        "the pending add should keep its detail panel"
+    );
+    assert!(
+        app.ui
+            .get_keybind_detail_hint()
+            .starts_with("Pending binding for Super+W."),
+        "unexpected pending-add hint: {:?}",
+        app.ui.get_keybind_detail_hint()
+    );
+
+    back_to_keybinds(&app);
+    open_keybind(&app, "Super+Q");
+    settle(200);
+    app.find_button("Delete Super+Q")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        app.ui.get_keybind_detail_hint().is_empty(),
+        "the deleted saved binding should not keep a detail hint"
+    );
+    assert!(
+        !app.ui.get_keybind_detail_open(),
+        "deleting the saved binding should return to the list"
+    );
+    assert!(
+        app.ui
+            .get_keybinds()
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+W"),
+        "deleting the saved binding dropped the pending add"
+    );
+
+    open_keybind(&app, "Super+W");
+    settle(200);
+    assert!(
+        keybind_detail_scroll(&app).is_some(),
+        "selecting the pending add should show its detail panel"
+    );
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+Q");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(400);
+
+    assert!(
+        app.ui.get_keybinds().iter().any(|binding| {
+            binding.chord.as_str() == "Super+Q" && binding.action.as_str() == "spawn foot"
+        }),
+        "the re-keyed pending add is missing from the list"
+    );
+    assert!(
+        !app.ui
+            .get_keybinds()
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+W"),
+        "the pending add still uses its old chord"
+    );
+    assert!(
+        keybind_detail_scroll(&app).is_some(),
+        "the re-keyed pending add lost its detail panel"
+    );
+    assert!(
+        !app.ui.get_keybind_detail_hint().is_empty(),
+        "the re-keyed pending add lost its detail hint"
+    );
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "the re-keyed pending add should stay on the detail page"
+    );
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+Q"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "Save failed: {}",
+        app.ui.get_error_message()
+    );
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    let saved: toml::Value = toml::from_str(&text).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.len(),
+        1,
+        "the saved keybinds table should contain exactly one entry: {text}"
+    );
+    assert_eq!(
+        bindings.get("Super+Q").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert!(
+        !text.contains("Super+W"),
+        "the old pending-add chord survived the save: {text}"
+    );
+    assert!(
+        !text.contains("close-window"),
+        "the deleted saved action survived the save: {text}"
+    );
+}
+
+#[test]
+fn renaming_back_to_the_source_keeps_a_pending_field_edit() {
+    let app = TestApp::new(
+        "keybind-rename-back",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+W\" = \"close-window\"\n",
+        KEYBIND_DETAIL_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Super+W");
+    settle(200);
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+Shift+Q");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    app.find_switch("Repeat").invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(true),
+        "the field edit on the renamed binding did not take effect"
+    );
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+W");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(400);
+
+    assert!(
+        app.ui
+            .get_keybind_detail_hint()
+            .starts_with("Table-form options for Super+W."),
+        "the rename-back hint is {hint:?}",
+        hint = app.ui.get_keybind_detail_hint()
+    );
+    assert_eq!(
+        app.find_switch("Repeat").accessible_checked(),
+        Some(true),
+        "the rename-back discarded the pending field edit"
+    );
+    assert_eq!(
+        detail_badge_count(&app, "Preview"),
+        1,
+        "the rename-back should still have a pending field edit"
+    );
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(300);
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    let binding = bindings.get("Super+W").unwrap().as_table().unwrap();
+    assert_eq!(
+        binding.get("action").and_then(toml::Value::as_str),
+        Some("close-window")
+    );
+    assert_eq!(
+        binding.get("repeat").and_then(toml::Value::as_bool),
+        Some(true),
+        "Save dropped the field edit kept across the rename-back"
+    );
+    assert!(!bindings.contains_key("Super+Shift+Q"));
+}
+
+#[test]
+fn change_chord_renames_existing_binding_and_saves() {
+    let app = TestApp::new(
+        "keybind-rename",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Return\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+Return");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_editor_is_rename());
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "Super+Return");
+
+    app.type_into("Chord", "Super+T");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    let keybinds = app.ui.get_keybinds();
+    assert!(keybinds.iter().any(|binding| {
+        binding.chord.as_str() == "Super+T" && binding.action.as_str() == "spawn kitty"
+    }));
+    assert!(
+        !keybinds
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+Return")
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+T").and_then(toml::Value::as_str),
+        Some("spawn kitty")
+    );
+    assert!(!bindings.contains_key("Super+Return"));
+}
+
+#[test]
+fn change_chord_refuses_an_existing_chord() {
+    let app = TestApp::new(
+        "keybind-rename-conflict",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Return\" = \"spawn kitty\"\n\"Super+T\" = \"spawn foot\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+Return");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+T");
+
+    assert!(app.ui.get_keybind_chord_blocked());
+    assert!(!app.ui.get_keybind_rename_ready());
+    assert!(
+        app.ui
+            .get_keybind_chord_warning()
+            .as_str()
+            .contains("already bound")
+    );
+
+    app.ui.invoke_commit_keybind_rename();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(
+        app.ui
+            .get_error_message()
+            .as_str()
+            .contains("already bound")
+    );
+    assert_eq!(app.ui.get_keybinds().row_count(), 2);
+}
+
+#[test]
+fn change_chord_renames_a_pending_new_binding() {
+    let app = TestApp::new(
+        "keybind-rename-pending",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+T");
+    app.type_into("Action", "spawn foot");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+Y");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 1);
+    assert_eq!(keybinds.iter().next().unwrap().chord.as_str(), "Super+Y");
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+Y").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert!(!bindings.contains_key("Super+T"));
+}
+
+#[test]
+fn changing_action_after_rename_keeps_the_new_chord() {
+    let app = TestApp::new(
+        "keybind-rename-action",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "layout-set scrolling"
+    );
+    app.click_action("close-window");
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+K").and_then(toml::Value::as_str),
+        Some("close-window")
+    );
+    assert!(!bindings.contains_key("Super+L"));
+}
+
+#[test]
+fn renaming_after_an_action_change_keeps_the_new_action() {
+    let app = TestApp::new(
+        "keybind-rename-after-action",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    app.click_action("close-window");
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+K").and_then(toml::Value::as_str),
+        Some("close-window")
+    );
+    assert!(!bindings.contains_key("Super+L"));
+}
+
+#[test]
+fn changing_action_after_rename_keeps_table_fields() {
+    let app = TestApp::new(
+        "keybind-rename-table",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds.\"Super+L\"]\n# keep my keybind\naction = \"layout-set scrolling\"\nrepeat = true\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+K"
+    );
+
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    app.click_action("spawn <cmd...>");
+    app.type_into("Cmd (required)", "foot");
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(
+        app.ui.get_keybind_detail_open(),
+        "Update binding should return to the detail page"
+    );
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        text.contains("# keep my keybind"),
+        "the keybind comment was not preserved: {text}"
+    );
+    let saved: toml::Value = toml::from_str(&text).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    let binding = bindings.get("Super+K").unwrap().as_table().unwrap();
+    assert_eq!(
+        binding.get("action").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert_eq!(
+        binding.get("repeat").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+    assert!(!bindings.contains_key("Super+L"));
+}
+
+#[test]
+fn changing_the_chord_again_retargets_the_pending_rename() {
+    let app = TestApp::new(
+        "keybind-rename-again",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+J");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+J").and_then(toml::Value::as_str),
+        Some("layout-set scrolling")
+    );
+    assert!(!bindings.contains_key("Super+K"));
+    assert!(!bindings.contains_key("Super+L"));
+}
+
+#[test]
+fn renaming_back_to_the_original_chord_clears_the_pending_rename() {
+    let app = TestApp::new(
+        "keybind-rename-back",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+L");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    let keybinds = app.ui.get_keybinds();
+    assert!(
+        keybinds
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+L")
+    );
+    assert!(
+        !keybinds
+            .iter()
+            .any(|binding| binding.chord.as_str() == "Super+K")
+    );
+}
+
+#[test]
+fn deleting_a_renamed_binding_removes_the_saved_entry() {
+    let app = TestApp::new(
+        "keybind-rename-delete",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    app.find_button("Delete Super+K")
+        .invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert!(
+        saved
+            .get("keybinds")
+            .and_then(toml::Value::as_table)
+            .is_none_or(toml::Table::is_empty)
+    );
+}
+
+#[test]
+fn catalog_free_text_argument_composes_adds_and_saves() {
+    let app = TestApp::new(
+        "catalog-free-text",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    assert!(!app.ui.get_keybind_editor_open());
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_is_new());
+
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    assert_eq!(app.ui.get_action_composer_name().as_str(), "spawn");
+    assert_eq!(
+        app.ui.get_action_composer_usage().as_str(),
+        "spawn <cmd...>"
+    );
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let cmd = args.row_data(0).unwrap();
+    assert_eq!(cmd.name.as_str(), "cmd");
+    assert_eq!(cmd.label.as_str(), "Cmd");
+    assert_eq!(cmd.placeholder.as_str(), "<cmd...>");
+    assert!(cmd.required);
+    assert_eq!(cmd.options.row_count(), 0);
+    assert!(!app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_action_composer_apply_label().as_str(),
+        "Use action"
+    );
+    assert!(
+        app.ui
+            .get_action_composer_hint()
+            .contains("Fill the required arguments")
+    );
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn");
+
+    app.type_into("Cmd (required)", "kitty --single-instance");
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "spawn kitty --single-instance"
+    );
+    assert_eq!(
+        app.ui.get_action_composer_hint().as_str(),
+        "Will use: spawn kitty --single-instance"
+    );
+
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("spawn kitty --single-instance")
+    );
+
+    app.type_into("Chord", "Super+Return");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+Return"))
+            .and_then(toml::Value::as_str),
+        Some("spawn kitty --single-instance")
+    );
+}
+
+#[test]
+fn catalog_choice_presets_update_a_selected_binding() {
+    let app = TestApp::new(
+        "catalog-choice",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    keybind_search(&app, "layout");
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_keybind_editor_is_new());
+    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+
+    app.click_action("layout-set <scrolling|dwindle|master|stacking|toggle [mode1 mode2 ...]>");
+    assert!(app.ui.get_action_composer_open());
+    assert_eq!(app.ui.get_action_composer_name().as_str(), "layout-set");
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let value = args.row_data(0).unwrap();
+    assert_eq!(value.name.as_str(), "value");
+    assert_eq!(value.label.as_str(), "Value");
+    assert_eq!(value.value.as_str(), "scrolling");
+    assert!(value.required);
+    let options: Vec<String> = (0..value.options.row_count())
+        .map(|index| value.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        ["scrolling", "dwindle", "master", "stacking", "toggle"].map(str::to_string)
+    );
+    assert!(
+        !options.iter().any(|option| option == "Custom…"),
+        "choice groups must not offer the custom sentinel"
+    );
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_action_composer_apply_label().as_str(),
+        "Update binding"
+    );
+
+    app.find_combobox("Value (required)")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "dwindle"
+    );
+    assert_eq!(
+        app.find_combobox("Value (required)")
+            .accessible_value()
+            .as_deref(),
+        Some("dwindle")
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "layout-set dwindle"
+    );
+
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert_eq!(
+        app.ui.get_keybind_query().as_str(),
+        "layout",
+        "Update binding must keep the active filter"
+    );
+    assert_eq!(
+        app.ui.get_keybind_filter_summary().as_str(),
+        "1 of 1 binding"
+    );
+    assert!(app.ui.get_keybind_detail_open());
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+L"))
+            .and_then(toml::Value::as_str),
+        Some("layout-set dwindle")
+    );
+}
+
+#[test]
+fn catalog_live_argument_presets_block_until_chosen() {
+    let app = TestApp::new(
+        "catalog-live",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    // Two windows keep the accessible increment meaningful: the first step
+    // selects a real ordering, while composer rows can also step a single option.
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-1","app_id":"kitty","title":"Terminal"},{"id":"win-2","app_id":"foot","title":"Notes"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_is_new());
+
+    app.click_action("window-focus <window-id>");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let window = args.row_data(0).unwrap();
+    assert_eq!(window.label.as_str(), "Window id");
+    assert_eq!(window.value.as_str(), "");
+    assert_eq!(window.placeholder.as_str(), "<window-id>");
+    let options: Vec<String> = (0..window.options.row_count())
+        .map(|index| window.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(options, ["win-1", "win-2", "Custom…"].map(str::to_string));
+    assert!(!app.ui.get_action_composer_ready());
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "window-focus");
+
+    app.ui.invoke_apply_action_args();
+    assert!(app.ui.get_action_composer_open());
+    assert!(!app.ui.get_error_message().is_empty());
+    assert!(!app.ui.get_dirty());
+
+    app.find_combobox("Window id (required)")
+        .invoke_accessible_increment_action();
+    assert!(app.ui.get_error_message().is_empty());
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "win-1"
+    );
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "window-focus win-1"
+    );
+
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("window-focus win-1")
+    );
+}
+
+#[test]
+fn catalog_single_option_preset_can_be_selected() {
+    let app = TestApp::new(
+        "catalog-single-option",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-only","app_id":"kitty","title":"Terminal"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("window-focus <window-id>");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let window = args.row_data(0).unwrap();
+    assert_eq!(window.label.as_str(), "Window id");
+    assert_eq!(window.value.as_str(), "");
+    let options: Vec<String> = (0..window.options.row_count())
+        .map(|index| window.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(options, ["win-only", "Custom…"].map(str::to_string));
+    assert!(!app.ui.get_action_composer_ready());
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "window-focus");
+
+    app.find_combobox("Window id (required)")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "win-only"
+    );
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "window-focus win-only"
+    );
+
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("window-focus win-only")
+    );
+}
+
+#[test]
+fn catalog_optional_argument_can_be_blank() {
+    let app = TestApp::new(
+        "catalog-optional",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name":"DP-1"},{"name":"DP-2"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("screencast-set-output [<output>]");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let output = args.row_data(0).unwrap();
+    assert_eq!(output.label.as_str(), "Output");
+    assert!(!output.required);
+    assert_eq!(output.value.as_str(), "");
+    assert_eq!(output.placeholder.as_str(), "optional");
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "screencast-set-output"
+    );
+    assert_eq!(
+        app.ui.get_action_composer_hint().as_str(),
+        "Will use: screencast-set-output"
+    );
+
+    app.find_combobox("Output")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_combobox("Output").accessible_value().as_deref(),
+        Some("DP-1")
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "screencast-set-output DP-1"
+    );
+
+    app.find_button("Cancel action arguments")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_dirty());
+}
+
+#[test]
+fn catalog_option_style_argument_preserves_its_flag() {
+    let app = TestApp::new(
+        "catalog-option-style",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name":"DP-1"},{"name":"DP-2"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("workspace-switch <workspace> [--output <output>]");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 2);
+
+    let workspace = args.row_data(0).unwrap();
+    assert_eq!(workspace.label.as_str(), "Workspace");
+    assert!(workspace.required);
+    assert_eq!(workspace.value.as_str(), "");
+    let workspace_options: Vec<String> = (0..workspace.options.row_count())
+        .map(|index| workspace.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        workspace_options,
+        ["main", "social", "game", "Custom…"].map(str::to_string)
+    );
+
+    let output = args.row_data(1).unwrap();
+    assert_eq!(output.label.as_str(), "Output");
+    assert!(!output.required);
+    assert_eq!(output.placeholder.as_str(), "--output <output>");
+    assert_eq!(output.value.as_str(), "");
+    let output_options: Vec<String> = (0..output.options.row_count())
+        .map(|index| output.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        output_options,
+        ["DP-1", "DP-2", "Custom…"].map(str::to_string)
+    );
+
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "workspace-switch");
+    assert!(!app.ui.get_action_composer_ready());
+    assert!(
+        app.ui
+            .get_action_composer_hint()
+            .contains("Fill the required arguments")
+    );
+
+    app.find_combobox("Workspace (required)")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "main"
+    );
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch main"
+    );
+
+    app.find_combobox("Output")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(1).unwrap().value.as_str(),
+        "DP-1"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch main --output DP-1"
+    );
+
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("workspace-switch main --output DP-1")
+    );
+}
+
+#[test]
+fn catalog_composer_and_editor_close_on_section_and_refresh() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "keybinds.<name>", "type": "string", "default": ""},
+            {"path": "general.mod_key", "type": "enum", "values": ["Super", "Alt"], "default": "Super"},
+            {"path": "appearance.rounded_corners", "type": "bool", "default": false}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "catalog-composer-close",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    app.click_sidebar("Appearance");
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    app.click_sidebar("Keybinds");
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "refresh must remove the editor and its catalog"
+    );
+}
+
+#[test]
+fn catalog_hides_while_the_composer_is_open() {
+    let app = TestApp::new(
+        "catalog-hidden",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "browse mode must not render the catalog"
+    );
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(
+        app.find_text_input_opt("Find an action").is_some(),
+        "the catalog search must appear with the new keybind editor"
+    );
+
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    assert!(
+        app.ui.get_keybind_editor_open(),
+        "the editor must stay open while its argument composer is open"
+    );
+    assert_eq!(app.ui.get_keybind_editor_title().as_str(), "New keybind");
+    assert!(
+        app.ui
+            .get_keybind_editor_hint()
+            .contains("Choose an action"),
+        "the editor hint must stay populated while composing: {:?}",
+        app.ui.get_keybind_editor_hint()
+    );
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "the catalog must be omitted, not merely hidden, while composing"
+    );
+
+    app.find_button("Cancel action arguments")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(
+        app.find_text_input_opt("Find an action").is_some(),
+        "cancelling must bring the catalog back"
+    );
+
+    app.find_button("Cancel new keybind")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "closing the editor must remove the catalog"
+    );
+    assert!(app.find_button_opt("New keybind").is_some());
+}
+
+#[test]
+fn catalog_action_without_arguments_still_applies_immediately() {
+    let app = TestApp::new(
+        "catalog-noargs",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+
+    app.click_action("output-focus-next");
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    let keybinds = app.ui.get_keybinds();
+    let binding = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("selected binding");
+    assert_eq!(binding.action.as_str(), "output-focus-next");
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+L"))
+            .and_then(toml::Value::as_str),
+        Some("output-focus-next")
+    );
+}
+
+#[test]
+fn keybind_editor_and_catalog_stay_hidden_until_new_keybind() {
+    let app = TestApp::new(
+        "keybind-editor-hidden",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    assert!(app.ui.get_keybinds_visible());
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.find_button_opt("New keybind").is_some());
+    assert!(app.find_button_opt("Add keybind").is_none());
+    assert!(app.find_button_opt("Cancel new keybind").is_none());
+    assert!(app.find_button_opt("Change action").is_none());
+    assert!(app.find_text_input_opt("Find an action").is_none());
+    assert!(app.find_text_input_opt("Action").is_none());
+    assert!(app.find_text_input_opt("Chord").is_none());
+
+    open_keybind(&app, "Super+L");
+    assert!(app.find_button_opt("Change action").is_some());
+    assert!(app.find_text_input_opt("Find an action").is_none());
+    assert!(
+        app.find_button_opt("New keybind").is_none(),
+        "the detail page must not offer New keybind"
+    );
+
+    back_to_keybinds(&app);
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_editor_is_new());
+    assert_eq!(app.ui.get_keybind_editor_title().as_str(), "New keybind");
+    assert!(app.find_text_input_opt("Find an action").is_some());
+    assert!(app.find_text_input_opt("Action").is_some());
+    assert!(app.find_text_input_opt("Chord").is_some());
+    assert!(app.find_button_opt("Add keybind").is_some());
+    assert!(app.find_button_opt("Cancel new keybind").is_some());
+    assert!(app.find_button_opt("Change action").is_none());
+}
+
+#[test]
+fn new_keybind_draft_does_not_touch_the_selected_binding() {
+    let app = TestApp::new(
+        "keybind-new-draft",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    assert!(app.ui.get_keybind_detail_hint().contains("Super+L"));
+    assert!(app.ui.get_keybind_can_change_action());
+    back_to_keybinds(&app);
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_editor_is_new());
+    assert!(
+        app.ui.get_keybind_detail_hint().is_empty(),
+        "opening the new-keybind editor must clear the selection"
+    );
+    assert!(!app.ui.get_keybind_can_change_action());
+    assert!(app.find_button_opt("Change action").is_none());
+
+    app.click_action("output-focus-next");
+    assert!(app.ui.get_keybind_editor_open());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "output-focus-next"
+    );
+    assert!(!app.ui.get_dirty());
+
+    let keybinds = app.ui.get_keybinds();
+    let existing = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("existing binding");
+    assert_eq!(
+        existing.action.as_str(),
+        "spawn kitty",
+        "a catalog pick in new mode must only fill the draft"
+    );
+
+    app.type_into("Chord", "Super+X");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 2);
+    let existing = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("existing binding");
+    assert_eq!(existing.action.as_str(), "spawn kitty");
+    let added = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+X")
+        .expect("new binding");
+    assert_eq!(added.action.as_str(), "output-focus-next");
+}
+
+#[test]
+fn new_keybind_argument_composer_only_fills_the_draft() {
+    let app = TestApp::new(
+        "keybind-new-composer-draft",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    back_to_keybinds(&app);
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_is_new());
+
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    app.type_into("Cmd (required)", "foot");
+    assert!(app.ui.get_action_composer_ready());
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+
+    assert!(!app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_dirty(), "Use action must not write an edit");
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 1);
+    let existing = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("existing binding");
+    assert_eq!(existing.action.as_str(), "spawn kitty");
+    assert!(
+        keybinds
+            .iter()
+            .all(|binding| binding.chord.as_str() != "Super+X")
+    );
+
+    app.type_into("Chord", "Super+X");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 2);
+    let existing = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("existing binding");
+    assert_eq!(
+        existing.action.as_str(),
+        "spawn kitty",
+        "adding a new keybind must not rewrite the previous selection"
+    );
+    let added = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+X")
+        .expect("new binding");
+    assert_eq!(added.action.as_str(), "spawn foot");
+    assert!(!app.ui.get_keybind_editor_open());
+}
+
+#[test]
+fn cancel_new_keybind_writes_nothing_and_returns_to_the_list() {
+    let app = TestApp::new(
+        "keybind-cancel-new",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    assert!(app.ui.get_keybind_detail_hint().contains("Super+L"));
+    back_to_keybinds(&app);
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Action", "spawn foot");
+    app.type_into("Chord", "Super+Q");
+    app.find_button("Cancel new keybind")
+        .invoke_accessible_default_action();
+
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_dirty());
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert!(
+        !app.ui.get_keybind_detail_open(),
+        "cancelling New keybind should show the list page"
+    );
+    assert!(app.ui.get_keybind_detail_hint().is_empty());
+    assert!(!app.ui.get_keybind_can_change_action());
+    assert!(app.find_button_opt("New keybind").is_some());
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "");
+    assert!(app.find_text_input_opt("Find an action").is_none());
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n"
+    );
+}
+
+#[test]
+fn change_action_updates_only_the_named_chord() {
+    let app = TestApp::new(
+        "keybind-change-action",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n\"Super+K\" = \"output-focus-next\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_keybind_editor_is_new());
+    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+    assert!(
+        app.ui
+            .get_keybind_editor_title()
+            .contains("Change action for Super+L")
+    );
+
+    app.click_action("close-window");
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_dirty());
+
+    let keybinds = app.ui.get_keybinds();
+    let changed = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("changed binding");
+    assert_eq!(changed.action.as_str(), "close-window");
+    let untouched = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+K")
+        .expect("untouched binding");
+    assert_eq!(untouched.action.as_str(), "output-focus-next");
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let bindings = saved.get("keybinds").unwrap().as_table().unwrap();
+    assert_eq!(
+        bindings.get("Super+L").and_then(toml::Value::as_str),
+        Some("close-window")
+    );
+    assert_eq!(
+        bindings.get("Super+K").and_then(toml::Value::as_str),
+        Some("output-focus-next")
+    );
+}
+
+#[test]
+fn cancel_change_action_writes_nothing_and_restores_selection() {
+    let app = TestApp::new(
+        "keybind-cancel-change",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    let hint = app.ui.get_keybind_detail_hint();
+    assert!(hint.contains("Super+L"));
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_keybind_editor_is_new());
+
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    app.type_into("Cmd (required)", "foot");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
+
+    app.find_button("Cancel change action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_dirty());
+    assert_eq!(app.ui.get_keybind_detail_hint(), hint);
+    assert!(app.ui.get_keybind_can_change_action());
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "");
+
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 1);
+    let binding = keybinds.iter().next().unwrap();
+    assert_eq!(binding.chord.as_str(), "Super+L");
+    assert_eq!(binding.action.as_str(), "spawn kitty");
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n"
+    );
+}
+
+#[test]
+fn new_keybind_refuses_an_exact_duplicate_chord() {
+    let app = TestApp::new(
+        "keybind-duplicate",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Action", "output-focus-next");
+    app.type_into("Chord", "Super+L");
+    assert!(
+        app.ui.get_keybind_chord_warning().contains("already bound"),
+        "unexpected warning: {}",
+        app.ui.get_keybind_chord_warning()
+    );
+    assert!(app.ui.get_keybind_chord_blocked());
+    assert!(!app.ui.get_keybind_editor_ready());
+
+    app.ui
+        .invoke_add_keybind("Super+L".into(), "output-focus-next".into());
+    assert!(
+        app.ui.get_error_message().contains("already bound"),
+        "unexpected error: {}",
+        app.ui.get_error_message()
+    );
+    assert!(app.ui.get_error_message().contains("Change action"));
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_editor_is_new());
+    assert!(!app.ui.get_dirty());
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "Super+L");
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "output-focus-next"
+    );
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 1);
+    let binding = keybinds.iter().next().unwrap();
+    assert_eq!(binding.chord.as_str(), "Super+L");
+    assert_eq!(binding.action.as_str(), "spawn kitty");
+}
+
+#[test]
+fn new_keybind_warns_but_allows_a_normalized_conflict() {
+    let app = TestApp::new(
+        "keybind-normalized-conflict",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Mod+2\" = \"spawn foot\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Action", "output-focus-next");
+    app.type_into("Chord", "Super+2");
+
+    assert!(
+        app.ui
+            .get_keybind_chord_warning()
+            .contains("conflicts with Mod+2"),
+        "unexpected warning: {}",
+        app.ui.get_keybind_chord_warning()
+    );
+    assert!(!app.ui.get_keybind_chord_blocked());
+    assert!(app.ui.get_keybind_editor_ready());
+
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_dirty());
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 2);
+    let existing = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Mod+2")
+        .expect("existing binding");
+    assert_eq!(existing.action.as_str(), "spawn foot");
+    let added = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+2")
+        .expect("new normalized-conflict binding");
+    assert_eq!(added.action.as_str(), "output-focus-next");
+    assert!(
+        added.conflict,
+        "the normalized duplicate must be marked as a conflict"
+    );
+}
+
+#[test]
+fn new_keybind_refuses_a_duplicate_of_a_pending_add() {
+    let app = TestApp::new(
+        "keybind-duplicate-pending",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Action", "output-focus-next");
+    app.type_into("Chord", "Super+X");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert!(app.ui.get_dirty());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_detail_open());
+
+    back_to_keybinds(&app);
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Action", "close-window");
+    app.type_into("Chord", "Super+X");
+    assert!(
+        app.ui.get_keybind_chord_warning().contains("already bound"),
+        "unexpected warning: {}",
+        app.ui.get_keybind_chord_warning()
+    );
+    assert!(app.ui.get_keybind_chord_blocked());
+    assert!(!app.ui.get_keybind_editor_ready());
+
+    app.ui
+        .invoke_add_keybind("Super+X".into(), "close-window".into());
+    assert!(
+        app.ui.get_error_message().contains("already bound"),
+        "unexpected error: {}",
+        app.ui.get_error_message()
+    );
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_editor_is_new());
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 1);
+    let pending: Vec<_> = keybinds
+        .iter()
+        .filter(|binding| binding.chord.as_str() == "Super+X")
+        .collect();
+    assert_eq!(pending.len(), 1, "the duplicate add must not create a row");
+    assert_eq!(pending[0].action.as_str(), "output-focus-next");
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        "the pending add and the refused duplicate must not touch the file"
+    );
+}
+
+#[test]
+fn keybind_editor_closes_on_section_change_and_refresh() {
+    let app = TestApp::new(
+        "keybind-editor-close",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+Q");
+    app.click_sidebar("General");
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.find_text_input_opt("Find an action").is_none());
+
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_action_composer_open());
+    assert!(app.find_text_input_opt("Find an action").is_none());
+    assert!(app.find_button_opt("New keybind").is_some());
+}
+
+/// The raw editor's `FlatScrollView`, which clips and scrolls the text area.
+fn raw_editor_scroll(app: &TestApp) -> ElementHandle {
+    let raw_editor = ElementHandle::find_by_element_type_name(&app.ui, "RawEditor")
+        .next()
+        .expect("raw editor");
+    raw_editor
+        .query_descendants()
+        .match_type_name("FlatScrollView")
+        .find_first()
+        .expect("raw editor scroll view")
+}
+
+/// The raw editor's vertical scrollbar thumb. Scrollbars are decorative
+/// `Rectangle`s with no accessible role, so the thumb's y is the only observable
+/// proxy for the editor's scroll position.
+fn raw_editor_thumb(app: &TestApp) -> (ElementHandle, ElementHandle) {
+    let scroll = raw_editor_scroll(app);
+    let thumb = scroll
+        .query_descendants()
+        .match_type_name("Rectangle")
+        .find_all()
+        .into_iter()
+        .find(|rect| {
+            let size = rect.size();
+            // `Theme.space-xs` wide, and shorter than the whole viewport.
+            (size.width - 4.0).abs() <= 0.5 && size.height < 60.0
+        })
+        .expect("raw editor scrollbar thumb");
+    (scroll, thumb)
+}
+
+/// The raw editor's syntax-highlight model as `(line, column, text, kind)`.
+fn raw_token_model(app: &TestApp) -> Vec<(i32, i32, String, String)> {
+    let tokens = app.ui.get_raw_tokens();
+    (0..tokens.row_count())
+        .filter_map(|index| tokens.row_data(index))
+        .map(|token| {
+            (
+                token.line,
+                token.column,
+                token.text.to_string(),
+                token.kind.to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The rendered `RawTokenRun` overlay elements, in model order. The testing
+/// backend materializes them because they are repeated in model order.
+fn raw_token_runs(app: &TestApp) -> Vec<ElementHandle> {
+    ElementHandle::find_by_element_type_name(&app.ui, "RawTokenRun").collect()
+}
+
+/// One `y` per distinct run line, ascending, from the element overlay. Runs on
+/// one line share a baseline, so the first run of a line is its line position.
+fn raw_run_line_positions(
+    runs: &[ElementHandle],
+    model: &[(i32, i32, String, String)],
+) -> Vec<(i32, f32, f32)> {
+    let mut lines: Vec<(i32, f32, f32)> = Vec::new();
+    for (run, (line, _, _, _)) in runs.iter().zip(model) {
+        if !lines.iter().any(|(known, _, _)| known == line) {
+            let position = run.absolute_position();
+            lines.push((*line, position.x, position.y));
+        }
+    }
+    lines.sort_by_key(|(line, _, _)| *line);
+    lines
+}
+
+/// `RawTokenRun` label consumes its text; assert a run's text and the model row
+/// at the same index agree. Also proves the overlay preserves model order.
+fn assert_runs_match_model(runs: &[ElementHandle], model: &[(i32, i32, String, String)]) {
+    assert_eq!(
+        runs.len(),
+        model.len(),
+        "the run overlay should have one element per model row"
+    );
+    for (index, (run, (_, _, text, _))) in runs.iter().zip(model).enumerate() {
+        assert_eq!(
+            run.accessible_label().as_deref(),
+            Some(text.as_str()),
+            "run {index} text differs from the model row"
+        );
+    }
+}
+
+/// The constant line step of a highlighted document, measured from the overlay.
+fn raw_line_step(runs: &[ElementHandle], model: &[(i32, i32, String, String)]) -> f32 {
+    let lines = raw_run_line_positions(runs, model);
+    assert!(
+        lines.len() >= 2,
+        "a highlighted doc needs at least two token lines to measure the step"
+    );
+    (lines[1].2 - lines[0].2) / (lines[1].0 - lines[0].0) as f32
+}
+
+/// The raw editor's horizontal scrollbar thumb, identified by its 4 px height.
+fn raw_editor_horizontal_thumb(app: &TestApp) -> (ElementHandle, ElementHandle) {
+    let scroll = raw_editor_scroll(app);
+    let thumb = scroll
+        .query_descendants()
+        .match_type_name("Rectangle")
+        .find_all()
+        .into_iter()
+        .find(|rect| {
+            let size = rect.size();
+            (size.height - 4.0).abs() <= 0.5 && size.width < 120.0
+        })
+        .expect("raw editor horizontal scrollbar thumb");
+    (scroll, thumb)
+}
+
+/// Assert the published token model is internally consistent with `buffer`: every
+/// run's text sits at its reported character column with a known kind, the gutter
+/// line count matches, and no run carries the CRLF terminator. This checks kinds
+/// and columns without pinning a whole token list.
+fn assert_raw_tokens_match(app: &TestApp, buffer: &str) {
+    const KINDS: [&str; 9] = [
+        "header", "key", "operator", "string", "number", "bool", "date", "comment", "plain",
+    ];
+    let lines: Vec<&str> = buffer.split('\n').collect();
+    let model = raw_token_model(app);
+    assert_eq!(
+        app.ui.get_raw_line_count(),
+        lines.len() as i32,
+        "the gutter line count should match the buffer"
+    );
+    assert!(
+        !model.is_empty(),
+        "a non-empty buffer should publish token runs"
+    );
+    for (line, column, text, kind) in &model {
+        assert!(
+            *line >= 0 && (*line as usize) < lines.len(),
+            "token line {line} is past the {} buffer lines",
+            lines.len()
+        );
+        assert!(
+            KINDS.contains(&kind.as_str()),
+            "unknown token kind {kind:?} for {text:?}"
+        );
+        assert!(
+            !text.contains('\r'),
+            "a token must not carry the CRLF terminator: {text:?}"
+        );
+        let source = lines[*line as usize]
+            .strip_suffix('\r')
+            .unwrap_or(lines[*line as usize]);
+        let source_chars: Vec<char> = source.chars().collect();
+        let start = *column as usize;
+        assert!(
+            start <= source_chars.len(),
+            "token column {column} is past the {} chars of {source:?}",
+            source_chars.len()
+        );
+        let found: String = source_chars
+            .iter()
+            .skip(start)
+            .take(text.chars().count())
+            .collect();
+        assert_eq!(
+            &found, text,
+            "token {kind:?} at line {line} column {column} does not match {source:?}"
+        );
+    }
+}
+
+fn press_key(app: &TestApp, text: impl Into<slint::SharedString>) {
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.into() });
+}
+
+/// Sends Ctrl+<key> as the platform-level key events the builtin `TextInput`
+/// shortcuts consume. The raw editor's context menu is not reachable from the
+/// testing tree, but `Undo`/`Redo` menu items call the same `TextInput.undo()` and
+/// `redo()` paths that Ctrl+Z and Ctrl+Shift+Z trigger.
+fn press_ctrl(app: &TestApp, key: &str) {
+    press_key(app, slint::platform::Key::Control);
+    press_key(app, key);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+            text: slint::platform::Key::Control.into(),
+        });
+    settle(250);
+}
+
+fn press_ctrl_shift(app: &TestApp, key: &str) {
+    press_key(app, slint::platform::Key::Control);
+    press_key(app, slint::platform::Key::Shift);
+    press_key(app, key);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key.into() });
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+            text: slint::platform::Key::Shift.into(),
+        });
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+            text: slint::platform::Key::Control.into(),
+        });
+    settle(250);
+}
+
+/// Assert that every non-space character of an ASCII line is covered by exactly
+/// one reported run, and that no two runs overlap.
+fn assert_ascii_line_is_covered(line: &str, spans: &[(usize, usize)]) {
+    let characters: Vec<char> = line.chars().collect();
+    let mut covered = vec![0u8; characters.len()];
+    for &(start, length) in spans {
+        assert!(
+            start + length <= characters.len(),
+            "run spans {start}..{} past the {} chars of {line:?}",
+            start + length,
+            characters.len()
+        );
+        for count in &mut covered[start..start + length] {
+            *count += 1;
+        }
+    }
+    for (index, character) in characters.iter().enumerate() {
+        if *character == ' ' {
+            continue;
+        }
+        assert_eq!(
+            covered[index], 1,
+            "character {index} ({character:?}) of {line:?} is covered {} times",
+            covered[index]
+        );
+    }
+    assert!(
+        covered.iter().all(|count| *count <= 1),
+        "overlapping runs on {line:?}: {covered:?}"
+    );
+}
+
+/// Opening a diagnostic from the Diagnostics page creates the raw editor in the
+/// same render as the jump; the editor must apply the pending jump once its
+/// viewport and content are measurable.
+#[test]
+fn diagnostic_jump_scrolls_a_freshly_mounted_raw_editor() {
+    let mut config = String::new();
+    for line in 1..=200 {
+        config.push_str(&format!("# line {line}\n"));
+    }
+    config.push_str("[appearance]\ncorner_radius = 8\n");
+    let validate = r#"{"valid":false,"diagnostics":[
+        {"severity":"error","message":"late line","file":"","line":100,"column":1},
+        {"severity":"error","message":"first line","file":"","line":1,"column":1}
+    ]}"#;
+    let app = TestApp::with_validate("raw-diag-scroll", &config, SCHEMA, validate);
+    set_window_size(&app, 920, 600);
+    settle(300);
+    app.click_sidebar("Diagnostics");
+    settle(300);
+    assert_eq!(app.ui.get_diag_count(), 2);
+
+    app.find_diagnostic("late line")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert_eq!(app.ui.get_raw_jump_line(), 100);
+    assert_eq!(app.ui.get_raw_active_line(), 99);
+    let scroll = raw_editor_scroll(&app);
+    let (_, thumb) = raw_editor_thumb(&app);
+    let scrolled = thumb.absolute_position().y - scroll.absolute_position().y;
+    assert!(
+        scrolled > 50.0,
+        "the freshly mounted editor did not scroll: thumb {scrolled} px below the viewport top"
+    );
+
+    app.click_sidebar("Diagnostics");
+    settle(300);
+    app.find_diagnostic("first line")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_raw_jump_line(), 1);
+    assert_eq!(app.ui.get_raw_active_line(), 0);
+    let scroll = raw_editor_scroll(&app);
+    let (_, thumb) = raw_editor_thumb(&app);
+    assert!(
+        (thumb.absolute_position().y - scroll.absolute_position().y).abs() <= 0.5,
+        "line 1 did not return the freshly mounted editor to the top"
+    );
+}
+
+/// The exposed active line follows the caret while typing. The testing backend
+/// delivers text through window key events and reports the caret one edit late,
+/// so the newline and the following character are two events.
+#[test]
+fn raw_editor_active_line_follows_typing() {
+    let app = TestApp::new("raw-caret", "one\ntwo\nthree\n", SCHEMA);
+    set_window_size(&app, 920, 600);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(300);
+    assert_eq!(app.ui.get_raw_active_line(), 0);
+
+    let editor = app.find_editor("Raw TOML");
+    // Focus the editor, then pin the caret to the end of the buffer.
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    let len = editor.accessible_value().expect("raw text").len() as i32;
+    editor.set_accessible_selection_offsets(len, len);
+    settle(200);
+    assert_eq!(
+        app.ui.get_raw_active_line(),
+        3,
+        "the caret should sit on the last line of a four-line buffer"
+    );
+
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    settle(300);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "X".into() });
+    settle(300);
+
+    let count = app.ui.get_raw_line_count();
+    let active = app.ui.get_raw_active_line();
+    assert_eq!(count, 5);
+    assert_eq!(
+        active,
+        count - 1,
+        "the band should sit on the new last line: active {active}, count {count}"
+    );
+    assert!(editor.accessible_value().expect("raw text").ends_with("X"));
+}
+
+/// Editing the raw buffer must drop the pending diagnostics jump: a later
+/// re-render may not re-apply the stale line and pull the caret back.
+#[test]
+fn raw_edit_does_not_reapply_the_stale_jump() {
+    let mut config = String::new();
+    for line in 1..=200 {
+        config.push_str(&format!("# line {line}\n"));
+    }
+    config.push_str("[appearance]\ncorner_radius = 8\n");
+    let app = TestApp::new_in_section_advanced("raw-stale-jump", &config, SCHEMA, "raw");
+    set_window_size(&app, 920, 600);
+    settle(300);
+    let path = app.config.display().to_string();
+
+    app.ui.invoke_open_diagnostic(path.clone().into(), 100);
+    settle(300);
+    assert_eq!(app.ui.get_raw_jump_line(), 100);
+    assert_eq!(app.ui.get_raw_active_line(), 99);
+
+    // Focus the editor, then put the caret at the start of the buffer.
+    let editor = app.find_editor("Raw TOML");
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    editor.set_accessible_selection_offsets(0, 0);
+    settle(200);
+    assert_eq!(app.ui.get_raw_active_line(), 0);
+
+    // Insert a line at the top. Typing is delivered as window key events and the
+    // backend reports the caret one edit late, so the newline and the character
+    // are two events; after both, the caret sits on the inserted line.
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    settle(300);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "X".into() });
+    settle(300);
+    assert_eq!(app.ui.get_raw_line_count(), 204);
+    assert!(
+        editor
+            .accessible_value()
+            .expect("raw text")
+            .starts_with("\nX"),
+        "the inserted line is missing from the buffer"
+    );
+    assert_eq!(app.ui.get_raw_active_line(), 1);
+
+    // Re-render the mounted raw page without reloading it.
+    app.click_sidebar("Raw TOML");
+    settle(300);
+    assert_eq!(
+        app.ui.get_raw_jump_line(),
+        -1,
+        "an edit should clear the pending diagnostics jump"
+    );
+    assert_eq!(
+        app.ui.get_raw_active_line(),
+        1,
+        "the stale jump pulled the caret back to line 100"
+    );
+    assert_eq!(app.ui.get_raw_line_count(), 204);
+    assert!(
+        editor
+            .accessible_value()
+            .expect("raw text")
+            .starts_with("\nX")
+    );
+
+    // A new diagnostic jump after the edit still scrolls to its line.
+    app.find_button("Reload").invoke_accessible_default_action();
+    settle(300);
+    app.ui.invoke_open_diagnostic(path.into(), 150);
+    settle(300);
+    assert_eq!(app.ui.get_raw_jump_line(), 150);
+    assert_eq!(app.ui.get_raw_active_line(), 149);
+    let scroll = raw_editor_scroll(&app);
+    let (_, thumb) = raw_editor_thumb(&app);
+    assert!(
+        thumb.absolute_position().y - scroll.absolute_position().y > 50.0,
+        "the new jump did not scroll the editor"
+    );
+}
+
+#[test]
+fn raw_editor_writes_exact_text() {
+    let app = TestApp::new(
+        "raw",
+        "[appearance]\n# keep this comment\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value("[appearance]\n# keep this comment\ncorner_radius = 12\n");
+    assert!(app.ui.get_raw_dirty());
+
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_raw_dirty());
+    app.ui.invoke_check_files();
+    assert!(app.ui.get_external_change_message().is_empty());
+
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(text.contains("# keep this comment"));
+    let saved: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        saved
+            .get("appearance")
+            .and_then(|table| table.get("corner_radius"))
+            .and_then(toml::Value::as_integer),
+        Some(12)
+    );
+}
+
+#[test]
+fn raw_editor_gutter_numbers_follow_the_content() {
+    const MAIN: &str = "[include]\nfiles = [\"extra.toml\"]\n\n[appearance]\ncorner_radius = 8\n";
+    const EXTRA: &str = "# extra one\n# extra two\n";
+    let app = TestApp::with_files("raw-gutter", MAIN, SCHEMA, &[("extra.toml", EXTRA)]);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(300);
+
+    // The main file ends with a newline, so the trailing empty line counts.
+    assert_eq!(app.ui.get_raw_line_count(), 6);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2\n3\n4\n5\n6");
+
+    // Switching files rebuilds the buffer and its gutter.
+    app.find_button("extra.toml")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_raw_path_label().contains("extra.toml"));
+    assert_eq!(app.ui.get_raw_line_count(), 3);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2\n3");
+
+    app.find_button("config.toml (main)")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_raw_line_count(), 6);
+
+    // Typing updates the gutter immediately, without a Refresh.
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value("");
+    settle(100);
+    assert_eq!(
+        app.ui.get_raw_line_count(),
+        1,
+        "an empty buffer is one line"
+    );
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1");
+
+    editor.set_accessible_value("one\ntwo");
+    settle(100);
+    assert_eq!(app.ui.get_raw_line_count(), 2);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2");
+
+    editor.set_accessible_value("one\ntwo\n");
+    settle(100);
+    assert_eq!(
+        app.ui.get_raw_line_count(),
+        3,
+        "a trailing newline adds an empty line"
+    );
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2\n3");
+
+    // Reload follows the file on disk.
+    std::fs::write(&app.config, "# disk one\n# disk two\n").unwrap();
+    app.find_button("Reload").invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_raw_dirty());
+    assert_eq!(app.ui.get_raw_line_count(), 3);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2\n3");
+}
+
+/// Jumps to a late line and back to the top with the editor already mounted.
+/// The fresh Diagnostics-page mount is covered by
+/// `diagnostic_jump_scrolls_a_freshly_mounted_raw_editor`.
+#[test]
+fn raw_editor_jump_scrolls_to_a_late_line_and_back_to_the_top() {
+    let mut config = String::new();
+    for line in 1..=200 {
+        config.push_str(&format!("# line {line}\n"));
+    }
+    config.push_str("[appearance]\ncorner_radius = 8\n");
+    let app = TestApp::new_in_section_advanced("raw-jump", &config, SCHEMA, "raw");
+    set_window_size(&app, 920, 600);
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert_eq!(app.ui.get_raw_line_count(), 203);
+
+    let offset: usize = config.lines().take(99).map(|line| line.len() + 1).sum();
+    let (scroll, thumb) = raw_editor_thumb(&app);
+    let before = thumb.absolute_position().y;
+
+    app.ui
+        .invoke_open_diagnostic(app.config.display().to_string().into(), 100);
+    settle(300);
+    assert_eq!(app.ui.get_raw_jump_line(), 100);
+    assert_eq!(app.ui.get_raw_jump_offset() as usize, offset);
+    assert_eq!(app.ui.get_raw_active_line(), 99);
+    let after = thumb.absolute_position().y;
+    assert!(
+        after > before + 100.0,
+        "the editor did not scroll to line 100: {before} -> {after}"
+    );
+
+    // Derive the scrolled viewport from the thumb. The editor's `TextInput` is as
+    // tall as `line_count * line-height + Theme.space-sm`; the scroll viewport is
+    // the `FlatScrollView` height, and the thumb maps its travel to max-scroll.
+    let editor_height = app.find_editor("Raw TOML").size().height;
+    let line_height = (editor_height - 8.0) / 203.0;
+    let max_scroll = editor_height - scroll.size().height;
+    let progress =
+        (after - scroll.absolute_position().y) / (scroll.size().height - thumb.size().height);
+    let viewport_y = progress * max_scroll;
+    let target_y = 99.0 * line_height;
+    assert!(
+        target_y >= viewport_y - line_height
+            && target_y + line_height <= viewport_y + scroll.size().height + line_height,
+        "line 100 is outside the scrolled viewport: target {target_y}, viewport {viewport_y}..{}",
+        viewport_y + scroll.size().height
+    );
+
+    app.ui
+        .invoke_open_diagnostic(app.config.display().to_string().into(), 1);
+    settle(300);
+    assert_eq!(app.ui.get_raw_jump_line(), 1);
+    assert_eq!(app.ui.get_raw_jump_offset(), 0);
+    assert_eq!(app.ui.get_raw_active_line(), 0);
+    let top = thumb.absolute_position().y;
+    assert!(
+        (top - before).abs() <= 0.5,
+        "line 1 did not scroll back to the top: {before} -> {top}"
+    );
+}
+
+#[test]
+fn raw_editor_panel_fits_the_page_column_at_the_minimum_window() {
+    let app = TestApp::new("raw-layout", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    set_window_size(&app, 920, 600);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(300);
+
+    let panel = ElementHandle::find_by_element_id(&app.ui, "AppWindow::raw_editor_panel")
+        .next()
+        .expect("raw editor panel id");
+    let (_, content_width) = content_column(920.0);
+    let expected_panel = content_width - RAW_LIST_WIDTH - PANEL_GAP;
+    let panel_position = panel.absolute_position();
+    let panel_size = panel.size();
+    assert!(
+        (panel_size.width - expected_panel).abs() <= 1.0,
+        "the raw editor panel is {} px wide, expected {expected_panel}",
+        panel_size.width
+    );
+    assert!(
+        (panel_position.x - (KEYBIND_SHELL_INSET + 24.0 + RAW_LIST_WIDTH + PANEL_GAP)).abs() <= 1.0,
+        "the raw editor panel starts at x={}",
+        panel_position.x
+    );
+    assert!(panel_position.x + panel_size.width <= 920.0);
+
+    let scroll = raw_editor_scroll(&app);
+    let scroll_position = scroll.absolute_position();
+    let scroll_size = scroll.size();
+    assert!(
+        (scroll_position.x - (panel_position.x + RAW_GUTTER_WIDTH)).abs() <= 0.5,
+        "the text viewport starts {} px after the panel, expected {RAW_GUTTER_WIDTH}",
+        scroll_position.x - panel_position.x
+    );
+    assert!(
+        (scroll_size.width - (panel_size.width - RAW_GUTTER_WIDTH)).abs() <= 0.5,
+        "the text viewport is {} px wide",
+        scroll_size.width
+    );
+    assert!(scroll_size.width > 0.0);
+    assert!(scroll_position.y + scroll_size.height <= 600.5);
+
+    let editor = app.find_editor("Raw TOML");
+    assert!(editor.size().width > 0.0, "the text area has no width");
+    assert!(
+        (editor.size().width - scroll_size.width).abs() <= 0.5,
+        "short content should fill the viewport: {} vs {}",
+        editor.size().width,
+        scroll_size.width
+    );
+
+    // A long line widens the scroll content, never the page panel.
+    let panel_before = panel.size().width;
+    editor.set_accessible_value("#".repeat(2000));
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+    assert!(
+        editor.size().width > scroll_size.width + 100.0,
+        "a long line should widen the editor's scroll content: {}",
+        editor.size().width
+    );
+    assert!(
+        (panel.size().width - panel_before).abs() <= 0.5,
+        "the long line widened the raw editor panel: {panel_before} -> {}",
+        panel.size().width
+    );
+    assert!(panel.absolute_position().x + panel.size().width <= 920.0);
+}
+
+/// The tokenizer's own unit tests cover the pure rules; this journey pins what the
+/// raw page publishes for a hand-written document: kinds, character columns, exact
+/// text, full coverage of ASCII lines, and the tab/non-ASCII plain fallback.
+#[test]
+fn raw_editor_highlight_tokens_match_the_loaded_text() {
+    const CONFIG: &str = "# top comment\n[appearance]\ncorner_radius = 8  # trailing\nrounded_corners = true\nname = \"Vespera\"\nrelease = 1979-05-27\npoint = { x = 1, y = [2, 3] }\nratio = 3.14 # note\ntitle = \"café\"\n";
+    let app = TestApp::new_in_section_advanced("raw-token-model", CONFIG, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert_eq!(app.ui.get_raw_line_count(), 10);
+
+    let model = raw_token_model(&app);
+    assert!(!model.is_empty(), "the loaded text should be highlighted");
+    let token = |line: i32, column: i32, text: &str, kind: &str| {
+        (line, column, text.to_string(), kind.to_string())
+    };
+
+    // Representative runs: each kind, its exact character column, and its text.
+    for expected in [
+        token(0, 0, "# top comment", "comment"),
+        token(1, 0, "[appearance]", "header"),
+        token(2, 0, "corner_radius", "key"),
+        token(2, 14, "=", "operator"),
+        token(2, 16, "8", "number"),
+        token(2, 19, "# trailing", "comment"),
+        token(3, 0, "rounded_corners", "key"),
+        token(3, 18, "true", "bool"),
+        token(4, 7, "\"Vespera\"", "string"),
+        token(5, 10, "1979-05-27", "date"),
+        token(6, 8, "{", "operator"),
+        token(6, 21, "[", "operator"),
+        token(6, 26, "]", "operator"),
+        token(6, 28, "}", "operator"),
+        token(7, 13, "# note", "comment"),
+    ] {
+        assert!(
+            model.contains(&expected),
+            "missing token {expected:?} in {model:?}"
+        );
+    }
+
+    // Every non-space character of each ASCII line is covered exactly once, with no
+    // overlapping runs and no whitespace-only run.
+    let lines: Vec<&str> = CONFIG.split('\n').collect();
+    for line_index in 0..8i32 {
+        let spans: Vec<(usize, usize)> = model
+            .iter()
+            .filter(|row| row.0 == line_index)
+            .map(|row| (row.1 as usize, row.2.chars().count()))
+            .collect();
+        assert_ascii_line_is_covered(lines[line_index as usize], &spans);
+    }
+    assert!(
+        model.iter().all(|(_, _, text, _)| !text.trim().is_empty()),
+        "whitespace-only run in {model:?}"
+    );
+    assert!(
+        model
+            .iter()
+            .all(|(line, _, _, _)| *line < app.ui.get_raw_line_count()),
+        "a run points past the gutter line count"
+    );
+
+    // A line with a multi-byte character falls back to one plain run at column 0
+    // covering the whole line, because columns are character offsets.
+    let fallback: Vec<_> = model.iter().filter(|row| row.0 == 8).collect();
+    assert_eq!(fallback.len(), 1, "the non-ASCII line should be one run");
+    assert_eq!(
+        (
+            fallback[0].1,
+            fallback[0].2.as_str(),
+            fallback[0].3.as_str()
+        ),
+        (0, "title = \"café\"", "plain")
+    );
+    assert_eq!(
+        fallback[0].2.chars().count(),
+        lines[8].chars().count(),
+        "the fallback run should cover the whole line"
+    );
+}
+
+/// Editing and file switching rebuild the model through `apply_raw_content`, so the
+/// overlay cannot lag the buffer, the gutter, or the active file.
+#[test]
+fn raw_editor_highlight_tokens_follow_typing_and_file_switch() {
+    const MAIN: &str = "[include]\nfiles = [\"extra.toml\"]\n\n[appearance]\ncorner_radius = 8\n";
+    const EXTRA: &str = "# extra one\nkey = \"value\"\nn = 1\n";
+    let app = TestApp::with_files("raw-token-typing", MAIN, SCHEMA, &[("extra.toml", EXTRA)]);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(300);
+
+    let model = raw_token_model(&app);
+    assert!(
+        model.contains(&(1, 0, "files".to_string(), "key".to_string())),
+        "the main file should be highlighted: {model:?}"
+    );
+
+    // Switching files rebuilds the buffer and its tokens.
+    app.find_button("extra.toml")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_raw_path_label().contains("extra.toml"));
+    let model = raw_token_model(&app);
+    assert_eq!(model.len(), 7, "extra.toml has seven runs: {model:?}");
+    assert!(model.contains(&(0, 0, "# extra one".to_string(), "comment".to_string())));
+
+    // Typing replaces the model without a Refresh or re-navigation.
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value("# typed\nkey = \"v\"\nn = 2\n");
+    assert_eq!(
+        raw_token_model(&app),
+        vec![
+            (0, 0, "# typed".to_string(), "comment".to_string()),
+            (1, 0, "key".to_string(), "key".to_string()),
+            (1, 4, "=".to_string(), "operator".to_string()),
+            (1, 6, "\"v\"".to_string(), "string".to_string()),
+            (2, 0, "n".to_string(), "key".to_string()),
+            (2, 2, "=".to_string(), "operator".to_string()),
+            (2, 4, "2".to_string(), "number".to_string()),
+        ],
+        "typing should publish the new tokens immediately"
+    );
+    settle(100);
+    assert_eq!(app.ui.get_raw_line_count(), 4);
+    assert_runs_match_model(&raw_token_runs(&app), &raw_token_model(&app));
+
+    // An empty buffer has no runs and a single gutter line.
+    editor.set_accessible_value("");
+    settle(100);
+    assert!(raw_token_model(&app).is_empty());
+    assert_eq!(raw_token_runs(&app).len(), 0);
+    assert_eq!(app.ui.get_raw_line_count(), 1);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1");
+
+    // The gutter count stays consistent with the highest token line.
+    editor.set_accessible_value("one\ntwo\nthree");
+    settle(100);
+    let model = raw_token_model(&app);
+    assert_eq!(app.ui.get_raw_line_count(), 3);
+    let highest = model.iter().map(|row| row.0).max().expect("tokens");
+    assert_eq!(highest, 2);
+    assert_eq!(
+        app.ui.get_raw_line_count(),
+        highest + 1,
+        "a three-line buffer with tokens through line 3 has three gutter lines"
+    );
+
+    // Reloading discards the draft, then switching back restores the main file's
+    // tokens.
+    app.find_button("Reload").invoke_accessible_default_action();
+    settle(300);
+    assert!(raw_token_model(&app).contains(&(
+        0,
+        0,
+        "# extra one".to_string(),
+        "comment".to_string()
+    )));
+    app.find_button("config.toml (main)")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(raw_token_model(&app).contains(&(1, 0, "files".to_string(), "key".to_string())));
+}
+
+/// The exported run overlay is one element per model row, positioned from the
+/// model's character column and line, and it preserves model text and order. The
+/// highlighted and unhighlighted modes keep the same editor panel width.
+#[test]
+fn raw_editor_highlight_runs_render_and_cover_the_lines() {
+    const CONFIG: &str =
+        "# one\n[appearance]\ncorner_radius = 8\nrounded_corners = true\nnote = \"x y\"\n";
+    let app = TestApp::new_in_section_advanced("raw-token-runs", CONFIG, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+
+    let model = raw_token_model(&app);
+    let runs = raw_token_runs(&app);
+    assert!(!model.is_empty());
+    assert_runs_match_model(&runs, &model);
+
+    let lines = raw_run_line_positions(&runs, &model);
+    assert_eq!(lines.len(), 5, "five token lines");
+
+    // Every column-0 run shares one x; a run's x is its column times the mono advance.
+    let base_x = lines[0].1;
+    for (line, x, _) in &lines {
+        assert!(
+            (x - base_x).abs() <= 0.5,
+            "line {line} starts at x={x}, expected {base_x}"
+        );
+    }
+    for (run, (line, column, _, _)) in runs.iter().zip(&model) {
+        if *column == 0 {
+            let measured = run.absolute_position().x;
+            assert!(
+                (measured - base_x).abs() <= 0.5,
+                "column-0 run on line {line} is at x={measured}, expected {base_x}"
+            );
+        }
+    }
+    let (advance_run, (_, advance_column, _, _)) = runs
+        .iter()
+        .zip(&model)
+        .find(|(_, row)| row.1 > 0)
+        .expect("a run past column 0");
+    let advance = (advance_run.absolute_position().x - base_x) / *advance_column as f32;
+    assert!(advance > 4.0, "unexpected mono advance {advance}");
+    for (run, (line, column, _, _)) in runs.iter().zip(&model) {
+        let expected_x = base_x + *column as f32 * advance;
+        let measured = run.absolute_position().x;
+        assert!(
+            (measured - expected_x).abs() <= 0.5,
+            "line {line} column {column} is at x={measured}, expected {expected_x}"
+        );
+    }
+
+    // Runs on one line share y; consecutive lines step by one constant.
+    for (line, _, y) in &lines {
+        let same_line: Vec<f32> = runs
+            .iter()
+            .zip(&model)
+            .filter(|(_, row)| row.0 == *line)
+            .map(|(run, _)| run.absolute_position().y)
+            .collect();
+        assert!(
+            same_line
+                .iter()
+                .all(|candidate| (candidate - y).abs() <= 0.5),
+            "runs on line {line} do not share y={y}: {same_line:?}"
+        );
+    }
+    let step = (lines[1].2 - lines[0].2) / (lines[1].0 - lines[0].0) as f32;
+    for pair in lines.windows(2) {
+        let expected = pair[0].2 + step * (pair[1].0 - pair[0].0) as f32;
+        assert!(
+            (pair[1].2 - expected).abs() <= 0.5,
+            "line {} y={} but expected {expected} from a {step} px step",
+            pair[1].0,
+            pair[1].2
+        );
+    }
+
+    // The overlay must not resize the page panel at the minimum window, and turning
+    // highlighting off with an over-cap buffer must not resize it either.
+    set_window_size(&app, 920, 600);
+    settle(300);
+    assert!(!raw_token_model(&app).is_empty());
+    let (_, content_width) = content_column(920.0);
+    let expected_panel = content_width - RAW_LIST_WIDTH - PANEL_GAP;
+    assert_panel_width(
+        &app,
+        "AppWindow::raw_editor_panel",
+        expected_panel,
+        "highlighted raw editor",
+    );
+
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value(vec!["# line"; 401].join("\n"));
+    settle(200);
+    assert!(
+        raw_token_model(&app).is_empty(),
+        "401 lines must disable highlighting"
+    );
+    assert_eq!(raw_token_runs(&app).len(), 0);
+    assert_panel_width(
+        &app,
+        "AppWindow::raw_editor_panel",
+        expected_panel,
+        "unhighlighted raw editor",
+    );
+}
+
+/// Highlighted mode replaces the input's own caret with `RawEditorCaret`; it appears
+/// only while the editor is focused, sits on the caret's line, and is one line tall.
+#[test]
+fn raw_editor_highlight_caret_renders_when_focused() {
+    const CONFIG: &str =
+        "# one\n[appearance]\ncorner_radius = 8\nrounded_corners = true\nnote = \"x y\"\n";
+    let app = TestApp::new_in_section_advanced("raw-token-caret", CONFIG, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+
+    assert!(
+        ElementHandle::find_by_element_type_name(&app.ui, "RawEditorCaret")
+            .next()
+            .is_none(),
+        "the highlight caret must stay hidden while the editor is unfocused"
+    );
+
+    let editor = app.find_editor("Raw TOML");
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    let text = editor.accessible_value().expect("raw text");
+    let offset: i32 = text
+        .lines()
+        .take(2)
+        .map(|line| line.chars().count() as i32 + 1)
+        .sum();
+    editor.set_accessible_selection_offsets(offset, offset);
+    settle(200);
+
+    let carets: Vec<_> =
+        ElementHandle::find_by_element_type_name(&app.ui, "RawEditorCaret").collect();
+    assert_eq!(
+        carets.len(),
+        1,
+        "highlighted mode should draw exactly one caret"
+    );
+    let caret = &carets[0];
+    let model = raw_token_model(&app);
+    let runs = raw_token_runs(&app);
+    let step = raw_line_step(&runs, &model);
+    assert!(
+        (caret.size().height - step).abs() <= 0.5,
+        "caret height {} should equal the {step} px line step",
+        caret.size().height
+    );
+
+    let line_two_y = runs
+        .iter()
+        .zip(&model)
+        .find(|(_, row)| row.0 == 2)
+        .map(|(run, _)| run.absolute_position().y)
+        .expect("a run on line 3");
+    assert!(
+        (caret.absolute_position().y - line_two_y).abs() <= 0.5,
+        "the caret at y={} should sit on line 3 at y={line_two_y}",
+        caret.absolute_position().y
+    );
+
+    let raw_editor = ElementHandle::find_by_element_type_name(&app.ui, "RawEditor")
+        .next()
+        .expect("raw editor");
+    let origin = raw_editor.absolute_position();
+    let size = raw_editor.size();
+    let caret_position = caret.absolute_position();
+    assert!(
+        caret_position.x >= origin.x
+            && caret_position.y >= origin.y
+            && caret_position.x + caret.size().width <= origin.x + size.width + 0.5
+            && caret_position.y + caret.size().height <= origin.y + size.height + 0.5,
+        "caret at {caret_position:?} is outside the editor {origin:?} {size:?}"
+    );
+}
+
+/// Tab and non-ASCII lines fall back to one plain run; the surrounding lines keep
+/// their runs, and the exact bytes (tab, `é`) survive a save.
+#[test]
+fn raw_editor_highlight_falls_back_for_tab_and_non_ascii_lines() {
+    const CONFIG: &str =
+        "[appearance]\n\tcorner_radius = 8\ntitle = \"café\"\nrounded_corners = true\n";
+    const EDITED: &str =
+        "[appearance]\n\tcorner_radius = 12\ntitle = \"café\"\nrounded_corners = false\n";
+    let app = TestApp::new_in_section_advanced("raw-token-fallback", CONFIG, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+
+    let plain_runs = |line: i32| -> Vec<(i32, String, String)> {
+        raw_token_model(&app)
+            .into_iter()
+            .filter(|row| row.0 == line)
+            .map(|(_, column, text, kind)| (column, text, kind))
+            .collect()
+    };
+
+    assert_eq!(
+        plain_runs(1),
+        vec![(0, "\tcorner_radius = 8".to_string(), "plain".to_string())],
+        "a tab-indented line is one plain run at column 0"
+    );
+    assert_eq!(
+        plain_runs(2),
+        vec![(0, "title = \"café\"".to_string(), "plain".to_string())],
+        "a non-ASCII line is one plain run at column 0"
+    );
+    let ascii = plain_runs(3);
+    assert!(
+        ascii.len() >= 2,
+        "the plain fallback must stay local to its line: {ascii:?}"
+    );
+    assert!(
+        ascii
+            .iter()
+            .any(|(_, text, kind)| text == "rounded_corners" && kind == "key"),
+        "the ASCII neighbor keeps its key run: {ascii:?}"
+    );
+
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value(EDITED);
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+    assert_eq!(plain_runs(1).len(), 1);
+    assert_eq!(plain_runs(2).len(), 1);
+
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_raw_dirty());
+    assert_eq!(
+        std::fs::read(&app.config).unwrap(),
+        EDITED.as_bytes(),
+        "the tab and é must be written byte-for-byte"
+    );
+}
+
+/// Above `MAX_HIGHLIGHT_LINES` the model is empty and no run is rendered, yet the
+/// gutter and the exact-text save path keep working; shrinking the buffer restores
+/// highlighting.
+#[test]
+fn raw_editor_highlight_is_off_above_the_line_cap() {
+    let over_cap = vec!["# line"; 401].join("\n");
+    let app = TestApp::new_in_section_advanced("raw-token-cap", &over_cap, SCHEMA, "raw");
+    settle(300);
+
+    assert_eq!(app.ui.get_raw_line_count(), 401);
+    assert_eq!(
+        app.ui.get_raw_line_numbers().as_str().lines().count(),
+        401,
+        "the gutter should still number every line"
+    );
+    assert!(
+        raw_token_model(&app).is_empty(),
+        "a 401-line document must not be tokenized"
+    );
+    assert_eq!(raw_token_runs(&app).len(), 0);
+
+    // Highlighting off must not break the exact-text write path.
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_raw_dirty());
+    assert_eq!(std::fs::read(&app.config).unwrap(), over_cap.as_bytes());
+
+    // Typing under the cap re-enables highlighting immediately.
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value("[appearance]\ncorner_radius = 8\n");
+    settle(200);
+    assert_eq!(app.ui.get_raw_line_count(), 3);
+    let model = raw_token_model(&app);
+    assert!(!model.is_empty(), "a 3-line buffer should highlight again");
+    assert!(model.iter().all(|(line, _, _, _)| *line < 3));
+    assert_runs_match_model(&raw_token_runs(&app), &model);
+}
+
+/// With highlighting active, saving must write the buffer exactly: tokens are a
+/// display overlay and may never leak into the file.
+#[test]
+fn raw_editor_save_with_highlight_writes_exact_text() {
+    const EXACT: &str = "# header\n[appearance]\ncorner_radius = 12\n\n# spacing and quotes\nlabel = \"a \\\"quoted\\\" value\"\nnested = { a = [1, 2, 3], b = true }\n";
+    let app = TestApp::new(
+        "raw-token-save",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(300);
+
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value(EXACT);
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+    assert!(
+        !raw_token_model(&app).is_empty(),
+        "highlighting must be active for this save"
+    );
+    assert!(!raw_token_runs(&app).is_empty());
+
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_raw_dirty());
+    assert_eq!(
+        std::fs::read(&app.config).unwrap(),
+        EXACT.as_bytes(),
+        "the saved bytes must equal the typed buffer"
+    );
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert!(saved.get("appearance").is_some());
+}
+
+/// A diagnostics jump renders the visible token runs at the jumped-to line, keeps
+/// the scroll position across a re-render, and still has runs after returning to
+/// the top of a highlighted document.
+#[test]
+fn raw_editor_highlight_survives_jump_and_scroll() {
+    let mut config = String::new();
+    for line in 1..=200 {
+        config.push_str(&format!("# line {line}\n"));
+    }
+    config.push_str("[appearance]\ncorner_radius = 8\n");
+    let validate = r#"{"valid":false,"diagnostics":[
+        {"severity":"error","message":"late line","file":"","line":100,"column":1},
+        {"severity":"error","message":"first line","file":"","line":1,"column":1}
+    ]}"#;
+    let app = TestApp::with_validate("raw-token-jump", &config, SCHEMA, validate);
+    set_window_size(&app, 920, 600);
+    settle(300);
+    app.click_sidebar("Diagnostics");
+    settle(300);
+    assert_eq!(app.ui.get_diag_count(), 2);
+
+    app.find_diagnostic("late line")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert_eq!(app.ui.get_raw_jump_line(), 100);
+    assert_eq!(app.ui.get_raw_active_line(), 99);
+
+    let model = raw_token_model(&app);
+    assert!(
+        model.len() > 100,
+        "the whole 203-line document should be tokenized, got {}",
+        model.len()
+    );
+    let visible = raw_token_runs(&app);
+    assert!(
+        !visible.is_empty(),
+        "the jumped-to line should render token runs"
+    );
+    assert!(
+        visible.len() < model.len(),
+        "the viewport should clip the runs away from line 100"
+    );
+
+    let (scroll, thumb) = raw_editor_thumb(&app);
+    let jumped = thumb.absolute_position().y - scroll.absolute_position().y;
+    assert!(
+        jumped > 50.0,
+        "the jump did not scroll the editor: thumb {jumped} px below the viewport top"
+    );
+
+    // Re-rendering the mounted raw page keeps the jump's scroll position and runs.
+    app.click_sidebar("Raw TOML");
+    settle(300);
+    let scroll = raw_editor_scroll(&app);
+    let (_, thumb) = raw_editor_thumb(&app);
+    assert!(
+        (thumb.absolute_position().y - scroll.absolute_position().y - jumped).abs() <= 0.5,
+        "the re-render moved the scrolled viewport"
+    );
+    assert!(!raw_token_runs(&app).is_empty());
+
+    // Back at line 1 the editor is at the top and still highlighted.
+    app.ui
+        .invoke_open_diagnostic(app.config.display().to_string().into(), 1);
+    settle(300);
+    assert_eq!(app.ui.get_raw_jump_line(), 1);
+    assert_eq!(app.ui.get_raw_active_line(), 0);
+    let (scroll, thumb) = raw_editor_thumb(&app);
+    assert!(
+        (thumb.absolute_position().y - scroll.absolute_position().y).abs() <= 0.5,
+        "line 1 did not return the editor to the top"
+    );
+    let top_runs = raw_token_runs(&app);
+    assert!(!top_runs.is_empty(), "runs should be present at the top");
+    assert!(
+        top_runs
+            .iter()
+            .any(|run| run.accessible_label().as_deref() == Some("# line 1")),
+        "the first line's comment run should be visible"
+    );
+}
+
+/// A syntax error is rejected before any write: the file bytes, the typed buffer,
+/// its dirty state, and the highlight model all survive unchanged.
+#[test]
+fn raw_editor_failed_syntax_save_keeps_the_file_and_buffer_highlighted() {
+    const ORIGINAL: &str = "[appearance]\ncorner_radius = 8\n";
+    const BROKEN: &str = "[appearance\ncorner_radius = 8\n";
+    let app = TestApp::new_in_section_advanced("raw-save-syntax", ORIGINAL, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+    let before = std::fs::read(&app.config).unwrap();
+
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value(BROKEN);
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+    let model = raw_token_model(&app);
+    assert!(!model.is_empty(), "the broken buffer should still tokenize");
+
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    let error = app.ui.get_error_message();
+    assert!(
+        error.contains("TOML syntax error"),
+        "a syntax error should be reported: {error:?}"
+    );
+    assert_eq!(
+        std::fs::read(&app.config).unwrap(),
+        before,
+        "a rejected save must not change the file"
+    );
+    assert_eq!(app.ui.get_raw_content().as_str(), BROKEN);
+    assert_eq!(editor.accessible_value().as_deref(), Some(BROKEN));
+    assert!(app.ui.get_raw_dirty());
+    assert_eq!(
+        raw_token_model(&app),
+        model,
+        "the failed save should not rebuild the token model"
+    );
+    assert_raw_tokens_match(&app, BROKEN);
+}
+
+/// Semantic validation runs after the atomic replace, so its failure must restore
+/// the original bytes and keep the typed buffer highlighted.
+#[test]
+fn raw_editor_failed_validation_save_rolls_back_and_keeps_highlighting() {
+    const ORIGINAL: &str = "[appearance]\ncorner_radius = 8\n";
+    const INVALID_BUT_PARSEABLE: &str = "[appearance]\ncorner_radius = -1\n";
+    let app = TestApp::new_in_section_advanced("raw-save-validation", ORIGINAL, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+    let before = std::fs::read(&app.config).unwrap();
+    std::fs::write(
+        app.config.parent().unwrap().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[
+            {"severity":"error","message":"corner_radius must be positive","file":"","line":2,"column":1}
+        ]}"#,
+    )
+    .unwrap();
+
+    let editor = app.find_editor("Raw TOML");
+    editor.set_accessible_value(INVALID_BUT_PARSEABLE);
+    settle(200);
+    assert!(app.ui.get_raw_dirty());
+    assert!(!raw_token_model(&app).is_empty());
+
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    let error = app.ui.get_error_message();
+    assert!(
+        error.contains("corner_radius must be positive"),
+        "the semantic error should be reported: {error:?}"
+    );
+    assert_eq!(
+        std::fs::read(&app.config).unwrap(),
+        before,
+        "a failed validation must restore the original bytes"
+    );
+    assert_eq!(app.ui.get_raw_content().as_str(), INVALID_BUT_PARSEABLE);
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some(INVALID_BUT_PARSEABLE)
+    );
+    assert!(app.ui.get_raw_dirty());
+    assert_raw_tokens_match(&app, INVALID_BUT_PARSEABLE);
+}
+
+/// Ctrl+Z and Ctrl+Shift+Z use the built-in `TextInput` undo stack, whose `edited`
+/// callback must rebuild the tokens and keep the gutter in step.
+#[test]
+fn raw_editor_undo_and_redo_rebuild_the_highlight_model() {
+    const ORIGINAL: &str = "[appearance]\nrounded_corners = fals";
+    const TYPED: &str = "[appearance]\nrounded_corners = false";
+    let app = TestApp::new_in_section_advanced("raw-undo-tokens", ORIGINAL, SCHEMA, "raw");
+    settle(300);
+
+    let editor = app.find_editor("Raw TOML");
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    let end = editor.accessible_value().expect("raw text").len() as i32;
+    editor.set_accessible_selection_offsets(end, end);
+    settle(200);
+
+    press_key(&app, "e");
+    settle(300);
+    assert_eq!(editor.accessible_value().as_deref(), Some(TYPED));
+    assert!(
+        raw_token_model(&app).contains(&(1, 18, "false".to_string(), "bool".to_string())),
+        "typing should publish the completed bool: {:?}",
+        raw_token_model(&app)
+    );
+    assert_eq!(app.ui.get_raw_line_count(), 2);
+    assert!(app.ui.get_raw_dirty());
+
+    press_ctrl(&app, "z");
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some(ORIGINAL),
+        "Ctrl+Z did not restore the previous text"
+    );
+    let undone = raw_token_model(&app);
+    assert!(
+        !undone.contains(&(1, 18, "false".to_string(), "bool".to_string())),
+        "undo left the completed bool highlighted: {undone:?}"
+    );
+    assert!(
+        undone.iter().any(|(line, column, text, kind)| *line == 1
+            && *column == 18
+            && text == "fals"
+            && kind == "plain"),
+        "undo should publish the plain run again: {undone:?}"
+    );
+    assert_eq!(app.ui.get_raw_line_count(), 2);
+    assert!(!app.ui.get_raw_dirty());
+
+    press_ctrl_shift(&app, "z");
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some(TYPED),
+        "Ctrl+Shift+Z did not restore the typed text"
+    );
+    assert!(
+        raw_token_model(&app).contains(&(1, 18, "false".to_string(), "bool".to_string())),
+        "redo should publish the bool run again: {:?}",
+        raw_token_model(&app)
+    );
+    assert_eq!(app.ui.get_raw_line_count(), 2);
+}
+
+/// A CRLF file keeps its exact bytes through the raw editor. Tokens drop the
+/// carriage return, and an insertion keeps every existing `\r\n` pair.
+#[test]
+fn raw_editor_highlight_keeps_crlf_bytes_and_strips_carriage_returns() {
+    const ORIGINAL: &str = "[appearance]\r\ncorner_radius = 8\r\n";
+    const EDITED: &str = "[appearance]\r\ncorner_radius = 80\r\n";
+    let app = TestApp::new_in_section_advanced("raw-crlf", ORIGINAL, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+
+    assert_eq!(app.ui.get_raw_line_count(), 3);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2\n3");
+    let model = raw_token_model(&app);
+    assert!(!model.is_empty());
+    assert!(
+        model.iter().all(|(_, _, text, _)| !text.contains('\r')),
+        "tokens must not include the CRLF terminator: {model:?}"
+    );
+
+    let editor = app.find_editor("Raw TOML");
+    assert_eq!(editor.accessible_value().as_deref(), Some(ORIGINAL));
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    // Insert the extra digit between the value and its `\r\n`.
+    let insert_at = ORIGINAL.len() as i32 - 2;
+    editor.set_accessible_selection_offsets(insert_at, insert_at);
+    settle(200);
+    press_key(&app, "0");
+    settle(300);
+
+    assert_eq!(editor.accessible_value().as_deref(), Some(EDITED));
+    assert!(app.ui.get_raw_dirty());
+    assert_raw_tokens_match(&app, EDITED);
+
+    app.find_button("Save file")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_raw_dirty());
+    let saved = std::fs::read(&app.config).unwrap();
+    assert_eq!(
+        saved,
+        EDITED.as_bytes(),
+        "CRLF must survive the exact-text save"
+    );
+    for (index, byte) in saved.iter().enumerate() {
+        if *byte == b'\n' {
+            assert_eq!(
+                saved[index - 1],
+                b'\r',
+                "an LF without its CR at byte {index}"
+            );
+        }
+    }
+}
+
+/// Selecting text and copying it must move the buffer text, not the highlight
+/// runs. The testing backend keeps an in-memory clipboard, so a copy followed by a
+/// paste proves the exact selection round-trips.
+#[test]
+fn raw_editor_selection_copy_uses_the_buffer_text_not_the_highlight_runs() {
+    const CONFIG: &str = "[appearance]\nrounded_corners = true\n";
+    let app = TestApp::new_in_section_advanced("raw-selection-copy", CONFIG, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+
+    let editor = app.find_editor("Raw TOML");
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    let len = CONFIG.len() as i32;
+    editor.set_accessible_selection_offsets(0, len);
+    settle(200);
+
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some(CONFIG),
+        "the accessible value must stay the whole buffer"
+    );
+    assert_eq!(app.ui.get_raw_content().as_str(), CONFIG);
+    let selected_model = raw_token_model(&app);
+    assert!(!selected_model.is_empty());
+    assert_eq!(
+        raw_token_model(&app),
+        selected_model,
+        "selecting text must not rebuild the token model"
+    );
+
+    press_ctrl(&app, "c");
+    let end = editor.accessible_value().expect("raw text").len() as i32;
+    editor.set_accessible_selection_offsets(end, end);
+    settle(150);
+    press_ctrl(&app, "v");
+
+    let doubled = format!("{CONFIG}{CONFIG}");
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some(doubled.as_str()),
+        "the pasted text should be the exact buffer selection"
+    );
+    assert!(app.ui.get_raw_dirty());
+    assert_raw_tokens_match(&app, &doubled);
+}
+
+/// Pending field edits make raw editing read-only, but highlighting, the gutter,
+/// and the accessible text-input label must remain.
+#[test]
+fn raw_editor_highlight_remains_read_only_with_pending_field_edits() {
+    const CONFIG: &str = "[appearance]\nrounded_corners = false\n";
+    let app = TestApp::new("raw-read-only", CONFIG, SCHEMA);
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Appearance");
+    settle(250);
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_dirty(), "the toggle should be a pending edit");
+
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    settle(300);
+
+    assert!(!app.ui.get_raw_editable());
+    assert!(!app.ui.get_raw_dirty());
+    let editor = app.find_editor("Raw TOML");
+    assert_eq!(editor.accessible_label().as_deref(), Some("Raw TOML"));
+    assert_eq!(editor.accessible_read_only(), Some(true));
+    assert!(
+        ElementHandle::find_by_element_type_name(&app.ui, "RawEditorCaret")
+            .next()
+            .is_none(),
+        "an unfocused read-only raw editor must not draw the highlight caret"
+    );
+    assert!(
+        !raw_token_model(&app).is_empty(),
+        "highlighting must stay supplied while raw editing is blocked"
+    );
+    assert!(!raw_token_runs(&app).is_empty());
+    assert_eq!(app.ui.get_raw_content().as_str(), CONFIG);
+    assert_raw_tokens_match(&app, CONFIG);
+}
+
+/// The run, caret, and IME overlays are decorative. Inside the raw editor only the
+/// single `TextInput` may carry an accessible role.
+#[test]
+fn raw_editor_highlight_overlays_stay_out_of_the_accessibility_tree() {
+    const CONFIG: &str = "[appearance]\ncorner_radius = 8\nnote = \"x\"\n";
+    let app = TestApp::new_in_section_advanced("raw-a11y-roles", CONFIG, SCHEMA, "raw");
+    set_window_size(&app, 1180, 780);
+    settle(300);
+
+    let editor = app.find_editor("Raw TOML");
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    editor.set_accessible_selection_offsets(1, 1);
+    settle(200);
+
+    let runs = raw_token_runs(&app);
+    assert!(!runs.is_empty());
+    for run in &runs {
+        assert_eq!(
+            run.accessible_role(),
+            Some(AccessibleRole::None),
+            "a RawTokenRun must not be exposed: {:?}",
+            run.accessible_label()
+        );
+        // Residual risk: a Slint `Text` with `accessible-role: none` still answers
+        // `accessible_label` with its run text. Only the role is isolated here.
+    }
+    let carets: Vec<_> =
+        ElementHandle::find_by_element_type_name(&app.ui, "RawEditorCaret").collect();
+    assert_eq!(carets.len(), 1, "the focused editor should draw one caret");
+    assert_eq!(
+        carets[0].accessible_role(),
+        Some(AccessibleRole::None),
+        "RawEditorCaret must not be exposed"
+    );
+
+    // The IME chip only materializes while `preedit-text` is non-empty, which the
+    // public testing harness cannot set. Assert instead that every materialized
+    // descendant of the raw editor is inert except the single TextInput; that
+    // covers the chip, caret, runs, gutter, probes, and scrollbars whenever they
+    // exist.
+    let raw_editor = ElementHandle::find_by_element_type_name(&app.ui, "RawEditor")
+        .next()
+        .expect("raw editor");
+    let accessible: Vec<_> = raw_editor
+        .query_descendants()
+        .find_all()
+        .into_iter()
+        .filter(|element| element.accessible_role() != Some(AccessibleRole::None))
+        .collect();
+    assert_eq!(
+        accessible.len(),
+        1,
+        "the raw editor should expose only its text input, got {:?}",
+        accessible
+            .iter()
+            .map(|element| (element.type_name(), element.accessible_role()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        accessible[0].accessible_role(),
+        Some(AccessibleRole::TextInput)
+    );
+    assert_eq!(
+        accessible[0].accessible_label().as_deref(),
+        Some("Raw TOML")
+    );
+    assert_eq!(accessible[0].accessible_value().as_deref(), Some(CONFIG));
+
+    // The page also has the global settings search input, so count by label.
+    let raw_inputs: Vec<_> = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::TextInput)
+        .find_all()
+        .into_iter()
+        .filter(|element| element.accessible_label().as_deref() == Some("Raw TOML"))
+        .collect();
+    assert_eq!(raw_inputs.len(), 1, "the raw page has one raw TextInput");
+    let inputs_with_buffer = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::TextInput)
+        .find_all()
+        .into_iter()
+        .filter(|element| element.accessible_value().as_deref() == Some(CONFIG))
+        .count();
+    assert_eq!(
+        inputs_with_buffer, 1,
+        "only the raw TextInput may expose the buffer as its value"
+    );
+    let text_with_buffer = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .into_iter()
+        .filter(|element| element.accessible_label().as_deref() == Some(CONFIG))
+        .count();
+    assert_eq!(
+        text_with_buffer, 0,
+        "no Text element may expose the whole raw buffer as its label"
+    );
+}
+
+/// An empty buffer starts with no runs and the native caret; typing publishes the
+/// model, and a very long line keeps the overlay and caret inside the clipped
+/// editor while the viewport scrolls sideways.
+#[test]
+fn raw_editor_highlight_starts_empty_and_survives_horizontal_scroll() {
+    let app = TestApp::new_in_section_advanced("raw-empty-scroll", "", SCHEMA, "raw");
+    set_window_size(&app, 920, 600);
+    settle(300);
+
+    assert_eq!(app.ui.get_raw_line_count(), 1);
+    assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1");
+    assert!(raw_token_model(&app).is_empty());
+    assert_eq!(raw_token_runs(&app).len(), 0);
+    let editor = app.find_editor("Raw TOML");
+    assert_eq!(editor.accessible_value().as_deref(), Some(""));
+
+    editor.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(200);
+    let typed = "[appearance]\ncorner_radius = 8";
+    for character in typed.chars() {
+        press_key(&app, character.to_string());
+        settle(20);
+    }
+    settle(300);
+
+    assert_eq!(editor.accessible_value().as_deref(), Some(typed));
+    let model = raw_token_model(&app);
+    assert!(
+        model.contains(&(0, 0, "[appearance]".to_string(), "header".to_string())),
+        "the typed header should tokenize: {model:?}"
+    );
+    assert!(
+        model.contains(&(1, 0, "corner_radius".to_string(), "key".to_string())),
+        "the typed key should tokenize: {model:?}"
+    );
+    assert_eq!(app.ui.get_raw_line_count(), 2);
+    assert_eq!(
+        app.ui.get_raw_active_line(),
+        1,
+        "the caret should follow the typed text"
+    );
+    assert_eq!(
+        ElementHandle::find_by_element_type_name(&app.ui, "RawEditorCaret")
+            .collect::<Vec<_>>()
+            .len(),
+        1,
+        "typing should switch from the native caret to the highlight caret"
+    );
+    assert_raw_tokens_match(&app, typed);
+
+    // A very long line overflows sideways. Put the caret back at the start, then
+    // at the end so `follow-caret` scrolls the viewport to the right.
+    let long_line = format!("# {}", "x".repeat(2000));
+    editor.set_accessible_value(&long_line);
+    settle(200);
+    editor.set_accessible_selection_offsets(0, 0);
+    settle(300);
+    let (scroll, thumb) = raw_editor_horizontal_thumb(&app);
+    assert!(
+        thumb.size().width < scroll.size().width - 1.0,
+        "the long line must overflow the viewport: thumb {} in {}",
+        thumb.size().width,
+        scroll.size().width
+    );
+    let start_x = thumb.absolute_position().x;
+
+    let end = editor.accessible_value().expect("raw text").len() as i32;
+    editor.set_accessible_selection_offsets(end, end);
+    settle(300);
+    let scrolled_x = thumb.absolute_position().x;
+    assert!(
+        scrolled_x > start_x + 1.0,
+        "the caret did not scroll the viewport right: {start_x} -> {scrolled_x}"
+    );
+
+    let viewport = scroll.absolute_position();
+    let viewport_size = scroll.size();
+    let caret = ElementHandle::find_by_element_type_name(&app.ui, "RawEditorCaret")
+        .next()
+        .expect("the highlight caret");
+    let caret_position = caret.absolute_position();
+    assert!(
+        caret_position.x >= viewport.x - 0.5
+            && caret_position.x + caret.size().width <= viewport.x + viewport_size.width + 0.5
+            && caret_position.y >= viewport.y - 0.5
+            && caret_position.y + caret.size().height <= viewport.y + viewport_size.height + 0.5,
+        "the caret at {caret_position:?} is outside the clipped viewport {viewport:?} {viewport_size:?}"
+    );
+
+    // The single long comment run intersects the viewport, so it must stay
+    // materialized even though most of it is clipped away.
+    let runs = raw_token_runs(&app);
+    assert!(
+        !runs.is_empty(),
+        "the long run vanished instead of being clipped"
+    );
+    let long_run = runs
+        .iter()
+        .find(|run| run.accessible_label().as_deref() == Some(long_line.as_str()))
+        .expect("the long comment run");
+    let run_position = long_run.absolute_position();
+    let run_size = long_run.size();
+    assert!(
+        run_position.x < viewport.x + viewport_size.width
+            && run_position.x + run_size.width > viewport.x,
+        "the long run should intersect the clipped viewport: {run_position:?} {run_size:?} vs {viewport:?} {viewport_size:?}"
+    );
+}
+
+#[test]
+fn diagnostic_opens_the_raw_editor_at_the_line() {
+    let validate = r#"{
+        "valid": false,
+        "diagnostics": [
+            {"severity": "error", "message": "corner_radius must be positive", "file": "CONFIG", "line": 3, "column": 1}
+        ]
+    }"#;
+    let app = TestApp::with_validate(
+        "diagnostics",
+        "[appearance]\n# comment\ncorner_radius = -1\n",
+        SCHEMA,
+        validate,
+    );
+    // Point the diagnostic at the real temp path so open_diagnostic can select it.
+    let validate = validate.replace("CONFIG", &app.config.display().to_string());
+    std::fs::write(app.config.parent().unwrap().join("validate.json"), validate).unwrap();
+
+    app.click_sidebar("Diagnostics");
+    assert_eq!(app.ui.get_page_title().as_str(), "Diagnostics");
+    assert_eq!(app.ui.get_diag_count(), 1);
+
+    app.find_diagnostic("corner_radius must be positive")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert!(app.ui.get_raw_jump_offset() > 0);
+    assert_eq!(app.ui.get_raw_jump_line(), 3);
+}
+
+#[test]
+fn missing_config_is_read_only_and_warns() {
+    let app = TestApp::new("missing", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    std::fs::remove_file(&app.config).unwrap();
+
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+
+    assert!(!app.ui.get_editing_enabled());
+    assert!(app.ui.get_diagnostics().row_count() > 0);
+    assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
+}
+
+#[test]
+fn broken_schema_is_reported_without_crashing() {
+    let app = TestApp::new("schema-error", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    std::fs::write(app.config.parent().unwrap().join("schema.json"), "not json").unwrap();
+
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
+    assert!(app.ui.get_diagnostics().row_count() > 0);
+}
+
+#[test]
+fn a_packaged_config_stays_read_only() {
+    let app = TestApp::new_outside_home(
+        "packaged",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    assert!(!app.ui.get_editing_enabled());
+    app.click_sidebar("Appearance");
+    assert!(!app.ui.get_editing_enabled());
+    let editable: usize = app
+        .ui
+        .get_groups()
+        .iter()
+        .map(|group| group.rows.iter().filter(|row| row.editable).count())
+        .sum();
+    assert_eq!(editable, 0);
+
+    // File Routing requires a writable user config: `section_is_visible` drops
+    // the sidebar row, and `render` normalizes `current_section` to Dashboard
+    // through `ensure_visible_section`, so the CLI's direct `--section routing`
+    // path lands on Dashboard too. Revisit this pin if the page ever becomes
+    // reachable while editing is disabled. One `TestApp` holds the harness's
+    // serial guard, so the first app goes first.
+    assert!(
+        ElementQuery::from_root(&app.ui)
+            .match_type_name("SidebarItem")
+            .match_accessible_label("File Routing")
+            .find_first()
+            .is_none(),
+        "a read-only config should not offer the File Routing page"
+    );
+
+    drop(app);
+    let routing = TestApp::new_outside_home_in_section(
+        "packaged-routing",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+        "routing",
+    );
+    assert_eq!(
+        routing.ui.get_page_title().as_str(),
+        "Dashboard",
+        "a read-only config should not open the File Routing page directly"
+    );
+    assert!(!routing.ui.get_editing_enabled());
+}
+
+#[test]
+fn settings_groups_fold_one_at_a_time() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].blur", "type": "bool", "default": false},
+            {"path": "window_rule[].effects.blur", "type": "bool", "default": false}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "groups",
+        "[[window_rule]]\nmatch.app_id = \"^kitty$\"\nblur = false\n",
+        schema,
+    );
+    app.click_sidebar("Window Rules");
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 3);
+    assert_eq!(groups.row_data(0).unwrap().title.as_str(), "Match");
+    assert!(!groups.row_data(0).unwrap().collapsed);
+    assert!(groups.row_data(1).unwrap().collapsed);
+
+    app.find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    let groups = app.ui.get_groups();
+    assert!(groups.row_data(0).unwrap().collapsed);
+    assert!(!groups.row_data(1).unwrap().collapsed);
+    assert!(groups.row_data(2).unwrap().collapsed);
+}
+
+#[test]
+fn clicking_a_group_tab_scrolls_its_section_into_view() {
+    let mut options = Vec::new();
+    for group in 0..20 {
+        for key in ["one", "two"] {
+            options.push(format!(
+                r#"{{"path": "appearance.group_{group}.{key}", "type": "bool", "default": false}}"#
+            ));
+        }
+    }
+    let schema = format!(
+        r#"{{"version": "test", "options": [{}]}}"#,
+        options.join(",")
+    );
+
+    let app = TestApp::new("group-scroll", "[appearance]\n", &schema);
+    set_window_size(&app, 1180, 780);
+    assert_eq!(
+        logical_window_size(&app),
+        (1180.0, 780.0),
+        "the geometry journey needs the component laid out at 1180x780"
+    );
+    app.click_sidebar("Appearance");
+
+    app.find_group_tab("Group 10")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let header = app.find_group_header("Group 10").absolute_position();
+    let (_, window_height) = logical_window_size(&app);
+    assert!(
+        header.y >= 88.0,
+        "the Group 10 header was scrolled above the page header: y={}",
+        header.y
+    );
+    assert!(
+        header.y < 300.0,
+        "expected the Group 10 header near the top of the {} px window, got y={}",
+        window_height,
+        header.y
+    );
+}
+
+#[test]
+fn advanced_filter_reveals_and_hides_raw_toml() {
+    let app = TestApp::new("advanced", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    let sections = |app: &TestApp| -> Vec<String> {
+        app.ui
+            .get_sections()
+            .iter()
+            .map(|section| section.label.to_string())
+            .collect()
+    };
+
+    assert!(!sections(&app).iter().any(|label| label == "Raw TOML"));
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    assert!(sections(&app).iter().any(|label| label == "Raw TOML"));
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    assert!(!sections(&app).iter().any(|label| label == "Raw TOML"));
+}
+
+#[test]
+fn window_picker_adds_match_fields_without_replacing_them() {
+    let app = TestApp::new(
+        "picker",
+        "[[window_rule]]\nmatch.app_id = \"^kitty$\"\nblur = false\n",
+        RULE_SCHEMA,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"app_id": "firefox", "title": "Docs", "workspace": "DP-1:1", "floating": false}]"#,
+    )
+    .unwrap();
+
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Window Rules");
+    app.find_button("Detect").invoke_accessible_default_action();
+    assert!(app.ui.get_picker_open());
+    assert_eq!(app.ui.get_picker_items().row_count(), 1);
+
+    app.find_button("firefox Docs")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_picker_open());
+    assert!(app.ui.get_dirty());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    assert_eq!(
+        app.find_text_input("List item 1")
+            .accessible_value()
+            .as_deref(),
+        Some("^kitty$")
+    );
+    assert_eq!(
+        app.find_text_input("List item 2")
+            .accessible_value()
+            .as_deref(),
+        Some("firefox")
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let app_ids = saved
+        .get("window_rule")
+        .and_then(|rules| rules.get(0))
+        .and_then(|rule| rule.get("match"))
+        .and_then(|matcher| matcher.get("app_id"))
+        .and_then(toml::Value::as_array)
+        .unwrap();
+    assert_eq!(
+        app_ids,
+        &[
+            toml::Value::String("^kitty$".into()),
+            toml::Value::String("firefox".into())
+        ]
+    );
+}
+
+#[test]
+fn autostart_picker_adds_a_running_application() {
+    let app = TestApp::new(
+        "autostart-picker",
+        "[general]\nautostart = [\"kitty\"]\n",
+        SCHEMA,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"app_id": "firefox", "title": "Docs", "pid": 0}]"#,
+    )
+    .unwrap();
+
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("General");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    app.find_button("Pick app…")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_picker_open());
+    assert!(app.ui.get_picker_autostart());
+    assert_eq!(app.ui.get_picker_items().row_count(), 1);
+
+    app.find_button("firefox Docs")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_picker_open());
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let items = saved
+        .get("general")
+        .and_then(|table| table.get("autostart"))
+        .and_then(toml::Value::as_array)
+        .unwrap();
+    assert_eq!(
+        items,
+        &[
+            toml::Value::String("kitty".into()),
+            toml::Value::String("firefox".into())
+        ]
+    );
+}
+
+#[test]
+fn environment_named_entries_are_editable() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "environment.<name>", "type": "string", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new("environment", "[environment]\nFOO = \"bar\"\n", schema);
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Environment");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 1);
+    let row = groups.row_data(0).unwrap().rows.row_data(0).unwrap();
+    assert_eq!(row.label.as_str(), "FOO");
+    assert!(row.editable);
+
+    let value = app.find_text_input("FOO");
+    value.mock_single_click(slint::platform::PointerEventButton::Left);
+    value.set_accessible_value("baz");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("environment")
+            .and_then(|table| table.get("FOO"))
+            .and_then(toml::Value::as_str),
+        Some("baz")
+    );
+}
+
+#[test]
+fn effects_named_entries_are_editable() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "effects.preset.<name>.radius", "type": "int", "min": 0, "max": 100},
+            {"path": "effects.pool.<name>.selection", "type": "enum", "values": ["unused_first", "round_robin", "random"], "default": "unused_first"}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "effects-named",
+        "[effects.preset.glow]\nradius = 12\n\n[effects.pool.main]\nselection = \"random\"\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Effects");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 2);
+    assert_eq!(groups.row_data(0).unwrap().title.as_str(), "Preset · glow");
+    assert_eq!(groups.row_data(1).unwrap().title.as_str(), "Pool · main");
+    assert_eq!(
+        groups.row_data(0).unwrap().rows.row_data(0).unwrap().label,
+        "Radius"
+    );
+    assert!(
+        groups
+            .row_data(0)
+            .unwrap()
+            .rows
+            .row_data(0)
+            .unwrap()
+            .editable
+    );
+    assert!(
+        groups
+            .row_data(1)
+            .unwrap()
+            .rows
+            .row_data(0)
+            .unwrap()
+            .editable
+    );
+
+    let radius = app.find_slider("Radius");
+    radius.invoke_accessible_increment_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert!(
+        saved
+            .get("effects")
+            .and_then(|effects| effects.get("preset"))
+            .and_then(|presets| presets.get("glow"))
+            .and_then(|preset| preset.get("radius"))
+            .and_then(toml::Value::as_integer)
+            .is_some_and(|radius| radius > 12)
+    );
+}
+
+#[test]
+fn animation_named_entries_are_editable() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.springs.<name>.damping", "type": "float", "min": 0.01, "max": 5.0},
+            {"path": "animation.beziers.<name>", "type": "float_array", "format": "bezier"}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "animation-named",
+        "[animation.springs.bouncy]\ndamping = 1.5\n\n[animation.beziers]\nease = [0.1, 0.2, 0.3, 1.0]\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Animation");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 2);
+    assert_eq!(
+        groups.row_data(0).unwrap().title.as_str(),
+        "Spring · bouncy"
+    );
+    assert_eq!(groups.row_data(1).unwrap().title.as_str(), "Beziers");
+    assert_eq!(
+        groups.row_data(0).unwrap().rows.row_data(0).unwrap().label,
+        "Damping"
+    );
+    assert_eq!(
+        groups.row_data(1).unwrap().rows.row_data(0).unwrap().label,
+        "ease"
+    );
+    assert!(
+        groups
+            .row_data(0)
+            .unwrap()
+            .rows
+            .row_data(0)
+            .unwrap()
+            .editable
+    );
+    assert!(
+        groups
+            .row_data(1)
+            .unwrap()
+            .rows
+            .row_data(0)
+            .unwrap()
+            .editable
+    );
+
+    app.find_group_header("Beziers")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    let item = app.find_text_input("List item 1");
+    item.mock_single_click(slint::platform::PointerEventButton::Left);
+    item.set_accessible_value("0.2");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("animation")
+            .and_then(|animation| animation.get("beziers"))
+            .and_then(|beziers| beziers.get("ease"))
+            .and_then(toml::Value::as_array)
+            .and_then(|values| values.first())
+            .and_then(toml::Value::as_float),
+        Some(0.2)
+    );
+}
+
+#[test]
+fn input_device_rows_edit_by_index() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "input.device[].name", "type": "string", "default": ""},
+            {"path": "input.device[].tap", "type": "bool", "default": true}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "input-device",
+        "[[input.device]]\nname = \"Touchpad\"\ntap = true\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Input");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    let group = groups
+        .iter()
+        .find(|group| group.title.as_str() == "Device · Touchpad")
+        .expect("Touchpad group");
+    assert_eq!(group.rows.row_count(), 2);
+    assert!(group.rows.row_data(1).unwrap().editable);
+
+    app.find_switch("Tap").invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("input")
+            .and_then(|input| input.get("device"))
+            .and_then(toml::Value::as_array)
+            .and_then(|devices| devices.first())
+            .and_then(|device| device.get("tap"))
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+}
+
+#[test]
+fn global_shortcuts_named_entries_are_editable() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "global_shortcuts.<name>.<name>", "type": "string", "format": "chord", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "global-shortcuts",
+        "[global_shortcuts.\"org.example.App\"]\n\"push-to-talk\" = \"Mod+Shift+M\"\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Global Shortcuts");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 1);
+    assert_eq!(
+        groups.row_data(0).unwrap().title.as_str(),
+        "org.example.App"
+    );
+    assert_eq!(
+        groups.row_data(0).unwrap().rows.row_data(0).unwrap().label,
+        "push-to-talk"
+    );
+
+    let chord = app.find_text_input("push-to-talk");
+    chord.mock_single_click(slint::platform::PointerEventButton::Left);
+    chord.set_accessible_value("Mod+Shift+T");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("global_shortcuts")
+            .and_then(|shortcuts| shortcuts.get("org.example.App"))
+            .and_then(|app| app.get("push-to-talk"))
+            .and_then(toml::Value::as_str),
+        Some("Mod+Shift+T")
+    );
+}
+
+#[test]
+fn search_hides_contextual_placeholder_rows() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "window_rule[].blur", "type": "bool", "default": false},
+            {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "search-placeholders",
+        "[appearance]\ncorner_radius = 8\n",
+        schema,
+    );
+
+    app.type_into("Search settings", "hdr");
+    assert_eq!(app.ui.get_groups().row_count(), 0);
+
+    app.type_into("Search settings", "corner_radius");
+    assert_eq!(app.ui.get_groups().row_count(), 1);
+}
+
+#[test]
+fn float_or_table_scalar_is_editable() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "input.touchpad.scroll_factor", "type": "float_or_table", "min": 0.1, "max": 10.0}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "scroll-factor",
+        "[input.touchpad]\nscroll_factor = 1.5\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Input");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let row = app
+        .ui
+        .get_groups()
+        .row_data(0)
+        .unwrap()
+        .rows
+        .row_data(0)
+        .unwrap();
+    assert_eq!(row.kind.as_str(), "number");
+    assert!(row.editable);
+    assert!(row.use_slider);
+
+    app.find_slider("Scroll factor")
+        .invoke_accessible_increment_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert!(
+        saved
+            .get("input")
+            .and_then(|input| input.get("touchpad"))
+            .and_then(|touchpad| touchpad.get("scroll_factor"))
+            .and_then(toml::Value::as_float)
+            .is_some_and(|value| value > 1.5)
+    );
+}
+
+#[test]
+fn float_or_table_table_value_is_read_only() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "input.touchpad.scroll_factor", "type": "float_or_table", "min": 0.1, "max": 10.0}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "scroll-factor-table",
+        "[input.touchpad.scroll_factor]\nhorizontal = 1.5\nvertical = 2.0\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Input");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let row = app
+        .ui
+        .get_groups()
+        .row_data(0)
+        .unwrap()
+        .rows
+        .row_data(0)
+        .unwrap();
+    assert_eq!(row.kind.as_str(), "text");
+    assert!(!row.editable);
+}
+
+#[test]
+fn formatted_string_rows_have_text_controls() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.curve", "type": "string", "format": "curve", "default": "spring:1,900"},
+            {"path": "effects.border", "type": "string", "format": "effect", "default": "none"},
+            {"path": "hot_corners.top_left.action", "type": "string", "format": "action", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "formatted-strings",
+        "[animation]\ncurve = \"spring:1,900\"\n\n[effects]\nborder = \"none\"\n\n[hot_corners.top_left]\naction = \"spawn kitty\"\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+
+    app.click_sidebar("Animation");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    let curve = app.find_text_input("Curve");
+    curve.mock_single_click(slint::platform::PointerEventButton::Left);
+    curve.set_accessible_value("spring:1,500");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+
+    app.click_sidebar("Effects");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    assert_eq!(
+        app.find_text_input("Border").accessible_value().as_deref(),
+        Some("none")
+    );
+
+    app.click_sidebar("Hot Corners");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("spawn kitty")
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("animation")
+            .and_then(|animation| animation.get("curve"))
+            .and_then(toml::Value::as_str),
+        Some("spring:1,500")
+    );
+}
+
+#[test]
+fn search_finds_concrete_contextual_entries() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "environment.<name>", "type": "string", "default": ""},
+            {"path": "window_rule[].blur", "type": "bool", "default": false},
+            {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "search-concrete",
+        "[output.DP-1]\nhdr = \"on\"\n\n[environment]\nQT_QPA_PLATFORMTHEME = \"qt6ct\"\n\n[[window_rule]]\nmatch.app_id = \"^kitty$\"\nblur = true\n\n[appearance]\ncorner_radius = 8\n",
+        schema,
+    );
+
+    let keys = |app: &TestApp| -> Vec<String> {
+        app.ui
+            .get_groups()
+            .iter()
+            .flat_map(|group| {
+                group
+                    .rows
+                    .iter()
+                    .map(|row| row.key.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+
+    app.type_into("Search settings", "hdr");
+    assert!(keys(&app).iter().any(|key| key == "output.DP-1.hdr"));
+
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.type_into("Search settings", "QT_QPA");
+    assert!(
+        keys(&app)
+            .iter()
+            .any(|key| key == "environment.QT_QPA_PLATFORMTHEME")
+    );
+
+    app.type_into("Search settings", "kitty");
+    assert!(keys(&app).iter().any(|key| key == "window_rule[0].blur"));
+}
+
+#[test]
+fn keybind_table_fields_are_editable() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "keybinds.<name>", "type": "string_or_table", "default": ""},
+            {"path": "keybinds.<name>.action", "type": "string", "default": ""},
+            {"path": "keybinds.<name>.repeat", "type": "bool", "default": false},
+            {"path": "keybinds.<name>.cooldown_ms", "type": "int", "min": 0, "max": 10000, "default": 0}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "keybind-table",
+        "[keybinds.\"Super+T\"]\naction = \"spawn foot\"\nrepeat = false\ncooldown_ms = 250\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+T");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 1);
+    assert_eq!(
+        groups.row_data(0).unwrap().title.as_str(),
+        "Advanced · Super+T"
+    );
+    assert_eq!(groups.row_data(0).unwrap().rows.row_count(), 2);
+
+    app.find_switch("Repeat").invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|keybinds| keybinds.get("Super+T"))
+            .and_then(|keybind| keybind.get("repeat"))
+            .and_then(toml::Value::as_bool),
+        Some(true)
+    );
+}
+
+#[test]
+fn keybind_string_form_converts_when_editing_advanced_fields() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "keybinds.<name>", "type": "string_or_table", "default": ""},
+            {"path": "keybinds.<name>.action", "type": "string", "default": ""},
+            {"path": "keybinds.<name>.repeat", "type": "bool", "default": false}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "keybind-convert",
+        "[keybinds]\n\"Super+T\" = \"spawn foot\"\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+T");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 1);
+    assert_eq!(
+        groups.row_data(0).unwrap().title.as_str(),
+        "Advanced · Super+T"
+    );
+
+    app.find_switch("Repeat").invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let keybind = saved
+        .get("keybinds")
+        .and_then(|keybinds| keybinds.get("Super+T"))
+        .unwrap();
+    assert_eq!(
+        keybind.get("action").and_then(toml::Value::as_str),
+        Some("spawn foot")
+    );
+    assert_eq!(
+        keybind.get("repeat").and_then(toml::Value::as_bool),
+        Some(true)
+    );
+}
+
+#[test]
+fn workspace_rule_layout_mode_edits() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "workspace-layout",
+        "[[workspace]]\nname = \"web\"\nlayout = { mode = \"dwindle\" }\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Workspace Rules");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    app.find_group_header("Layout")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let groups = app.ui.get_groups();
+    let mode_row = groups
+        .iter()
+        .find(|group| group.title.as_str() == "Layout")
+        .and_then(|group| group.rows.iter().find(|row| row.label.as_str() == "Mode"))
+        .expect("mode row");
+    assert!(mode_row.description.contains("scrolling"));
+    assert!(mode_row.description.contains("dwindle"));
+    assert!(mode_row.description.contains("master"));
+    assert!(mode_row.description.contains("stacking"));
+
+    let mode = app.find_combobox("Mode");
+    assert_eq!(mode.accessible_value().as_deref(), Some("dwindle"));
+    mode.invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("master")
+    );
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("stacking")
+    );
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("scrolling")
+    );
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("dwindle")
+    );
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("master")
+    );
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("workspace")
+            .and_then(toml::Value::as_array)
+            .and_then(|workspaces| workspaces.first())
+            .and_then(|workspace| workspace.get("layout"))
+            .and_then(|layout| layout.get("mode"))
+            .and_then(toml::Value::as_str),
+        Some("master")
+    );
+}
+
+#[test]
+fn rules_add_button_stays_inside_the_list_panel() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "rules-add-layout",
+        "[[workspace]]\nname = \"web\"\nlayout = { mode = \"dwindle\" }\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1236, 882));
+    app.click_sidebar("Workspace Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let add = app.find_button("Add");
+    let row = app.find_rule("Workspace web");
+    let add_right = add.absolute_position().x + add.size().width;
+    let row_right = row.absolute_position().x + row.size().width;
+    assert!(
+        add_right <= row_right + 1.0,
+        "Add button ({add_right}) escaped the rule list ({row_right})"
+    );
+}
+
+#[test]
+fn workspace_layout_mode_dropdown_lists_all_modes() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "workspace-layout-menu",
+        "[[workspace]]\nname = \"web\"\nlayout = { mode = \"dwindle\" }\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Workspace Rules");
+    app.find_group_header("Layout")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    app.find_combobox("Mode")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    for value in ["scrolling", "dwindle", "master", "stacking"] {
+        assert_eq!(
+            app.find_button(value).accessible_label().as_deref(),
+            Some(value)
+        );
+    }
+    app.find_button("scrolling")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("scrolling")
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("workspace")
+            .and_then(toml::Value::as_array)
+            .and_then(|workspaces| workspaces.first())
+            .and_then(|workspace| workspace.get("layout"))
+            .and_then(|layout| layout.get("mode"))
+            .and_then(toml::Value::as_str),
+        Some("scrolling")
+    );
+}
+
+#[test]
+fn new_workspace_rule_saves_layout_mode() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]}
+        ]
+    }"#;
+    let app = TestApp::new("workspace-new", "[layout]\nstacking = false\n", schema);
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Workspace Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    let name = app.find_text_input("Name");
+    name.mock_single_click(slint::platform::PointerEventButton::Left);
+    name.set_accessible_value("main");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+
+    app.find_group_header("Layout")
+        .invoke_accessible_default_action();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "unexpected error: {}",
+        app.ui.get_error_message()
+    );
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("workspace")
+            .and_then(toml::Value::as_array)
+            .and_then(|workspaces| workspaces.first())
+            .and_then(|workspace| workspace.get("layout"))
+            .and_then(|layout| layout.get("mode"))
+            .and_then(toml::Value::as_str),
+        Some("dwindle")
+    );
+}
+
+#[test]
+fn rules_editor_stays_inside_minimum_window() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "rules-min-width",
+        "[[workspace]]\nname = \"web\"\nlayout = { mode = \"dwindle\" }\n",
+        schema,
+    );
+    app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
+    app.click_sidebar("Workspace Rules");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    for width in [920, 1024, 1180, 1262, 1400, 1998] {
+        app.ui
+            .window()
+            .set_size(slint::PhysicalSize::new(width, 900));
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+        let field = app.find_text_input("Name");
+        let right = field.absolute_position().x + field.size().width;
+        assert!(
+            right <= width as f32,
+            "rule editor field clipped at width {width}: {right}"
+        );
+    }
+
+    // An external change rebuilds the rules page under the conflict banner.
+    // The editor pane and its fields must keep the centered column width.
+    set_window_size(&app, 920, 600);
+    let expected_scroll = rule_scroll_width(920.0);
+    let before = rule_editor_scroll(&app).size().width;
+    assert!(
+        (before - expected_scroll).abs() <= 1.0,
+        "rule editor pane width {before} != {expected_scroll} at 920x600"
+    );
+    app.find_text_input("Name");
+
+    std::fs::write(
+        &app.config,
+        "[[workspace]]\nname = \"web\"\nlayout = { mode = \"dwindle\" }\n# external change\n",
+    )
+    .unwrap();
+    app.ui.invoke_check_files();
+    settle(300);
+    assert!(
+        app.ui.get_external_change_message().contains("config.toml"),
+        "the external edit was not detected"
+    );
+    assert!(
+        app.find_text_input_opt("Name").is_some(),
+        "the rule editor's Name field disappeared after the external-change rebuild"
+    );
+    let after = rule_editor_scroll(&app).size().width;
+    assert_eq!(
+        after, before,
+        "the rule editor pane width changed after the external-change rebuild"
+    );
+    assert!(
+        (after - expected_scroll).abs() <= 1.0,
+        "rebuilt rule editor pane width {after} != {expected_scroll} at 920x600"
+    );
+    assert_eq!(
+        content_page_shell(&app).size().width,
+        920.0 - KEYBIND_SHELL_INSET,
+        "the rules page should fill the main column after the rebuild"
+    );
+}
+
+#[test]
+fn keybind_composer_stays_inside_minimum_window() {
+    let app = TestApp::new(
+        "keybind-composer-min-width",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    // A three-argument action exercises the scrolling argument list.
+    std::fs::write(
+        app.config.parent().unwrap().join("actions.txt"),
+        "Usage: umbriel msg <action> [arguments]\n\nComposer:\n  composer-multi <one> <two> <three>    Composer layout check\n",
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    app.click_action("composer-multi <one> <two> <three>");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    assert!(app.ui.get_action_composer_open());
+    assert_eq!(app.ui.get_action_args().row_count(), 3);
+
+    for (width, height) in [(920, 600), (1024, 600), (1180, 600)] {
+        app.ui
+            .window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+
+        let viewport = i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &app.ui,
+            "AppWindow::args-viewport",
+        )
+        .next()
+        .expect("composer argument viewport");
+        let chord = app.find_text_input("Chord");
+        let action = app.find_text_input("Action");
+        assert!(
+            action.size().width >= 300.0,
+            "the New keybind Action field is cramped at {width}x{height}: {}",
+            action.size().width
+        );
+        assert!(
+            chord.size().width >= 150.0,
+            "the New keybind Chord field is cramped at {width}x{height}: {}",
+            chord.size().width
+        );
+        let add = app.find_button("Add keybind");
+        let cancel_new = app.find_button("Cancel new keybind");
+
+        let mut editor_elements = vec![
+            ("argument viewport", viewport),
+            ("Add keybind", add),
+            ("Cancel new keybind", cancel_new),
+            ("Action field", action),
+            ("Chord field", chord),
+        ];
+        editor_elements.extend(
+            i_slint_backend_testing::ElementHandle::find_by_element_type_name(
+                &app.ui,
+                "ActionArgRow",
+            )
+            .map(|row| ("argument row", row)),
+        );
+
+        for (label, element) in editor_elements {
+            let right = element.absolute_position().x + element.size().width;
+            let bottom = element.absolute_position().y + element.size().height;
+            assert!(
+                right <= width as f32 + 1.0,
+                "{label} clipped horizontally at {width}x{height}: {right}"
+            );
+            assert!(
+                bottom <= height as f32 + 1.0,
+                "{label} clipped vertically at {width}x{height}: {bottom}"
+            );
+        }
+
+        let apply = app.find_button("Use action");
+        let cancel = app.find_button("Cancel action arguments");
+        let mut composer_elements =
+            vec![("Use action", apply), ("Cancel action arguments", cancel)];
+        composer_elements.extend(
+            i_slint_backend_testing::ElementHandle::find_by_element_type_name(
+                &app.ui,
+                "ActionArgRow",
+            )
+            .map(|row| ("argument row", row)),
+        );
+
+        for (label, element) in composer_elements {
+            let right = element.absolute_position().x + element.size().width;
+            let bottom = element.absolute_position().y + element.size().height;
+            assert!(
+                right <= width as f32 + 1.0,
+                "{label} clipped horizontally at {width}x{height}: {right}"
+            );
+            assert!(
+                bottom <= height as f32 + 1.0,
+                "{label} clipped vertically at {width}x{height}: {bottom}"
+            );
+        }
+    }
+}
+
+#[test]
+fn outputs_expand_per_live_output() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "output.<name>.scale", "type": "float", "min": 0.5, "max": 3.0, "default": 1.0},
+            {"path": "output.<name>.mode", "type": "string", "format": "output_mode", "default": "1920x1080"},
+            {"path": "output.<name>.workspaces", "type": "int_or_string_array", "values": ["dynamic"], "min": 1, "max": 64, "default": "dynamic"},
+            {"path": "output.<name>.position", "type": "int_array", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "outputs",
+        "[output.DP-1]\nhdr = \"on\"\nscale = 1.0\nmode = \"1920x1080\"\nworkspaces = [2, \"web\"]\nposition = [0, 0]\n",
+        schema,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name": "DP-1"}, {"name": "HDMI-A-1"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+
+    app.click_sidebar("Outputs");
+    let groups = app.ui.get_groups();
+    assert_eq!(groups.row_count(), 2);
+    assert_eq!(groups.row_data(0).unwrap().title.as_str(), "DP-1");
+    assert_eq!(groups.row_data(1).unwrap().title.as_str(), "HDMI-A-1");
+    assert_eq!(groups.row_data(0).unwrap().rows.row_count(), 5);
+    let rows = groups.row_data(0).unwrap().rows;
+    for label in ["Workspaces", "Position"] {
+        let row = rows
+            .iter()
+            .find(|row| row.label.as_str() == label)
+            .unwrap_or_else(|| panic!("{label} row missing"));
+        // Output workspaces use the named/dynamic model editor; other int or
+        // string arrays keep the inline list editor.
+        let expected = if label == "Workspaces" {
+            "workspace-model"
+        } else {
+            "list"
+        };
+        assert_eq!(row.kind.as_str(), expected);
+        assert!(row.editable);
+    }
+    let mode = rows
+        .iter()
+        .find(|row| row.label.as_str() == "Mode")
+        .expect("mode row");
+    assert_eq!(mode.kind.as_str(), "text");
+    assert!(mode.editable);
+}
+
+const OUTPUT_WORKSPACES_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+        {"path": "output.<name>.workspaces", "type": "int_or_string_array", "values": ["dynamic"], "min": 1, "max": 64, "default": "dynamic"},
+        {"path": "output.<name>.min_workspaces", "type": "int", "min": 1, "max": 64}
+    ]
+}"#;
+
+fn open_outputs_page(app: &TestApp) {
+    app.click_sidebar("Outputs");
+    settle(250);
+}
+
+/// A concrete Outputs row, in whichever configured group holds it.
+fn output_row(app: &TestApp, key: &str) -> vespera::RowItem {
+    for group in app.ui.get_groups().iter() {
+        for row in group.rows.iter() {
+            if row.key.as_str() == key {
+                return row;
+            }
+        }
+    }
+    panic!("{key} row not found on the Outputs page");
+}
+
+/// The concrete `output.DP-1.workspaces` row.
+fn output_workspaces_row(app: &TestApp) -> vespera::RowItem {
+    output_row(app, "output.DP-1.workspaces")
+}
+
+/// The `SettingEntry` row that contains `element`, matched by geometry.
+fn setting_row_containing(app: &TestApp, element: &ElementHandle) -> ElementHandle {
+    let target = element.absolute_position();
+    let target_size = element.size();
+    ElementHandle::find_by_element_type_name(&app.ui, "SettingEntry")
+        .find(|row| {
+            let position = row.absolute_position();
+            let size = row.size();
+            target.x >= position.x - 0.5
+                && target.x + target_size.width <= position.x + size.width + 0.5
+                && target.y >= position.y - 0.5
+                && target.y + target_size.height <= position.y + size.height + 0.5
+        })
+        .expect("element should be inside a SettingEntry row")
+}
+
+fn output_workspaces_items(app: &TestApp) -> Vec<String> {
+    output_workspaces_row(app)
+        .items
+        .iter()
+        .map(|item| item.to_string())
+        .collect()
+}
+
+fn workspace_model_label(app: &TestApp) -> String {
+    app.find_combobox("Workspace model")
+        .accessible_value()
+        .expect("workspace model combobox value")
+        .to_string()
+}
+
+/// Steps the model combobox through its three labels.
+fn step_workspace_model(app: &TestApp, steps: i32) {
+    for _ in 0..steps.abs() {
+        let model = app.find_combobox("Workspace model");
+        if steps > 0 {
+            model.invoke_accessible_increment_action();
+        } else {
+            model.invoke_accessible_decrement_action();
+        }
+    }
+}
+
+fn find_slider_opt(app: &TestApp, label: &str) -> Option<ElementHandle> {
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Slider)
+        .match_accessible_label(label)
+        .find_first()
+}
+
+/// Opens the model menu and selects `label`.
+fn select_workspace_model(app: &TestApp, label: &str) {
+    app.find_combobox("Workspace model")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(300);
+    app.find_button(label).invoke_accessible_default_action();
+    settle(300);
+}
+
+/// Renames one inline list row through its accessible text field.
+fn rename_list_item(app: &TestApp, index: usize, name: &str) {
+    let item = app.find_text_input(&format!("List item {index}"));
+    item.mock_single_click(slint::platform::PointerEventButton::Left);
+    item.set_accessible_value(name);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+}
+
+/// Every file kept under the app's backup root.
+fn backup_texts(app: &TestApp) -> Vec<String> {
+    let root = app.state_root().join("vespera").join("backups");
+    let mut texts = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return texts;
+    };
+    for entry in entries.flatten() {
+        let Ok(files) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            if let Ok(text) = std::fs::read_to_string(file.path()) {
+                texts.push(text);
+            }
+        }
+    }
+    texts
+}
+
+/// The fake `umbriel` lines recorded for one `config set`/`unset` key.
+fn preview_calls_for(app: &TestApp, key: &str) -> Vec<String> {
+    app.preview_calls()
+        .lines()
+        .filter(|line| {
+            let mut parts = line.split_whitespace();
+            matches!(parts.next(), Some("set") | Some("unset")) && parts.next() == Some(key)
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// No live override may be created or restored for the inventory keys.
+fn assert_no_inventory_preview_calls(app: &TestApp, context: &str) {
+    for key in ["output.DP-1.workspaces", "output.DP-1.min_workspaces"] {
+        let calls = preview_calls_for(app, key);
+        assert!(
+            calls.is_empty(),
+            "{context}: inventory key {key} was previewed: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn output_workspaces_defaults_to_dynamic_and_explains_the_sentinel() {
+    let app = TestApp::new(
+        "output-workspaces-dynamic",
+        "[output.DP-1]\nhdr = \"on\"\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+
+    let row = output_workspaces_row(&app);
+    assert_eq!(row.kind.as_str(), "workspace-model");
+    assert_eq!(row.text_value.as_str(), "Dynamic");
+    assert!(row.editable);
+    assert_eq!(output_workspaces_items(&app), Vec::<String>::new());
+
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+    assert!(
+        find_slider_opt(&app, "Workspace count").is_none(),
+        "a dynamic inventory must not show the count slider"
+    );
+    assert!(
+        app.find_text_input_opt("New list item").is_none(),
+        "a dynamic inventory must not show the named-list editor"
+    );
+
+    let hint = find_accessible_text_containing(&app, "empty workspace at the end")
+        .expect("the dynamic hint should explain the trailing empty workspace");
+    assert!(
+        hint.accessible_label()
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Workspaces: ")),
+        "the hint should be labelled by its row: {:?}",
+        hint.accessible_label()
+    );
+
+    let description = row.description.to_string();
+    assert!(
+        description.contains("Workspace inventory: dynamic, a fixed count, or a named list."),
+        "the curated inventory description is missing: {description}"
+    );
+    assert!(
+        !description.contains("occupancy") && !description.contains("Inventory, layout"),
+        "the old selector list leaked into the description: {description}"
+    );
+    assert!(
+        description.len() <= 180,
+        "the description should stay a single curated sentence: {description}"
+    );
+}
+
+#[test]
+fn output_workspaces_renders_true_as_fixed_and_empty_array_as_invalid() {
+    let fixed = TestApp::new(
+        "output-workspaces-true",
+        "[output.DP-1]\nworkspaces = true\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&fixed);
+    assert_eq!(workspace_model_label(&fixed), "Fixed count");
+    assert_eq!(
+        fixed
+            .find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("1"),
+        "Umbriel coerces true to one anonymous position"
+    );
+    drop(fixed);
+
+    let invalid = TestApp::new(
+        "output-workspaces-empty-array",
+        "[output.DP-1]\nworkspaces = []\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&invalid);
+    assert_eq!(workspace_model_label(&invalid), "Invalid value");
+    assert!(
+        find_accessible_text_containing(&invalid, "not a workspace inventory").is_some(),
+        "an empty array is not a workspace inventory"
+    );
+    assert!(find_slider_opt(&invalid, "Workspace count").is_none());
+    assert!(invalid.find_text_input_opt("New list item").is_none());
+}
+
+#[test]
+fn output_workspaces_named_list_edits_and_saves_preserving_comments() {
+    let original = "# output settings\n[output.DP-1]\n# workspace inventory\nworkspaces = [\"main\", \"social\", \"game\"]\nhdr = \"on\"\n";
+    let app = TestApp::new(
+        "output-workspaces-named",
+        original,
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+
+    assert_eq!(workspace_model_label(&app), "Named list");
+    assert_eq!(output_workspaces_items(&app), ["main", "social", "game"]);
+
+    app.type_into("New list item", "web");
+    app.find_button("Add").invoke_accessible_default_action();
+    rename_list_item(&app, 2, "work");
+    app.find_button("Remove item 4")
+        .invoke_accessible_default_action();
+    assert_eq!(output_workspaces_items(&app), ["main", "work", "game"]);
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        text.contains("# output settings\n[output.DP-1]\n# workspace inventory\n"),
+        "the comments and table header must survive: {text}"
+    );
+    assert!(
+        text.contains("\nworkspaces = [\"main\", \"work\", \"game\"]\n"),
+        "unexpected saved array: {text}"
+    );
+    assert!(
+        text.contains("\nhdr = \"on\"\n"),
+        "the unrelated setting must survive byte-for-byte: {text}"
+    );
+    let saved: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        saved["output"]["DP-1"]["workspaces"],
+        toml::Value::Array(vec![
+            toml::Value::String("main".into()),
+            toml::Value::String("work".into()),
+            toml::Value::String("game".into()),
+        ])
+    );
+
+    let backups = backup_texts(&app);
+    assert!(
+        backups
+            .iter()
+            .any(|backup| backup.contains("workspaces = [\"main\", \"social\", \"game\"]")),
+        "the pre-save inventory should be backed up: {backups:?}"
+    );
+
+    assert_eq!(output_workspaces_items(&app), ["main", "work", "game"]);
+    assert!(
+        app.find_button_opt("Reset Workspaces").is_none(),
+        "the saved row must be clean"
+    );
+}
+
+#[test]
+fn output_workspaces_switches_between_dynamic_count_and_names() {
+    let app = TestApp::new(
+        "output-workspaces-switch",
+        "[output.DP-1]\nhdr = \"on\"\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+
+    // Dynamic -> Fixed count.
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("1")
+    );
+    app.find_slider("Workspace count")
+        .invoke_accessible_increment_action();
+    app.find_slider("Workspace count")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("3")
+    );
+    assert_eq!(output_workspaces_row(&app).number_value, 3.0);
+
+    // Reset restores the previous value and the model label.
+    app.find_button("Reset Workspaces")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+    assert!(find_slider_opt(&app, "Workspace count").is_none());
+
+    // Re-apply Fixed count = 3 and save the integer form.
+    step_workspace_model(&app, 1);
+    app.find_slider("Workspace count")
+        .invoke_accessible_increment_action();
+    app.find_slider("Workspace count")
+        .invoke_accessible_increment_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        text.contains("\nworkspaces = 3\n"),
+        "the fixed count must be an integer, not a string or array: {text}"
+    );
+    let saved: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        saved["output"]["DP-1"]["workspaces"],
+        toml::Value::Integer(3)
+    );
+
+    // Fixed count -> Named list seeds a name per position.
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Named list");
+    assert_eq!(output_workspaces_items(&app), ["1", "2", "3"]);
+    rename_list_item(&app, 1, "main");
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        text.contains("\nworkspaces = [\"main\", \"2\", \"3\"]\n"),
+        "unexpected seeded-and-renamed array: {text}"
+    );
+
+    // Named list -> Dynamic saves the sentinel.
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        text.contains("\nworkspaces = \"dynamic\"\n"),
+        "the dynamic sentinel must be a string: {text}"
+    );
+    assert!(
+        app.find_button_opt("Reset Workspaces").is_none(),
+        "the saved row must be clean"
+    );
+}
+
+#[test]
+fn output_workspaces_refuses_empty_duplicate_and_last_names() {
+    let original = "[output.DP-1]\nworkspaces = [\"main\"]\n";
+    let app = TestApp::new(
+        "output-workspaces-refusals",
+        original,
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    assert_eq!(output_workspaces_items(&app), ["main"]);
+
+    app.find_button("Remove item 1")
+        .invoke_accessible_default_action();
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("needs at least one name"),
+        "removing the last name: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(!app.ui.get_dirty());
+    assert_eq!(output_workspaces_items(&app), ["main"]);
+    assert!(app.find_button_opt("Reset Workspaces").is_none());
+
+    app.type_into("New list item", "main");
+    app.find_button("Add").invoke_accessible_default_action();
+    assert!(
+        app.ui.get_error_message().contains("already used"),
+        "adding a duplicate: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(!app.ui.get_dirty());
+    assert_eq!(output_workspaces_items(&app), ["main"]);
+
+    rename_list_item(&app, 1, "");
+    assert!(
+        app.ui.get_error_message().contains("cannot be empty"),
+        "emptying a name: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(!app.ui.get_dirty());
+    assert_eq!(output_workspaces_items(&app), ["main"]);
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+}
+
+#[test]
+fn output_workspaces_warns_when_min_workspaces_conflicts() {
+    let original = "[output.DP-1]\nhdr = \"on\"\nworkspaces = \"dynamic\"\nmin_workspaces = 2\n";
+    let app = TestApp::new(
+        "output-workspaces-min-workspaces",
+        original,
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+    assert!(
+        !output_workspaces_row(&app)
+            .description
+            .contains("min_workspaces requires dynamic"),
+        "the dynamic row should not warn"
+    );
+
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    let description = output_workspaces_row(&app).description.to_string();
+    assert!(
+        description.contains("min_workspaces requires dynamic workspaces."),
+        "the row should warn about the conflict: {description}"
+    );
+
+    std::fs::write(
+        app.config.parent().unwrap().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"error","message":"min_workspaces requires dynamic workspaces","file":"config.toml","line":4,"column":1}]}"#,
+    )
+    .unwrap();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("min_workspaces requires dynamic workspaces"),
+        "the failed save should report the diagnostic: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(app.ui.get_dirty(), "a failed save keeps the pending edit");
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+}
+
+#[test]
+fn output_workspaces_keyboard_stepping_cycles_models_and_counts() {
+    let app = TestApp::new(
+        "output-workspaces-steps",
+        "[output.DP-1]\nhdr = \"on\"\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+
+    for expected in ["Fixed count", "Named list", "Dynamic"] {
+        step_workspace_model(&app, 1);
+        assert_eq!(workspace_model_label(&app), expected);
+    }
+
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    let slider = app.find_slider("Workspace count");
+    assert_eq!(slider.accessible_value_minimum(), Some(1.0));
+    assert_eq!(slider.accessible_value_maximum(), Some(64.0));
+    assert_eq!(slider.accessible_value_step(), Some(1.0));
+    assert_eq!(slider.accessible_value().as_deref(), Some("1"));
+
+    slider.invoke_accessible_decrement_action();
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("1"),
+        "the count must not go below 1"
+    );
+    app.find_slider("Workspace count")
+        .invoke_accessible_increment_action();
+    app.find_slider("Workspace count")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("3")
+    );
+    assert_eq!(output_workspaces_row(&app).number_value, 3.0);
+    app.find_slider("Workspace count")
+        .invoke_accessible_decrement_action();
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("2")
+    );
+    assert_eq!(output_workspaces_row(&app).number_value, 2.0);
+    assert!(app.ui.get_dirty());
+}
+
+#[test]
+fn output_workspaces_invalid_value_is_visible_and_fixable() {
+    let app = TestApp::new(
+        "output-workspaces-invalid",
+        "[output.DP-1]\nhdr = \"on\"\nworkspaces = \"fixed\"\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+
+    let row = output_workspaces_row(&app);
+    assert_eq!(row.kind.as_str(), "workspace-model");
+    assert_eq!(row.text_value.as_str(), "Invalid value");
+    assert_eq!(workspace_model_label(&app), "Invalid value");
+    assert!(
+        find_slider_opt(&app, "Workspace count").is_none(),
+        "an invalid inventory must not show the count slider"
+    );
+    assert!(
+        app.find_text_input_opt("New list item").is_none(),
+        "an invalid inventory must not show the named-list editor"
+    );
+    let hint = find_accessible_text_containing(&app, "not a workspace inventory")
+        .expect("the invalid hint should explain the value");
+    assert!(
+        hint.accessible_label()
+            .as_deref()
+            .is_some_and(|label| label.starts_with("Workspaces: ")),
+        "the hint should be labelled by its row: {:?}",
+        hint.accessible_label()
+    );
+
+    // The menu still offers the three real models, and picking one fixes it.
+    app.find_combobox("Workspace model")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(300);
+    for model in ["Dynamic", "Fixed count", "Named list"] {
+        app.find_button(model);
+    }
+    app.find_button("Dynamic")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+    assert!(app.ui.get_dirty());
+    assert!(
+        find_accessible_text_containing(&app, "not a workspace inventory").is_none(),
+        "fixing the model should replace the invalid hint"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    let text = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        text.contains("\nworkspaces = \"dynamic\"\n"),
+        "the fixed value should be the dynamic sentinel: {text}"
+    );
+    assert!(
+        app.find_button_opt("Reset Workspaces").is_none(),
+        "the saved row must be clean"
+    );
+}
+
+#[test]
+fn output_workspaces_refuses_more_than_64_names() {
+    let names: Vec<String> = (1..=64).map(|index| format!("ws{index}")).collect();
+    let array = names
+        .iter()
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let original = format!("[output.DP-1]\nworkspaces = [{array}]\n");
+    let app = TestApp::new("output-workspaces-64", &original, OUTPUT_WORKSPACES_SCHEMA);
+    open_outputs_page(&app);
+
+    assert_eq!(workspace_model_label(&app), "Named list");
+    assert_eq!(output_workspaces_items(&app).len(), 64);
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "a 64-name inventory is valid: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(!app.ui.get_dirty());
+
+    // The editor is taller than the viewport; the add field lives at its end.
+    settings_page_shell(&app).scroll(0.0, -100_000.0);
+    settle(300);
+    app.type_into("New list item", "ws65");
+    app.find_button("Add").invoke_accessible_default_action();
+    assert!(
+        app.ui.get_error_message().contains("at most 64"),
+        "adding a 65th name: {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(!app.ui.get_dirty());
+    assert_eq!(output_workspaces_items(&app).len(), 64);
+    assert!(app.find_button_opt("Reset Workspaces").is_none());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+
+    // A 64-name list remains saveable.
+    settings_page_shell(&app).scroll(0.0, 100_000.0);
+    settle(300);
+    rename_list_item(&app, 1, "main");
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let saved_names = saved["output"]["DP-1"]["workspaces"]
+        .as_array()
+        .expect("saved workspaces array");
+    assert_eq!(saved_names.len(), 64);
+    assert_eq!(
+        saved_names.first(),
+        Some(&toml::Value::String("main".into()))
+    );
+    assert_eq!(
+        saved_names.last(),
+        Some(&toml::Value::String("ws64".into()))
+    );
+}
+
+#[test]
+fn output_workspaces_min_workspaces_warning_is_visible() {
+    let app = TestApp::new(
+        "output-workspaces-warning-visible",
+        "[output.DP-1]\nhdr = \"on\"\nworkspaces = \"dynamic\"\nmin_workspaces = 2\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    open_outputs_page(&app);
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    settle(200);
+
+    let description = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_predicate(|element| {
+            element.accessible_label().is_some_and(|label| {
+                label.starts_with("min_workspaces requires dynamic workspaces.")
+            })
+        })
+        .find_first()
+        .expect("the rendered description should expose the warning");
+    let label = description
+        .accessible_label()
+        .expect("rendered description label");
+    assert!(
+        label.starts_with("min_workspaces requires dynamic workspaces."),
+        "the warning must be prepended: {label}"
+    );
+    assert!(
+        label.contains("Workspace inventory: dynamic, a fixed count, or a named list."),
+        "the curated description should follow the warning: {label}"
+    );
+    let description_size = description.size();
+    assert!(
+        description_size.width > 0.0 && description_size.height > 0.0,
+        "the description must be laid out: {description_size:?}"
+    );
+
+    let row = setting_row_containing(&app, &description);
+    let row_position = row.absolute_position();
+    let row_size = row.size();
+    let description_position = description.absolute_position();
+    assert!(row_size.width > 0.0);
+    assert!(
+        description_position.x >= row_position.x - 0.5
+            && description_position.x + description_size.width
+                <= row_position.x + row_size.width + 0.5
+            && description_position.y >= row_position.y - 0.5
+            && description_position.y + description_size.height
+                <= row_position.y + row_size.height + 0.5,
+        "the description must stay inside its row: {description_position:?} {description_size:?} in {row_position:?} {row_size:?}"
+    );
+}
+
+#[test]
+fn output_workspaces_hint_and_row_height_fit_at_the_minimum_window() {
+    for (name, array) in [
+        (
+            "output-workspaces-fit-short",
+            r#"["main", "social", "game"]"#,
+        ),
+        (
+            "output-workspaces-fit-long",
+            r#"["a-very-long-workspace-name-that-would-widen-the-row", "another-very-long-workspace-name", "thirdverylongworkspacename"]"#,
+        ),
+    ] {
+        let config = format!("[output.DP-1]\nworkspaces = {array}\n");
+        let app = TestApp::new(name, &config, OUTPUT_WORKSPACES_SCHEMA);
+        set_window_size(&app, 920, 600);
+        open_outputs_page(&app);
+
+        let hint = find_accessible_text_containing(&app, "A fixed named inventory")
+            .expect("the named-list hint should be rendered");
+        let hint_position = hint.absolute_position();
+        let hint_size = hint.size();
+        assert!(
+            hint_size.width > 0.0 && hint_size.height > 0.0,
+            "{name}: the hint must be laid out: {hint_size:?}"
+        );
+
+        let row = setting_row_containing(&app, &hint);
+        let row_position = row.absolute_position();
+        let row_size = row.size();
+        assert!(
+            (row_size.width - content_column(920.0).1).abs() <= 1.0,
+            "{name}: row width {} != content column {}",
+            row_size.width,
+            content_column(920.0).1
+        );
+        assert!(
+            hint_position.y + hint_size.height <= row_position.y + row_size.height + 0.5,
+            "{name}: hint bottom {} exceeds row bottom {}",
+            hint_position.y + hint_size.height,
+            row_position.y + row_size.height
+        );
+        assert!(
+            hint_position.x >= row_position.x - 0.5
+                && hint_position.x + hint_size.width <= row_position.x + row_size.width + 0.5,
+            "{name}: hint spans outside the row"
+        );
+
+        drop(app);
+    }
+}
+
+#[test]
+fn output_workspaces_model_round_trip_seeds_and_keeps_undo() {
+    let dynamic = TestApp::new(
+        "output-workspaces-roundtrip-dynamic",
+        "[output.DP-1]\nhdr = \"on\"\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&dynamic);
+    assert_eq!(workspace_model_label(&dynamic), "Dynamic");
+    select_workspace_model(&dynamic, "Named list");
+    assert_eq!(workspace_model_label(&dynamic), "Named list");
+    assert_eq!(output_workspaces_items(&dynamic), ["1"]);
+    assert!(dynamic.ui.get_dirty());
+
+    dynamic
+        .find_button("Reset Workspaces")
+        .invoke_accessible_default_action();
+    assert!(!dynamic.ui.get_dirty());
+    assert_eq!(workspace_model_label(&dynamic), "Dynamic");
+    assert_eq!(output_workspaces_items(&dynamic), Vec::<String>::new());
+    drop(dynamic);
+
+    let original = "[output.DP-1]\nworkspaces = [\"main\", \"social\", \"game\"]\n";
+    let app = TestApp::new(
+        "output-workspaces-roundtrip-named",
+        original,
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    assert_eq!(workspace_model_label(&app), "Named list");
+    assert_eq!(output_workspaces_items(&app), ["main", "social", "game"]);
+
+    step_workspace_model(&app, -1);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("3")
+    );
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Named list");
+    assert_eq!(output_workspaces_items(&app), ["1", "2", "3"]);
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+
+    app.find_button("Undo").invoke_accessible_default_action();
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    app.find_button("Reset Workspaces")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    assert_eq!(workspace_model_label(&app), "Named list");
+    assert_eq!(output_workspaces_items(&app), ["main", "social", "game"]);
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+}
+
+#[test]
+fn output_workspaces_inventory_edits_do_not_preview() {
+    let app = TestApp::new(
+        "output-workspaces-no-preview",
+        "[output.DP-1]\nhdr = \"off\"\nworkspaces = \"dynamic\"\nmin_workspaces = 2\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    let calls = app.config.parent().unwrap().join("calls.log");
+    let _ = std::fs::remove_file(&calls);
+
+    step_workspace_model(&app, 1);
+    let min_label = output_row(&app, "output.DP-1.min_workspaces")
+        .label
+        .to_string();
+    app.find_slider(&min_label)
+        .invoke_accessible_increment_action();
+    assert!(app.ui.get_dirty());
+
+    let journal_path = app
+        .state_root()
+        .join("vespera")
+        .join("preview-journal.json");
+    assert!(
+        !journal_path.exists(),
+        "inventory edits must not write a preview journal"
+    );
+    let inventory_calls = app.preview_calls();
+    assert!(
+        !inventory_calls.contains("workspaces"),
+        "inventory edits must not call config set: {inventory_calls}"
+    );
+
+    // An ordinary setting in the same output still previews.
+    app.find_combobox("HDR")
+        .invoke_accessible_increment_action();
+    assert!(app.preview_calls().contains("set output.DP-1.hdr"));
+    let journal = std::fs::read_to_string(&journal_path).unwrap_or_default();
+    assert!(
+        journal.contains("output.DP-1.hdr"),
+        "the ordinary setting should be journaled: {journal}"
+    );
+    assert!(
+        !journal.contains("workspaces"),
+        "inventory keys must stay out of the journal: {journal}"
+    );
+    assert!(
+        !app.preview_calls().contains("output.DP-1.workspaces")
+            && !app.preview_calls().contains("output.DP-1.min_workspaces"),
+        "inventory keys must never be previewed: {}",
+        app.preview_calls()
+    );
+}
+
+/// A failed or successful save must never leave a live `config set` override for
+/// the inventory keys: restoring it would not undo created or pruned workspaces.
+#[test]
+fn output_workspaces_save_failure_does_not_touch_live_inventory() {
+    let original = "[output.DP-1]\nhdr = \"on\"\nworkspaces = \"dynamic\"\nmin_workspaces = 2\n";
+    let app = TestApp::new(
+        "output-workspaces-save-failure",
+        original,
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    let calls = app.config.parent().unwrap().join("calls.log");
+    let _ = std::fs::remove_file(&calls);
+
+    // A pending inventory change and one ordinary key so the pre-save loop runs
+    // for a non-inventory path.
+    step_workspace_model(&app, 1);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    let min_label = output_row(&app, "output.DP-1.min_workspaces")
+        .label
+        .to_string();
+    app.find_slider(&min_label)
+        .invoke_accessible_increment_action();
+    app.find_combobox("HDR")
+        .invoke_accessible_increment_action();
+    assert_no_inventory_preview_calls(&app, "after editing");
+    assert!(
+        !preview_calls_for(&app, "output.DP-1.hdr").is_empty(),
+        "the ordinary key should still preview: {}",
+        app.preview_calls()
+    );
+
+    std::fs::write(
+        app.config.parent().unwrap().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"error","message":"inventory is out of range","file":"config.toml","line":2,"column":1}]}"#,
+    )
+    .unwrap();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("inventory is out of range"),
+        "the failed save should report the diagnostic: {:?}",
+        app.ui.get_error_message()
+    );
+    assert_no_inventory_preview_calls(&app, "after a failed save");
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    assert!(app.ui.get_dirty(), "the pending edits must survive");
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+    assert_eq!(
+        app.find_slider(&min_label).accessible_value().as_deref(),
+        Some("3")
+    );
+
+    app.find_button("Discard")
+        .invoke_accessible_default_action();
+    assert_no_inventory_preview_calls(&app, "after Discard");
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+    assert_eq!(workspace_model_label(&app), "Dynamic");
+    assert_eq!(
+        app.find_slider(&min_label).accessible_value().as_deref(),
+        Some("2")
+    );
+    assert!(!app.ui.get_dirty());
+    assert!(
+        !preview_calls_for(&app, "output.DP-1.hdr").is_empty(),
+        "Discard should restore the ordinary preview"
+    );
+    drop(app);
+
+    // The same exclusion holds on a successful save of an inventory change.
+    let app = TestApp::new(
+        "output-workspaces-save-success",
+        original,
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    let _ = std::fs::remove_file(app.config.parent().unwrap().join("calls.log"));
+    step_workspace_model(&app, 1);
+    app.find_combobox("HDR")
+        .invoke_accessible_increment_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+    assert_no_inventory_preview_calls(&app, "after a successful save");
+    let hdr_calls = preview_calls_for(&app, "output.DP-1.hdr");
+    assert!(
+        hdr_calls.iter().any(|line| line.starts_with("set ")),
+        "the ordinary key should still preview: {hdr_calls:?}"
+    );
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved["output"]["DP-1"]["workspaces"],
+        toml::Value::Integer(1)
+    );
+    assert_eq!(
+        saved["output"]["DP-1"]["hdr"],
+        toml::Value::String("off".into())
+    );
+}
+
+#[test]
+fn numeric_list_edits_and_saves() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layout.extent_presets", "type": "float_array", "min": 0.1, "max": 4.0}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "numeric-list",
+        "[layout]\nextent_presets = [0.25, 0.5]\n",
+        schema,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Layout");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let item = app.find_text_input("List item 1");
+    item.mock_single_click(slint::platform::PointerEventButton::Left);
+    item.set_accessible_value("0.75");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    assert!(app.ui.get_dirty());
+
+    app.type_into("New list item", "1.25");
+    app.find_button("Add").invoke_accessible_default_action();
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let items = saved
+        .get("layout")
+        .and_then(|table| table.get("extent_presets"))
+        .and_then(toml::Value::as_array)
+        .unwrap();
+    assert_eq!(
+        items,
+        &[
+            toml::Value::Float(0.75),
+            toml::Value::Float(0.5),
+            toml::Value::Float(1.25)
+        ]
+    );
+}
+
+#[test]
+fn close_is_refused_while_changes_are_pending() {
+    let app = TestApp::new(
+        "close-guard",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+
+    let result = app
+        .ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)
+        .unwrap();
+    assert_eq!(result, slint::platform::WindowEventDispatchResult::Rejected);
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("Save config or discard your changes before closing.")
+    );
+
+    app.find_button("Discard")
+        .invoke_accessible_default_action();
+    let result = app
+        .ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)
+        .unwrap();
+    assert_eq!(result, slint::platform::WindowEventDispatchResult::Accepted);
+}
+
+#[test]
+fn close_is_refused_while_raw_toml_is_unsaved() {
+    let app = TestApp::new("close-raw", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    app.find_editor("Raw TOML")
+        .set_accessible_value("[appearance]\ncorner_radius = 12\n");
+    assert!(app.ui.get_raw_dirty());
+    let result = app
+        .ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)
+        .unwrap();
+    assert_eq!(result, slint::platform::WindowEventDispatchResult::Rejected);
+    assert!(app.ui.get_raw_dirty());
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("Save or reload raw TOML before closing.")
+    );
+    app.find_button("Reload").invoke_accessible_default_action();
+    let result = app
+        .ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)
+        .unwrap();
+    assert_eq!(result, slint::platform::WindowEventDispatchResult::Accepted);
+}
+
+#[test]
+fn string_list_adds_edits_removes_and_saves() {
+    let app = TestApp::new("list", "[general]\nautostart = [\"kitty\"]\n", SCHEMA);
+    app.click_sidebar("General");
+
+    app.type_into("New list item", "steam");
+    app.find_button("Add").invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+
+    let item = app.find_text_input("List item 1");
+    item.mock_single_click(slint::platform::PointerEventButton::Left);
+    item.set_accessible_value("kitty --single");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+
+    app.find_button("Remove item 2")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_dirty());
+
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let items = saved
+        .get("general")
+        .and_then(|table| table.get("autostart"))
+        .and_then(toml::Value::as_array)
+        .unwrap();
+    assert_eq!(items, &[toml::Value::String("kitty --single".into())]);
+}
+
+#[test]
+fn long_text_values_do_not_widen_setting_rows() {
+    let app = TestApp::new(
+        "long-text-overflow",
+        "[[window_rule]]\nmatch.app_id = \"^notalia-(bar-[^]]+|notification|dock|panel|attached-panel|launcher)$\"\nblur = false\n",
+        RULE_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    assert_eq!(
+        logical_window_size(&app),
+        (920.0, 600.0),
+        "the geometry journey needs the component laid out at 920x600"
+    );
+    app.click_sidebar("Window Rules");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+
+    let input = app.find_text_input("Application ID");
+    let position = input.absolute_position();
+    let size = input.size();
+    let (window_width, _) = logical_window_size(&app);
+    assert!(
+        position.x + size.width <= window_width + 0.5,
+        "a long value widened the row: input right {} vs window {window_width}",
+        position.x + size.width
+    );
+}
+
+#[test]
+fn rule_editor_keeps_its_right_padding() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "rules-right-padding",
+        "[[workspace]]\nname = \"web\"\nlayout = { mode = \"dwindle\" }\n",
+        schema,
+    );
+
+    for width in [920, 1024, 1262] {
+        set_window_size(&app, width, 780);
+        assert_eq!(
+            logical_window_size(&app),
+            (width as f32, 780.0),
+            "the geometry journey needs the component laid out at {width}x780"
+        );
+        app.click_sidebar("Workspace Rules");
+        app.find_group_header("Layout")
+            .invoke_accessible_default_action();
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+
+        let scroll = i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &app.ui,
+            "AppWindow::rule_scroll",
+        )
+        .next()
+        .expect("rule editor scroll view");
+        let scroll_right = scroll.absolute_position().x + scroll.size().width;
+        let field = app.find_combobox("Mode");
+        let field_right = field.absolute_position().x + field.size().width;
+        assert!(
+            field_right <= scroll_right - 11.0,
+            "field padding clipped at width {width}: field ends at {field_right}, viewport at {scroll_right}"
+        );
+    }
+}
+
+#[test]
+fn catalog_delta_and_fraction_presets_use_documented_ranges() {
+    let app = TestApp::new(
+        "catalog-delta-fraction",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("window-modify-primary-extent <delta>");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let delta = args.row_data(0).unwrap();
+    assert_eq!(delta.label.as_str(), "Delta");
+    assert_eq!(delta.placeholder.as_str(), "<delta>");
+    assert!(delta.required);
+    assert_eq!(delta.value.as_str(), "");
+    let options: Vec<String> = (0..delta.options.row_count())
+        .map(|index| delta.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert!(options.iter().any(|option| option == "-0.5"));
+    assert!(options.iter().any(|option| option == "0.5"));
+    assert!(
+        !options
+            .iter()
+            .any(|option| option == "10" || option == "-10"),
+        "delta presets must be fractions, got {options:?}"
+    );
+
+    app.find_combobox("Delta (required)")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "-0.5"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "window-modify-primary-extent -0.5"
+    );
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("window-modify-primary-extent -0.5")
+    );
+
+    app.click_action("window-set-primary-extent <fraction>");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let fraction = args.row_data(0).unwrap();
+    assert_eq!(fraction.label.as_str(), "Fraction");
+    assert_eq!(fraction.placeholder.as_str(), "<fraction>");
+    let options: Vec<String> = (0..fraction.options.row_count())
+        .map(|index| fraction.options.row_data(index).unwrap().to_string())
+        .collect();
+    for expected in ["0.1", "1.0", "4.0"] {
+        assert!(
+            options.iter().any(|option| option == expected),
+            "missing fraction preset {expected} in {options:?}"
+        );
+    }
+
+    app.find_combobox("Fraction (required)")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "window-set-primary-extent 0.1"
+    );
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("window-set-primary-extent 0.1")
+    );
+}
+
+#[test]
+fn catalog_custom_preset_switches_to_text_entry() {
+    let app = TestApp::new(
+        "catalog-custom",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-1","app_id":"kitty","title":"Terminal"},{"id":"win-2","app_id":"foot","title":"Notes"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("window-focus <window-id>");
+    assert!(app.ui.get_action_composer_open());
+    for _ in 0..2 {
+        app.find_combobox("Window id (required)")
+            .invoke_accessible_increment_action();
+    }
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "win-2"
+    );
+
+    app.find_combobox("Window id (required)")
+        .invoke_accessible_increment_action();
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let window = args.row_data(0).unwrap();
+    assert_eq!(window.options.row_count(), 0);
+    assert_eq!(window.value.as_str(), "win-2");
+    assert_eq!(window.placeholder.as_str(), "<window-id>");
+    let line = app.ui.get_new_keybind_action();
+    assert_eq!(line.as_str(), "window-focus win-2");
+    assert!(!line.contains("Custom…"));
+
+    for (typed, line) in [
+        ("win-m", "window-focus win-m"),
+        ("win-manual", "window-focus win-manual"),
+    ] {
+        app.type_into("Window id (required)", typed);
+        let args = app.ui.get_action_args();
+        let window = args.row_data(0).unwrap();
+        assert_eq!(
+            window.options.row_count(),
+            0,
+            "text edits must keep the argument a text entry"
+        );
+        assert_eq!(window.value.as_str(), typed);
+        assert_eq!(app.ui.get_new_keybind_action().as_str(), line);
+        assert!(app.ui.get_action_composer_ready());
+    }
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("window-focus win-manual")
+    );
+}
+
+#[test]
+fn catalog_keyboard_stepping_keeps_choice_dropdown() {
+    let app = TestApp::new(
+        "catalog-step-choice",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("layout-set <scrolling|dwindle|master|stacking|toggle [mode1 mode2 ...]>");
+    assert!(app.ui.get_action_composer_open());
+    let value = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(value.value.as_str(), "scrolling");
+    assert_eq!(value.options.row_count(), 5);
+    assert!(app.ui.get_action_composer_ready());
+
+    app.find_combobox("Value (required)")
+        .invoke_accessible_increment_action();
+    let value = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(value.value.as_str(), "dwindle");
+    assert_eq!(
+        value.options.row_count(),
+        5,
+        "keyboard stepping must keep the choice dropdown"
+    );
+    let options: Vec<String> = (0..value.options.row_count())
+        .map(|index| value.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        ["scrolling", "dwindle", "master", "stacking", "toggle"].map(str::to_string)
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "layout-set dwindle"
+    );
+}
+
+#[test]
+fn catalog_clear_keeps_the_optional_argument_a_dropdown() {
+    let app = TestApp::new(
+        "catalog-clear-dropdown",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name":"DP-1"},{"name":"DP-2"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("screencast-set-output [<output>]");
+    assert!(app.ui.get_action_composer_open());
+    app.find_combobox("Output")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "DP-1"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "screencast-set-output DP-1"
+    );
+
+    app.find_button("Clear Output")
+        .invoke_accessible_default_action();
+    let output = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(output.value.as_str(), "");
+    let options: Vec<String> = (0..output.options.row_count())
+        .map(|index| output.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(options, ["DP-1", "DP-2", "Custom…"].map(str::to_string));
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "screencast-set-output"
+    );
+    assert!(app.ui.get_action_composer_open());
+}
+
+#[test]
+fn catalog_prefills_a_layout_set_toggle_tail_verbatim() {
+    let action = "layout-set toggle scrolling master";
+    let app = TestApp::new(
+        "catalog-toggle-tail",
+        &format!("[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+T\" = \"{action}\"\n"),
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+T");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+
+    app.click_action("layout-set <scrolling|dwindle|master|stacking|toggle [mode1 mode2 ...]>");
+    assert!(app.ui.get_action_composer_open());
+    let value = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(value.value.as_str(), "toggle scrolling master");
+    assert_eq!(
+        value.options.row_count(),
+        0,
+        "an unlisted toggle tail must edit as custom text"
+    );
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), action);
+
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+T"))
+            .and_then(toml::Value::as_str),
+        Some(action)
+    );
+}
+
+#[test]
+fn catalog_refuses_to_prefill_an_unsupported_argument_form() {
+    let app = TestApp::new(
+        "catalog-unsupported-form",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+N\" = \"workspace-switch --bogus 2\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+N");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+
+    app.click_action("workspace-switch <workspace> [--output <output>]");
+    assert!(!app.ui.get_action_composer_open());
+    let error = app.ui.get_error_message();
+    assert!(
+        error.contains("Open Raw TOML and change the binding's action there"),
+        "the error must point at the raw-editor recovery path: {error}"
+    );
+    assert!(
+        error.contains("pick a different action"),
+        "the error must offer picking another action: {error}"
+    );
+    assert!(!app.ui.get_dirty());
+    assert!(app.ui.get_pending_label().is_empty());
+    let keybinds = app.ui.get_keybinds();
+    let binding = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+N")
+        .expect("selected binding");
+    assert_eq!(binding.action.as_str(), "workspace-switch --bogus 2");
+}
+
+#[test]
+fn catalog_prefills_workspace_name_flag() {
+    let action = "workspace-switch --name 2 --output DP-1";
+    let app = TestApp::new(
+        "catalog-workspace-name-prefill",
+        &format!("[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+N\" = \"{action}\"\n"),
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("workspaces.json"),
+        r#"[{"id":"DP-2:2","name":"2","index":2,"named":true},{"id":"DP-2:1","name":"main","index":1,"named":true}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name":"DP-1"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+N");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+
+    app.click_action("workspace-switch <workspace> [--output <output>]");
+    assert!(
+        app.ui.get_action_composer_open(),
+        "a --name prefill must open the composer: {}",
+        app.ui.get_error_message()
+    );
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 2);
+
+    let workspace = args.row_data(0).unwrap();
+    assert_eq!(workspace.value.as_str(), "2");
+    assert!(workspace.name_mode);
+
+    let output = args.row_data(1).unwrap();
+    assert_eq!(output.value.as_str(), "DP-1");
+
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), action);
+
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+N"))
+            .and_then(toml::Value::as_str),
+        Some(action)
+    );
+}
+
+#[test]
+fn catalog_prefills_a_spawn_flag_tail_verbatim() {
+    let action = "spawn --single-instance kitty";
+    let app = TestApp::new(
+        "catalog-spawn-flag-tail",
+        &format!("[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+I\" = \"{action}\"\n"),
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+I");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    let cmd = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(cmd.value.as_str(), "--single-instance kitty");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), action);
+
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+I"))
+            .and_then(toml::Value::as_str),
+        Some(action)
+    );
+}
+
+#[test]
+fn catalog_decrement_from_blank_selects_the_custom_sentinel() {
+    let app = TestApp::new(
+        "catalog-decrement-custom",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-1","app_id":"kitty","title":"Terminal"},{"id":"win-2","app_id":"foot","title":"Notes"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("window-focus <window-id>");
+    assert!(app.ui.get_action_composer_open());
+    let window = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(window.value.as_str(), "");
+
+    app.find_combobox("Window id (required)")
+        .invoke_accessible_decrement_action();
+    let window = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(
+        window.options.row_count(),
+        0,
+        "the custom sentinel must switch the row to text entry"
+    );
+    assert_eq!(window.value.as_str(), "");
+    assert!(!window.value.contains("Custom"));
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "window-focus");
+    assert_eq!(
+        app.find_text_input("Window id (required)")
+            .accessible_value()
+            .as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn catalog_workspace_name_mode_toggles_and_auto_enables() {
+    let app = TestApp::new(
+        "catalog-workspace-name-mode",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("workspaces.json"),
+        r#"[{"id":"DP-2:2","name":"2","index":2,"named":true},{"id":"DP-2:1","name":"main","index":1,"named":true}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("workspace-switch <workspace> [--output <output>]");
+    assert!(app.ui.get_action_composer_open());
+
+    app.find_combobox("Workspace (required)")
+        .invoke_accessible_increment_action();
+    let workspace = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(workspace.value.as_str(), "2");
+    assert!(workspace.name_mode);
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch --name 2"
+    );
+
+    app.find_button("Stop using --name for Workspace")
+        .invoke_accessible_default_action();
+    let workspace = app.ui.get_action_args().row_data(0).unwrap();
+    assert!(!workspace.name_mode);
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch 2"
+    );
+
+    app.find_button("Use --name for Workspace")
+        .invoke_accessible_default_action();
+    let workspace = app.ui.get_action_args().row_data(0).unwrap();
+    assert!(workspace.name_mode);
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch --name 2"
+    );
+
+    app.find_combobox("Workspace (required)")
+        .invoke_accessible_increment_action();
+    let workspace = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(workspace.value.as_str(), "main");
+    assert!(!workspace.name_mode);
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch main"
+    );
+}
+
+#[test]
+fn catalog_workspace_name_with_spaces_is_quoted() {
+    let app = TestApp::new(
+        "catalog-workspace-space",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("workspaces.json"),
+        r#"[{"id":"DP-2:1","name":"My web","index":1,"active":true}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("workspace-switch <workspace> [--output <output>]");
+    assert!(app.ui.get_action_composer_open());
+    app.find_combobox("Workspace (required)")
+        .invoke_accessible_increment_action();
+    let workspace = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(workspace.value.as_str(), "My web");
+    assert!(
+        !workspace.name_mode,
+        "a non-numeric workspace name must not enable --name"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "workspace-switch \"My web\""
+    );
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("workspace-switch \"My web\"")
+    );
+
+    app.type_into("Chord", "Super+W");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+W"))
+            .and_then(toml::Value::as_str),
+        Some("workspace-switch \"My web\"")
+    );
+}
+
+#[test]
+fn catalog_add_is_blocked_until_required_arguments_are_filled() {
+    let app = TestApp::new(
+        "catalog-add-guard",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-1","app_id":"kitty","title":"Terminal"},{"id":"win-2","app_id":"foot","title":"Notes"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+
+    app.click_action("window-focus <window-id>");
+    app.type_into("Chord", "Super+F");
+    assert!(
+        !app.ui.get_keybind_editor_ready(),
+        "Add keybind must stay disabled while arguments are incomplete"
+    );
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+    assert!(app.ui.get_action_composer_open());
+
+    app.ui
+        .invoke_add_keybind("Super+F".into(), "window-focus".into());
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+    assert!(app.ui.get_action_composer_open());
+    assert!(!app.ui.get_error_message().is_empty());
+
+    app.find_combobox("Window id (required)")
+        .invoke_accessible_increment_action();
+    assert!(app.ui.get_action_composer_ready());
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "window-focus win-1"
+    );
+
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert_eq!(app.ui.get_keybinds().row_count(), 1);
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "");
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+F"))
+            .and_then(toml::Value::as_str),
+        Some("window-focus win-1")
+    );
+}
+
+#[test]
+fn catalog_prefills_a_bound_actions_current_arguments() {
+    let app = TestApp::new(
+        "catalog-prefill",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set master\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+
+    app.click_action("layout-set <scrolling|dwindle|master|stacking|toggle [mode1 mode2 ...]>");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    assert_eq!(args.row_data(0).unwrap().value.as_str(), "master");
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "layout-set master"
+    );
+    assert_eq!(
+        app.ui.get_action_composer_apply_label().as_str(),
+        "Update binding"
+    );
+
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+L"))
+            .and_then(toml::Value::as_str),
+        Some("layout-set master")
+    );
+}
+
+#[test]
+fn catalog_cancel_restores_the_previous_action_text() {
+    let app = TestApp::new(
+        "catalog-cancel",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    app.type_into("Action", "spawn kitty");
+
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "spawn kitty",
+        "the composer must prefill the draft action's existing argument"
+    );
+    app.type_into("Cmd (required)", "foot");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
+
+    app.find_button("Cancel action arguments")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("spawn kitty")
+    );
+}
+
+#[test]
+fn catalog_apply_keeps_arguments_when_raw_buffer_is_dirty() {
+    let app = TestApp::new(
+        "catalog-raw-guard",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    app.find_editor("Raw TOML").set_accessible_value(
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n# raw draft\n",
+    );
+    assert!(app.ui.get_raw_dirty());
+
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_keybind_editor_is_new());
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    app.type_into("Cmd (required)", "foot");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
+
+    app.find_button("Update binding")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_keybind_editor_is_new());
+    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "foot"
+    );
+    assert!(
+        app.ui.get_error_message().contains("raw TOML"),
+        "unexpected error: {}",
+        app.ui.get_error_message()
+    );
+    let keybinds = app.ui.get_keybinds();
+    let binding = keybinds
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+L")
+        .expect("selected binding");
+    assert_eq!(binding.action.as_str(), "spawn kitty");
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n"
+    );
+}
+
+#[test]
+fn catalog_add_keeps_arguments_when_raw_buffer_is_dirty() {
+    let app = TestApp::new(
+        "catalog-raw-add-guard",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Raw TOML");
+    app.find_editor("Raw TOML").set_accessible_value(
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n# raw draft\n",
+    );
+    assert!(app.ui.get_raw_dirty());
+
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_keybind_editor_open());
+    app.click_action("spawn <cmd...>");
+    assert!(app.ui.get_action_composer_open());
+    app.type_into("Cmd (required)", "foot");
+    app.type_into("Chord", "Super+F");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
+
+    app.ui
+        .invoke_add_keybind("Super+F".into(), "spawn foot".into());
+    assert!(app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+    assert_eq!(
+        app.find_text_input("Action").accessible_value().as_deref(),
+        Some("spawn foot")
+    );
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "foot"
+    );
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
+    assert!(
+        app.ui.get_error_message().contains("raw TOML"),
+        "unexpected error: {}",
+        app.ui.get_error_message()
+    );
+    let keybinds = app.ui.get_keybinds();
+    assert_eq!(keybinds.row_count(), 1);
+    assert!(
+        keybinds
+            .iter()
+            .all(|binding| binding.chord.as_str() != "Super+F")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n"
+    );
+}
+
+#[test]
+fn deleting_the_edited_binding_closes_the_editor_and_composer() {
+    let app = TestApp::new(
+        "catalog-delete-close",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"layout-set scrolling\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    app.click_action("layout-set <scrolling|dwindle|master|stacking|toggle [mode1 mode2 ...]>");
+    assert!(app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+
+    app.ui.invoke_delete_keybind("Super+L".into());
+    assert!(!app.ui.get_action_composer_open());
+    assert!(!app.ui.get_keybind_editor_open());
+    assert_eq!(app.ui.get_keybinds().row_count(), 0);
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    if let Some(bindings) = saved.get("keybinds").and_then(toml::Value::as_table) {
+        assert!(bindings.is_empty());
+    }
+}
+
+#[test]
+fn catalog_pool_presets_come_from_live_effects() {
+    let app = TestApp::new(
+        "catalog-effect-pool",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("effects.json"),
+        r#"{"presets":[{"name":"glow","kind":"border"}],"pools":[{"name":"borders","kind":"border"},{"name":"screens","kind":"screen"}],"cursor":{},"owners":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-1","app_id":"kitty","title":"Terminal"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Find an action", "effect-border-cycle");
+
+    app.click_action("effect-border-cycle [<pool>] [--window <window-id>]");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 2);
+
+    let pool = args.row_data(0).unwrap();
+    assert_eq!(pool.label.as_str(), "Pool");
+    assert!(!pool.required);
+    assert_eq!(pool.value.as_str(), "");
+    assert_eq!(pool.placeholder.as_str(), "optional");
+    let pool_options: Vec<String> = (0..pool.options.row_count())
+        .map(|index| pool.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(pool_options, ["borders", "Custom…"].map(str::to_string));
+
+    let window = args.row_data(1).unwrap();
+    assert_eq!(window.label.as_str(), "Window id");
+    assert!(!window.required);
+    assert_eq!(window.value.as_str(), "");
+    let window_options: Vec<String> = (0..window.options.row_count())
+        .map(|index| window.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(window_options, ["win-1", "Custom…"].map(str::to_string));
+
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "effect-border-cycle"
+    );
+
+    app.find_combobox("Pool")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "borders"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "effect-border-cycle borders"
+    );
+
+    app.find_combobox("Window id")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(1).unwrap().value.as_str(),
+        "win-1"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "effect-border-cycle borders --window win-1"
+    );
+}
+
+#[test]
+fn catalog_effect_name_presets_include_presets_pools_and_off() {
+    let app = TestApp::new(
+        "catalog-effect-name",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("effects.json"),
+        r#"{"presets":[{"name":"glow","kind":"border"}],"pools":[{"name":"borders","kind":"border"}],"cursor":{},"owners":[]}"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Find an action", "effect-border-set");
+
+    app.click_action("effect-border-set <name> [--window <window-id>]");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 2);
+    let name = args.row_data(0).unwrap();
+    assert_eq!(name.label.as_str(), "Name");
+    assert!(name.required);
+    assert_eq!(name.value.as_str(), "");
+    assert_eq!(name.placeholder.as_str(), "<name>");
+    let options: Vec<String> = (0..name.options.row_count())
+        .map(|index| name.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        ["glow", "borders", "off", "Custom…"].map(str::to_string)
+    );
+    assert!(!app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "effect-border-set"
+    );
+
+    app.find_combobox("Name (required)")
+        .invoke_accessible_increment_action();
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "glow"
+    );
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "effect-border-set glow"
+    );
+}
+
+#[test]
+fn catalog_scratchpad_presets_come_from_config_and_windows() {
+    let app = TestApp::new(
+        "catalog-scratchpad",
+        "[general]\nmod_key = \"Super\"\n\n[[scratchpad]]\nname = \"terminal\"\n\n[[scratchpad]]\nname = \"music\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        r#"[{"id":"win-1","app_id":"kitty","title":"Terminal","scratchpad":"terminal"},{"id":"win-2","app_id":"music","title":"Player","scratchpad":"monitor"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    app.type_into("Find an action", "scratchpad-toggle");
+
+    app.click_action("scratchpad-toggle [<scratchpad>]");
+    assert!(app.ui.get_action_composer_open());
+    let args = app.ui.get_action_args();
+    assert_eq!(args.row_count(), 1);
+    let scratchpad = args.row_data(0).unwrap();
+    assert_eq!(scratchpad.label.as_str(), "Scratchpad");
+    assert!(!scratchpad.required);
+    assert_eq!(scratchpad.value.as_str(), "");
+    assert_eq!(scratchpad.placeholder.as_str(), "optional");
+    let options: Vec<String> = (0..scratchpad.options.row_count())
+        .map(|index| scratchpad.options.row_data(index).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        ["terminal", "music", "monitor", "Custom…"].map(str::to_string)
+    );
+    assert_eq!(
+        options
+            .iter()
+            .filter(|option| option.as_str() == "terminal")
+            .count(),
+        1,
+        "duplicate scratchpad names must be deduplicated"
+    );
+    assert!(app.ui.get_action_composer_ready());
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "scratchpad-toggle"
+    );
+
+    for _ in 0..2 {
+        app.find_combobox("Scratchpad")
+            .invoke_accessible_increment_action();
+    }
+    assert_eq!(
+        app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
+        "music"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "scratchpad-toggle music"
+    );
+
+    for _ in 0..2 {
+        app.find_combobox("Scratchpad")
+            .invoke_accessible_increment_action();
+    }
+    let scratchpad = app.ui.get_action_args().row_data(0).unwrap();
+    assert_eq!(
+        scratchpad.options.row_count(),
+        0,
+        "the custom sentinel must switch the row to text entry"
+    );
+    app.type_into("Scratchpad", "my pad");
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "scratchpad-toggle \"my pad\""
+    );
+}
+
+#[test]
+fn config_inventory_lists_main_includes_and_unloaded() {
+    let app = TestApp::with_files(
+        "inventory-list",
+        "[include]\nfiles=[\"appearance.toml\"]\n",
+        SCHEMA,
+        &[
+            ("appearance.toml", "[appearance]\nrounded_corners = true\n"),
+            ("extra.toml", "[appearance]\ncorner_radius = 4\n"),
+        ],
+    );
+    app.click_sidebar("Dashboard");
+
+    let files = app.ui.get_config_files();
+    assert_eq!(files.row_count(), 3);
+    let main = files.row_data(0).unwrap();
+    assert_eq!(main.path.as_str(), "config.toml");
+    assert_eq!(main.status.as_str(), "Main config");
+    assert!(main.loaded);
+    let appearance = files.row_data(1).unwrap();
+    assert_eq!(appearance.path.as_str(), "appearance.toml");
+    assert_eq!(appearance.status.as_str(), "Included");
+    assert!(appearance.loaded);
+    let extra = files.row_data(2).unwrap();
+    assert_eq!(extra.path.as_str(), "extra.toml");
+    assert_eq!(extra.status.as_str(), "Not loaded");
+    assert!(!extra.loaded);
+    assert!(extra.loadable);
+    assert!(
+        extra.summary.contains("section") || extra.summary.contains("setting"),
+        "extra.toml summary: {}",
+        extra.summary.as_str()
+    );
+}
+
+#[test]
+fn config_inventory_load_ignore_and_unignore() {
+    let app = TestApp::with_files(
+        "inventory-actions",
+        "[include]\nfiles=[\"appearance.toml\"]\n",
+        SCHEMA,
+        &[
+            ("appearance.toml", "[appearance]\nrounded_corners = true\n"),
+            ("extra.toml", "[appearance]\ncorner_radius = 4\n"),
+        ],
+    );
+    // The accessible tree only sees rows inside the window, so give the page
+    // room for the whole inventory.
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Dashboard");
+
+    app.find_button("Load extra.toml")
+        .invoke_accessible_default_action();
+
+    let saved = std::fs::read_to_string(&app.config).unwrap();
+    let include_files = toml::from_str::<toml::Value>(&saved)
+        .unwrap()
+        .get("include")
+        .and_then(|include| include.get("files"))
+        .and_then(toml::Value::as_array)
+        .unwrap()
+        .clone();
+    assert!(
+        include_files.iter().any(|entry| entry
+            .as_str()
+            .is_some_and(|path| path.ends_with("extra.toml"))),
+        "include.files should list extra.toml: {include_files:?}"
+    );
+    let extra = app
+        .ui
+        .get_config_files()
+        .iter()
+        .find(|file| file.path.as_str() == "extra.toml")
+        .expect("extra.toml in the inventory");
+    assert_eq!(extra.status.as_str(), "Included");
+    assert!(extra.loaded);
+    assert!(
+        !app.ui
+            .get_discovered_rules()
+            .iter()
+            .any(|file| file.path.as_str() == "extra.toml")
+    );
+
+    std::fs::write(
+        app.config.parent().unwrap().join("ignored.toml"),
+        "[appearance]\ncorner_radius = 5\n",
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    app.find_button("Ignore ignored.toml")
+        .invoke_accessible_default_action();
+    let ignored = app
+        .ui
+        .get_config_files()
+        .iter()
+        .find(|file| file.path.as_str() == "ignored.toml")
+        .expect("ignored.toml in the inventory");
+    assert_eq!(ignored.status.as_str(), "Ignored");
+    assert!(ignored.ignored);
+    assert!(
+        !app.ui
+            .get_discovered_rules()
+            .iter()
+            .any(|file| file.path.as_str() == "ignored.toml")
+    );
+
+    app.find_button("Unignore ignored.toml")
+        .invoke_accessible_default_action();
+    let unignored = app
+        .ui
+        .get_config_files()
+        .iter()
+        .find(|file| file.path.as_str() == "ignored.toml")
+        .expect("ignored.toml still in the inventory");
+    assert_eq!(unignored.status.as_str(), "Not loaded");
+    assert!(unignored.loadable);
+    assert!(!unignored.ignored);
+}
+
+#[test]
+fn config_inventory_fits_the_minimum_window() {
+    let app = TestApp::with_files(
+        "inventory-width",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+        &[
+            ("appearance.toml", "[appearance]\ncorner_radius = 4\n"),
+            ("extra.toml", "[appearance]\ncorner_radius = 5\n"),
+        ],
+    );
+    app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
+    app.click_sidebar("Dashboard");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+
+    for label in [
+        "Rescan the config folder",
+        "Open the Umbriel config folder",
+        "Export a copy of the config files",
+        "Load extra.toml",
+        "Ignore extra.toml",
+    ] {
+        let button = app.find_button(label);
+        let right = button.absolute_position().x + button.size().width;
+        assert!(
+            right <= 920.0,
+            "{label} overflows the minimum window: {right}"
+        );
+    }
+}
+
+#[test]
+fn config_inventory_edit_opens_raw_editor() {
+    let app = TestApp::with_files(
+        "inventory-edit",
+        "[include]\nfiles=[\"appearance.toml\"]\n",
+        SCHEMA,
+        &[("appearance.toml", "[appearance]\nrounded_corners = true\n")],
+    );
+    app.click_sidebar("Dashboard");
+
+    app.find_button("Edit config.toml")
+        .invoke_accessible_default_action();
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert!(app.ui.get_raw_path_label().contains("config.toml"));
+    let editor = app.find_editor("Raw TOML");
+    let content = editor
+        .accessible_value()
+        .map(|value| value.as_str().to_string());
+    assert!(
+        content
+            .as_deref()
+            .is_some_and(|text| text.contains("[include]")),
+        "editor content: {content:?}"
+    );
+    assert!(
+        content
+            .as_deref()
+            .is_some_and(|text| text.contains("appearance.toml")),
+        "editor content: {content:?}"
+    );
+}
+
+// --- Config-option prerequisites -------------------------------------------
+//
+// `src/dependencies.rs` hides rows whose same-page prerequisite is off and
+// prefixes a notice on rows whose prerequisite is decided elsewhere. A row
+// that is configured or has a pending edit stays visible. These journeys assert
+// both presence and absence through the rendered group model, and the notice
+// through the description Text's accessible label.
+
+const BLUR_NOTE: &str = "Only used while blur is enabled.";
+
+const BLUR_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "appearance.blur.enabled", "type": "bool", "default": true},
+        {"path": "appearance.blur.radius", "type": "int", "min": 0, "max": 100, "default": 20},
+        {"path": "appearance.blur.passes", "type": "int", "min": 1, "max": 8, "default": 2}
+    ]
+}"#;
+
+/// A rendered row from the current page's group model, across all groups.
+fn row_by_key(app: &TestApp, key: &str) -> Option<vespera::RowItem> {
+    for group in app.ui.get_groups().iter() {
+        for row in group.rows.iter() {
+            if row.key.as_str() == key {
+                return Some(row);
+            }
+        }
+    }
+    None
+}
+
+fn visible_row(app: &TestApp, key: &str) -> vespera::RowItem {
+    row_by_key(app, key).unwrap_or_else(|| panic!("row {key} is not rendered"))
+}
+
+fn assert_row_visible(app: &TestApp, key: &str) {
+    assert!(
+        row_by_key(app, key).is_some(),
+        "row {key} should be visible"
+    );
+}
+
+fn assert_row_hidden(app: &TestApp, key: &str) {
+    assert!(row_by_key(app, key).is_none(), "row {key} should be hidden");
+}
+
+fn assert_row_description_omits(app: &TestApp, key: &str, note: &str) {
+    let description = visible_row(app, key).description.to_string();
+    assert!(
+        !description.contains(note),
+        "row {key} description {description:?} unexpectedly contains {note:?}"
+    );
+}
+
+fn assert_row_notice(app: &TestApp, key: &str, sentence: &str) {
+    let row = visible_row(app, key);
+    assert_eq!(
+        row.notice.as_str(),
+        sentence,
+        "row {key} notice {:?} != {sentence:?}",
+        row.notice
+    );
+}
+
+fn assert_row_notice_without_badge(app: &TestApp, key: &str, sentence: &str) {
+    let row = visible_row(app, key);
+    assert_eq!(
+        row.notice.as_str(),
+        sentence,
+        "row {key} notice {:?} != {sentence:?}",
+        row.notice
+    );
+    assert!(
+        row.notice_label.is_empty(),
+        "row {key} notice badge {:?} should be empty",
+        row.notice_label
+    );
+}
+
+fn assert_row_notice_label(app: &TestApp, key: &str, label: &str) {
+    let row = visible_row(app, key);
+    assert_eq!(
+        row.notice_label.as_str(),
+        label,
+        "row {key} notice badge {:?} != {label:?}",
+        row.notice_label
+    );
+}
+
+fn assert_row_notice_parts(app: &TestApp, key: &str, label: &str, sentence: &str) {
+    assert_row_notice_label(app, key, label);
+    assert_row_notice(app, key, sentence);
+}
+
+fn assert_row_no_notice(app: &TestApp, key: &str) {
+    let row = visible_row(app, key);
+    assert!(
+        row.notice.is_empty(),
+        "row {key} unexpectedly has notice {:?}",
+        row.notice
+    );
+    assert!(
+        row.notice_label.is_empty(),
+        "row {key} unexpectedly has badge {:?}",
+        row.notice_label
+    );
+}
+
+fn assert_row_notice_omits(app: &TestApp, key: &str, fragment: &str) {
+    let notice = visible_row(app, key).notice.to_string();
+    assert!(
+        !notice.contains(fragment),
+        "row {key} notice {notice:?} unexpectedly contains {fragment:?}"
+    );
+}
+
+fn assert_accessible_notice(app: &TestApp, sentence: &str) {
+    assert!(
+        find_accessible_text(app, sentence).is_some(),
+        "notice line {sentence:?} is not exposed to assistive technology"
+    );
+}
+
+fn assert_no_accessible_notice(app: &TestApp, sentence: &str) {
+    assert!(
+        find_accessible_text(app, sentence).is_none(),
+        "notice line {sentence:?} should be absent"
+    );
+}
+
+fn group_header_present(app: &TestApp, label: &str) -> bool {
+    ElementHandle::find_by_element_id(&app.ui, "SettingGroupPanel::group_header")
+        .find(|element| element.accessible_label().as_deref() == Some(label))
+        .is_some()
+}
+
+fn commit_text_input(app: &TestApp, label: &str, text: &str) {
+    let field = app.find_text_input(label);
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value(text);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    settle(250);
+}
+
+/// Expands a settings group unless it is already open.
+fn ensure_group_expanded(app: &TestApp, title: &str) {
+    let collapsed = app
+        .ui
+        .get_groups()
+        .iter()
+        .find(|group| group.title.as_str() == title)
+        .map(|group| group.collapsed)
+        .unwrap_or(true);
+    if collapsed {
+        app.find_group_header(title)
+            .invoke_accessible_default_action();
+        settle(250);
+    }
+}
+
+#[test]
+fn blur_sub_options_hide_until_blur_is_enabled() {
+    let app = TestApp::new("prereq-blur-toggle", "# default settings\n", BLUR_SCHEMA);
+    app.click_sidebar("Appearance");
+
+    assert_row_visible(&app, "appearance.blur.enabled");
+    assert_row_visible(&app, "appearance.blur.radius");
+    assert_row_visible(&app, "appearance.blur.passes");
+
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_dirty(), "the master toggle should be pending");
+    assert_row_visible(&app, "appearance.blur.enabled");
+    assert_row_hidden(&app, "appearance.blur.radius");
+    assert_row_hidden(&app, "appearance.blur.passes");
+
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&app, "appearance.blur.radius");
+    assert_row_visible(&app, "appearance.blur.passes");
+}
+
+#[test]
+fn configured_row_survives_a_disabled_prerequisite_with_a_notice() {
+    let app = TestApp::new(
+        "prereq-blur-configured",
+        "[appearance.blur]\nenabled = false\nradius = 12\n",
+        BLUR_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+
+    let radius = visible_row(&app, "appearance.blur.radius");
+    assert!(radius.editable, "a configured radius must stay editable");
+    assert_row_notice_parts(&app, "appearance.blur.radius", "Needs blur", BLUR_NOTE);
+    assert_row_description_omits(&app, "appearance.blur.radius", BLUR_NOTE);
+    assert_row_hidden(&app, "appearance.blur.passes");
+    assert!(
+        app.find_slider("Radius").accessible_value().as_deref() == Some("12"),
+        "the configured radius should keep its value"
+    );
+    assert_accessible_notice(&app, BLUR_NOTE);
+}
+
+#[test]
+fn pending_child_edit_keeps_its_row_when_the_parent_turns_off() {
+    let app = TestApp::new(
+        "prereq-blur-pending",
+        "[appearance.blur]\nenabled = true\n",
+        BLUR_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+
+    app.find_slider("Radius")
+        .invoke_accessible_increment_action();
+    settle(200);
+    assert!(app.ui.get_dirty());
+
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    let radius = visible_row(&app, "appearance.blur.radius");
+    assert!(radius.dirty, "the radius edit should still be pending");
+    assert_row_notice_parts(&app, "appearance.blur.radius", "Needs blur", BLUR_NOTE);
+    assert!(
+        find_slider_opt(&app, "Radius").is_some(),
+        "a pending child edit must stay editable"
+    );
+    assert_accessible_notice(&app, BLUR_NOTE);
+}
+
+#[test]
+fn title_bar_options_appear_when_a_mode_is_chosen() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "appearance.title_bar.height", "type": "int", "min": 0, "max": 100, "default": 30},
+            {"path": "appearance.title_bar.buttons", "type": "string_array", "default": []}
+        ]
+    }"#;
+    let app = TestApp::new("prereq-title-bar", "# default settings\n", schema);
+    app.click_sidebar("Appearance");
+
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("off")
+    );
+    assert_row_visible(&app, "appearance.title_bar.mode");
+    assert_row_hidden(&app, "appearance.title_bar.height");
+    assert_row_hidden(&app, "appearance.title_bar.buttons");
+
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert_eq!(
+        app.find_combobox("Mode").accessible_value().as_deref(),
+        Some("forced")
+    );
+    assert_row_visible(&app, "appearance.title_bar.height");
+    assert_row_visible(&app, "appearance.title_bar.buttons");
+
+    app.find_combobox("Mode")
+        .invoke_accessible_decrement_action();
+    settle(250);
+    assert_row_hidden(&app, "appearance.title_bar.height");
+    assert_row_hidden(&app, "appearance.title_bar.buttons");
+}
+
+#[test]
+fn animation_event_options_follow_the_event_switch() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.blur.enabled", "type": "bool", "default": true},
+            {"path": "animation.windows_in.enabled", "type": "bool", "default": true},
+            {"path": "animation.windows_in.duration_ms", "type": "int", "min": 0, "max": 2000, "default": 200},
+            {"path": "animation.windows_in.curve", "type": "string", "format": "curve", "default": "ease"},
+            {"path": "animation.windows_in.effect", "type": "string", "default": ""},
+            {"path": "animation.scratchpad.enabled", "type": "bool", "default": true},
+            {"path": "animation.scratchpad.dim", "type": "bool", "default": true},
+            {"path": "animation.scratchpad.blur", "type": "bool", "default": true}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-animation-event",
+        "[animation.windows_in]\nenabled = false\n\n[animation.scratchpad]\nenabled = false\n",
+        schema,
+    );
+    app.click_sidebar("Animation");
+
+    assert_row_visible(&app, "animation.windows_in.enabled");
+    assert_row_hidden(&app, "animation.windows_in.duration_ms");
+    assert_row_hidden(&app, "animation.windows_in.curve");
+    assert_row_hidden(&app, "animation.windows_in.effect");
+
+    assert_row_visible(&app, "animation.scratchpad.enabled");
+    assert_row_visible(&app, "animation.scratchpad.dim");
+    assert_row_visible(&app, "animation.scratchpad.blur");
+}
+
+#[test]
+fn animation_style_and_scale_hide_when_an_effect_is_set() {
+    // Umbriel's animation docs: windows_in/windows_out keep their built-in
+    // fade and style only while no effect is selected; with an effect selected
+    // `style` and `scale` are ignored.
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.windows_in.enabled", "type": "bool", "default": true},
+            {"path": "animation.windows_in.effect", "type": "string", "default": ""},
+            {"path": "animation.windows_in.style", "type": "enum", "values": ["popin", "zoom", "slide", "fade", "none"], "default": "popin"},
+            {"path": "animation.windows_in.scale", "type": "float", "min": 0.0, "max": 1.0, "default": 0.5},
+            {"path": "effects.preset.<name>.kind", "type": "string", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-animation-effect",
+        "[effects.preset.swirl]\nkind = \"animation\"\n\n[animation.windows_in]\neffect = \"swirl\"\n",
+        schema,
+    );
+    app.click_sidebar("Animation");
+
+    assert_row_hidden(&app, "animation.windows_in.style");
+    assert_row_hidden(&app, "animation.windows_in.scale");
+
+    commit_text_input(&app, "Effect", "");
+    assert_row_visible(&app, "animation.windows_in.style");
+    assert_row_visible(&app, "animation.windows_in.scale");
+
+    commit_text_input(&app, "Effect", "swirl");
+    assert_row_hidden(&app, "animation.windows_in.style");
+    assert_row_hidden(&app, "animation.windows_in.scale");
+}
+
+#[test]
+fn hot_corner_options_follow_enabled() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "hot_corners.top_left.enabled", "type": "bool", "default": true},
+            {"path": "hot_corners.top_left.delay_ms", "type": "int", "min": 0, "max": 2000, "default": 250},
+            {"path": "hot_corners.top_left.action", "type": "string", "format": "action", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-hot-corner",
+        "[hot_corners.top_left]\nenabled = false\n",
+        schema,
+    );
+    app.click_sidebar("Hot Corners");
+
+    assert_row_visible(&app, "hot_corners.top_left.enabled");
+    assert_row_hidden(&app, "hot_corners.top_left.delay_ms");
+    assert_row_hidden(&app, "hot_corners.top_left.action");
+
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&app, "hot_corners.top_left.delay_ms");
+    assert_row_visible(&app, "hot_corners.top_left.action");
+}
+
+#[test]
+fn window_rule_position_notices_only_when_it_can_be_wrong() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.anchor", "type": "enum", "values": ["center", "top_left"], "default": "center"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000},
+            {"path": "window_rule[].default_position.y", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let config = "\
+[[window_rule]]
+match.app_id = \"clean\"
+
+[[window_rule]]
+match.app_id = \"tiling\"
+default_floating = false
+default_position = { x = 10, y = 20 }
+
+[[window_rule]]
+match.app_id = \"floating\"
+default_floating = true
+default_position = { x = 10, y = 20 }
+";
+    let note = "Only applies to floating windows; enable Default floating for this rule.";
+    let app = TestApp::new("prereq-rule-placement", config, schema);
+    app.click_sidebar("Window Rules");
+    assert_eq!(app.ui.get_rules().row_count(), 3);
+
+    app.find_rule("clean").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rule_selected_title().as_str(), "clean");
+    assert_row_visible(&app, "window_rule[0].default_position.x");
+    assert_row_visible(&app, "window_rule[0].default_position.y");
+    assert_row_no_notice(&app, "window_rule[0].default_position.x");
+    assert_row_no_notice(&app, "window_rule[0].default_position.y");
+
+    app.find_rule("tiling").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rule_selected_title().as_str(), "tiling");
+    assert_row_visible(&app, "window_rule[1].default_position.x");
+    assert_row_visible(&app, "window_rule[1].default_position.y");
+    assert_row_notice_parts(
+        &app,
+        "window_rule[1].default_position.x",
+        "Needs Default floating",
+        note,
+    );
+    assert_row_notice_parts(
+        &app,
+        "window_rule[1].default_position.y",
+        "Needs Default floating",
+        note,
+    );
+
+    app.find_rule("floating").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rule_selected_title().as_str(), "floating");
+    assert_row_visible(&app, "window_rule[2].default_position.x");
+    assert_row_visible(&app, "window_rule[2].default_position.y");
+    assert_row_no_notice(&app, "window_rule[2].default_position.x");
+    assert_row_no_notice(&app, "window_rule[2].default_position.y");
+}
+
+#[test]
+fn rule_blur_options_follow_the_global_switch() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.blur.enabled", "type": "bool", "default": true},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].blur_popups", "type": "bool", "default": false},
+            {"path": "window_rule[].blur_optimized", "type": "bool", "default": false},
+            {"path": "layer_rule[].match.namespace", "type": "string", "default": ""},
+            {"path": "layer_rule[].blur_popups", "type": "bool", "default": false}
+        ]
+    }"#;
+    let config = "\
+[appearance.blur]
+enabled = false
+
+[[window_rule]]
+match.app_id = \"kitty\"
+
+[[layer_rule]]
+match.namespace = \"bar\"
+";
+    let app = TestApp::new("prereq-rule-blur", config, schema);
+
+    app.click_sidebar("Window Rules");
+    assert_row_hidden(&app, "window_rule[0].blur_popups");
+    assert_row_hidden(&app, "window_rule[0].blur_optimized");
+    app.click_sidebar("Layer Rules");
+    assert_row_hidden(&app, "layer_rule[0].blur_popups");
+
+    app.click_sidebar("Appearance");
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    app.click_sidebar("Window Rules");
+    assert_row_visible(&app, "window_rule[0].blur_popups");
+    assert_row_visible(&app, "window_rule[0].blur_optimized");
+    app.click_sidebar("Layer Rules");
+    assert_row_visible(&app, "layer_rule[0].blur_popups");
+}
+
+#[test]
+fn scratchpad_layout_fields_follow_the_effective_mode() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "scratchpad[].name", "type": "string", "default": ""},
+            {"path": "scratchpad[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "stacking"},
+            {"path": "scratchpad[].layout.master.position", "type": "enum", "values": ["left", "center", "right"], "default": "left"}
+        ]
+    }"#;
+    let config = "\
+[[scratchpad]]
+name = \"notes\"
+
+[[scratchpad]]
+name = \"mastered\"
+layout.mode = \"master\"
+";
+    let app = TestApp::new("prereq-scratchpad-layout", config, schema);
+    app.click_sidebar("Scratchpads");
+    assert_eq!(app.ui.get_rules().row_count(), 2);
+
+    app.find_rule("Scratchpad notes")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&app, "scratchpad[0].layout.mode");
+    assert_row_hidden(&app, "scratchpad[0].layout.master.position");
+
+    app.find_rule("Scratchpad mastered")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&app, "scratchpad[1].layout.mode");
+    assert_row_visible(&app, "scratchpad[1].layout.master.position");
+}
+
+#[test]
+fn output_sdr_options_notice_without_hdr() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "output.<name>.sdr_white", "type": "int", "min": 80, "max": 1000, "default": 200}
+        ]
+    }"#;
+    let note = "Only applies while HDR is active.";
+    let app = TestApp::new(
+        "prereq-output-hdr",
+        "[output.DP-1]\nhdr = \"off\"\n",
+        schema,
+    );
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Outputs");
+
+    assert_row_visible(&app, "output.DP-1.sdr_white");
+    assert_row_notice_parts(&app, "output.DP-1.sdr_white", "Needs HDR", note);
+    assert_accessible_notice(&app, note);
+
+    app.find_combobox("HDR")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert_eq!(
+        app.find_combobox("HDR").accessible_value().as_deref(),
+        Some("on")
+    );
+    assert_row_visible(&app, "output.DP-1.sdr_white");
+    assert_row_no_notice(&app, "output.DP-1.sdr_white");
+    assert_no_accessible_notice(&app, note);
+}
+
+#[test]
+fn hidden_rows_are_absent_from_search() {
+    let hidden = TestApp::new(
+        "prereq-search-hidden",
+        "[appearance.blur]\nenabled = false\n",
+        BLUR_SCHEMA,
+    );
+    hidden.type_into("Search settings", "radius");
+    settle(250);
+    assert_row_hidden(&hidden, "appearance.blur.radius");
+    drop(hidden);
+
+    let configured = TestApp::new(
+        "prereq-search-configured",
+        "[appearance.blur]\nenabled = false\nradius = 12\n",
+        BLUR_SCHEMA,
+    );
+    configured.type_into("Search settings", "radius");
+    settle(250);
+    assert_row_notice_parts(
+        &configured,
+        "appearance.blur.radius",
+        "Needs blur",
+        BLUR_NOTE,
+    );
+    assert_accessible_notice(&configured, BLUR_NOTE);
+}
+
+#[test]
+fn completely_gated_group_is_not_rendered() {
+    // The Master fields are the only rows in the Master group, and the
+    // scratchpad/workspace layout gate hides all of them outside master mode.
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "stacking"},
+            {"path": "workspace[].layout.master.position", "type": "enum", "values": ["left", "center", "right"], "default": "left"},
+            {"path": "workspace[].layout.dwindle.preserve_split", "type": "bool", "default": false}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-gated-group",
+        "[[workspace]]\nname = \"dev\"\nlayout.mode = \"dwindle\"\n",
+        schema,
+    );
+    app.click_sidebar("Workspace Rules");
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+    assert_eq!(
+        app.ui.get_rules().row_data(0).unwrap().title.as_str(),
+        "Workspace dev"
+    );
+
+    assert_row_hidden(&app, "workspace[0].layout.master.position");
+    assert_row_visible(&app, "workspace[0].layout.dwindle.preserve_split");
+    assert!(!group_header_present(&app, "Master"));
+    assert!(!group_tab_titles(&app).iter().any(|title| title == "Master"));
+    assert!(group_header_present(&app, "Dwindle"));
+
+    // The Layout group is collapsed by default, so its control is not mounted.
+    app.find_group_header("Layout")
+        .invoke_accessible_default_action();
+    settle(250);
+    app.find_combobox("Mode")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert_row_visible(&app, "workspace[0].layout.master.position");
+    assert_row_hidden(&app, "workspace[0].layout.dwindle.preserve_split");
+    assert!(group_header_present(&app, "Master"));
+    assert!(!group_header_present(&app, "Dwindle"));
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+}
+
+#[test]
+fn rule_forced_title_bar_keeps_global_options_visible() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "appearance.title_bar.height", "type": "int", "min": 0, "max": 100, "default": 30},
+            {"path": "appearance.title_bar.buttons", "type": "string_array", "default": []},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].title_bar", "type": "enum", "values": ["off", "forced"], "default": "off"}
+        ]
+    }"#;
+    let note = "Only used when a title bar is enabled globally or by a window rule.";
+
+    let plain = TestApp::new(
+        "prereq-rule-title-bar-plain",
+        "[appearance.title_bar]\nmode = \"off\"\n",
+        schema,
+    );
+    plain.click_sidebar("Appearance");
+    assert_row_hidden(&plain, "appearance.title_bar.height");
+    assert_row_hidden(&plain, "appearance.title_bar.buttons");
+    drop(plain);
+
+    let saved = TestApp::new(
+        "prereq-rule-title-bar",
+        "[appearance.title_bar]\nmode = \"off\"\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\ntitle_bar = \"forced\"\n",
+        schema,
+    );
+    saved.click_sidebar("Appearance");
+    for key in [
+        "appearance.title_bar.height",
+        "appearance.title_bar.buttons",
+    ] {
+        assert_row_notice_without_badge(&saved, key, note);
+        assert_row_description_omits(&saved, key, note);
+    }
+    drop(saved);
+
+    let draft = TestApp::new(
+        "prereq-rule-title-bar-draft",
+        "[appearance.title_bar]\nmode = \"off\"\n",
+        schema,
+    );
+    draft.click_sidebar("Window Rules");
+    draft.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    draft
+        .find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(250);
+    draft
+        .find_combobox("Title Bar")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert_eq!(
+        draft
+            .find_combobox("Title Bar")
+            .accessible_value()
+            .as_deref(),
+        Some("forced")
+    );
+    draft.click_sidebar("Appearance");
+    for key in [
+        "appearance.title_bar.height",
+        "appearance.title_bar.buttons",
+    ] {
+        assert_row_notice_without_badge(&draft, key, note);
+        assert_row_description_omits(&draft, key, note);
+    }
+}
+
+#[test]
+fn rule_enabled_shadow_keeps_softness_visible() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.shadow.enabled", "type": "bool", "default": true},
+            {"path": "appearance.shadow.softness", "type": "int", "min": 0, "max": 100, "default": 10},
+            {"path": "appearance.shadow.offset_x", "type": "int", "min": -20, "max": 20, "default": 2},
+            {"path": "appearance.shadow.offset_y", "type": "int", "min": -20, "max": 20, "default": 4},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].shadow", "type": "bool", "default": false}
+        ]
+    }"#;
+    let note = "Only used while shadows are enabled globally or by a window rule.";
+
+    let plain = TestApp::new(
+        "prereq-rule-shadow-plain",
+        "[appearance.shadow]\nenabled = false\n",
+        schema,
+    );
+    plain.click_sidebar("Appearance");
+    for key in [
+        "appearance.shadow.softness",
+        "appearance.shadow.offset_x",
+        "appearance.shadow.offset_y",
+    ] {
+        assert_row_hidden(&plain, key);
+    }
+    drop(plain);
+
+    let saved = TestApp::new(
+        "prereq-rule-shadow",
+        "[appearance.shadow]\nenabled = false\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\nshadow = true\n",
+        schema,
+    );
+    saved.click_sidebar("Appearance");
+    for key in [
+        "appearance.shadow.softness",
+        "appearance.shadow.offset_x",
+        "appearance.shadow.offset_y",
+    ] {
+        assert_row_notice_without_badge(&saved, key, note);
+        assert_row_description_omits(&saved, key, note);
+    }
+}
+
+#[test]
+fn sdr_gamut_follows_the_color_profile() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "output.<name>.color_profile", "type": "enum", "values": ["edid", "none"], "default": "none"},
+            {"path": "output.<name>.sdr_white", "type": "int", "min": 80, "max": 1000, "default": 200},
+            {"path": "output.<name>.sdr_gamut", "type": "enum", "values": ["srgb", "p3"], "default": "srgb"}
+        ]
+    }"#;
+    let hdr_note = "Only applies while HDR is active.";
+    let profile_note = "Only applies while a color profile is active.";
+    let app = TestApp::new(
+        "prereq-sdr-gamut",
+        "[output.DP-1]\nhdr = \"off\"\ncolor_profile = \"edid\"\n",
+        schema,
+    );
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    app.click_sidebar("Outputs");
+
+    assert_row_visible(&app, "output.DP-1.sdr_gamut");
+    assert_row_no_notice(&app, "output.DP-1.sdr_gamut");
+    assert_row_notice_parts(&app, "output.DP-1.sdr_white", "Needs HDR", hdr_note);
+
+    app.find_combobox("Color Profile")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert_eq!(
+        app.find_combobox("Color Profile")
+            .accessible_value()
+            .as_deref(),
+        Some("none")
+    );
+    assert_row_visible(&app, "output.DP-1.sdr_gamut");
+    assert_row_notice_parts(
+        &app,
+        "output.DP-1.sdr_gamut",
+        "Needs a color profile",
+        profile_note,
+    );
+    assert_row_notice_parts(&app, "output.DP-1.sdr_white", "Needs HDR", hdr_note);
+}
+
+#[test]
+fn drag_physics_options_need_animations() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.enabled", "type": "bool", "default": true},
+            {"path": "animation.windows_drag.physics", "type": "bool", "default": true},
+            {"path": "animation.windows_drag.stiffness", "type": "float", "min": 1.0, "max": 100.0, "default": 20.0},
+            {"path": "animation.windows_drag.damping", "type": "float", "min": 1.0, "max": 100.0, "default": 20.0},
+            {"path": "animation.windows_drag.max_displacement_px", "type": "int", "min": 0, "max": 1000, "default": 200}
+        ]
+    }"#;
+    let note = "Physics needs animations enabled.";
+    let app = TestApp::new(
+        "prereq-drag-physics",
+        "[animation]\nenabled = false\n\n[animation.windows_drag]\nphysics = true\n",
+        schema,
+    );
+    app.find_button("Advanced")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(
+        app.ui.get_advanced(),
+        "the Advanced filter did not enable before opening Animation"
+    );
+    app.click_sidebar("Animation");
+    settle(250);
+
+    assert_row_visible(&app, "animation.enabled");
+    assert_row_notice_parts(
+        &app,
+        "animation.windows_drag.physics",
+        "Needs animations",
+        note,
+    );
+    assert_row_hidden(&app, "animation.windows_drag.stiffness");
+    assert_row_hidden(&app, "animation.windows_drag.damping");
+    assert_row_hidden(&app, "animation.windows_drag.max_displacement_px");
+
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_no_notice(&app, "animation.windows_drag.physics");
+    assert_row_visible(&app, "animation.windows_drag.stiffness");
+    assert_row_visible(&app, "animation.windows_drag.damping");
+    assert_row_visible(&app, "animation.windows_drag.max_displacement_px");
+}
+
+#[test]
+fn unfocused_dim_hides_under_either_switch() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.enabled", "type": "bool", "default": true},
+            {"path": "animation.dim_unfocused.enabled", "type": "bool", "default": true},
+            {"path": "animation.dim_unfocused.dim", "type": "float", "min": 0.0, "max": 1.0, "default": 0.5}
+        ]
+    }"#;
+
+    let animations_off = TestApp::new(
+        "prereq-dim-animations-off",
+        "[animation]\nenabled = false\n\n[animation.dim_unfocused]\nenabled = true\n",
+        schema,
+    );
+    animations_off.click_sidebar("Animation");
+    assert_row_hidden(&animations_off, "animation.dim_unfocused.dim");
+    drop(animations_off);
+
+    let dim_off = TestApp::new(
+        "prereq-dim-switch-off",
+        "[animation]\nenabled = true\n\n[animation.dim_unfocused]\nenabled = false\n",
+        schema,
+    );
+    dim_off.click_sidebar("Animation");
+    assert_row_hidden(&dim_off, "animation.dim_unfocused.dim");
+    drop(dim_off);
+
+    let both_on = TestApp::new(
+        "prereq-dim-on",
+        "[animation]\nenabled = true\n\n[animation.dim_unfocused]\nenabled = true\n",
+        schema,
+    );
+    both_on.click_sidebar("Animation");
+    assert_row_visible(&both_on, "animation.dim_unfocused.dim");
+    assert_row_no_notice(&both_on, "animation.dim_unfocused.dim");
+}
+
+#[test]
+fn rule_border_effect_satisfies_the_unfocused_flag() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "effects.border", "type": "string", "format": "effect", "default": ""},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].border_effect", "type": "string", "format": "effect", "default": ""},
+            {"path": "window_rule[].border_effect_unfocused", "type": "bool", "default": false}
+        ]
+    }"#;
+    let global_note = "Requires a border effect in effects.border.";
+    let rule_note = "This rule disables border effects.";
+
+    let empty_global = TestApp::new(
+        "prereq-rule-border-effect",
+        "[effects]\nborder = \"\"\n\n[[window_rule]]\nmatch.app_id = \"pulse\"\nborder_effect = \"pulse\"\n\n[[window_rule]]\nmatch.app_id = \"off\"\nborder_effect = \"off\"\n\n[[window_rule]]\nmatch.app_id = \"inherit\"\n",
+        schema,
+    );
+    empty_global.click_sidebar("Window Rules");
+
+    empty_global
+        .find_rule("pulse")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&empty_global, "window_rule[0].border_effect_unfocused");
+    assert_row_no_notice(&empty_global, "window_rule[0].border_effect_unfocused");
+
+    empty_global
+        .find_rule("off")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&empty_global, "window_rule[1].border_effect_unfocused");
+    assert_row_notice_parts(
+        &empty_global,
+        "window_rule[1].border_effect_unfocused",
+        "Needs border effects on",
+        rule_note,
+    );
+    assert_row_notice_omits(
+        &empty_global,
+        "window_rule[1].border_effect_unfocused",
+        global_note,
+    );
+
+    empty_global
+        .find_rule("inherit")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&empty_global, "window_rule[2].border_effect_unfocused");
+    assert_row_notice_parts(
+        &empty_global,
+        "window_rule[2].border_effect_unfocused",
+        "Needs a border effect",
+        global_note,
+    );
+    assert_row_notice_omits(
+        &empty_global,
+        "window_rule[2].border_effect_unfocused",
+        rule_note,
+    );
+    drop(empty_global);
+
+    let enabled_global = TestApp::new(
+        "prereq-rule-border-effect-global",
+        "[effects]\nborder = \"pulse\"\n\n[[window_rule]]\nmatch.app_id = \"off\"\nborder_effect = \"off\"\n\n[[window_rule]]\nmatch.app_id = \"inherit\"\n",
+        schema,
+    );
+    enabled_global.click_sidebar("Window Rules");
+
+    enabled_global
+        .find_rule("off")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&enabled_global, "window_rule[0].border_effect_unfocused");
+    assert_row_notice_parts(
+        &enabled_global,
+        "window_rule[0].border_effect_unfocused",
+        "Needs border effects on",
+        rule_note,
+    );
+    assert_row_notice_omits(
+        &enabled_global,
+        "window_rule[0].border_effect_unfocused",
+        global_note,
+    );
+
+    enabled_global
+        .find_rule("inherit")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&enabled_global, "window_rule[1].border_effect_unfocused");
+    assert_row_no_notice(&enabled_global, "window_rule[1].border_effect_unfocused");
+}
+
+#[test]
+fn workspace_layout_inherits_the_output_mode() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "output.<name>.layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].output", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]},
+            {"path": "workspace[].layout.master.position", "type": "enum", "values": ["left", "center", "right"], "default": "left"},
+            {"path": "workspace[].layout.dwindle.preserve_split", "type": "bool", "default": false}
+        ]
+    }"#;
+    let master_note = "Only used in the master layout.";
+    let dwindle_note = "Only used in the dwindle layout.";
+    let app = TestApp::new(
+        "prereq-workspace-inherit",
+        "[layout]\nmode = \"scrolling\"\n\n[output.DP-1.layout]\nmode = \"master\"\n\n[[workspace]]\nname = \"inherited\"\noutput = \"DP-1\"\n\n[[workspace]]\nname = \"explicit\"\noutput = \"DP-1\"\nlayout.mode = \"dwindle\"\n",
+        schema,
+    );
+    app.click_sidebar("Workspace Rules");
+    assert_eq!(app.ui.get_rules().row_count(), 2);
+
+    app.find_rule("Workspace explicit")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_hidden(&app, "workspace[1].layout.master.position");
+    assert_row_visible(&app, "workspace[1].layout.dwindle.preserve_split");
+    assert!(!group_header_present(&app, "Master"));
+
+    app.find_rule("Workspace inherited")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&app, "workspace[0].layout.master.position");
+    assert_row_visible(&app, "workspace[0].layout.dwindle.preserve_split");
+    assert!(group_header_present(&app, "Master"));
+    assert_row_notice_parts(
+        &app,
+        "workspace[0].layout.dwindle.preserve_split",
+        "Needs dwindle layout",
+        dwindle_note,
+    );
+    assert_row_notice_without_badge(&app, "workspace[0].layout.master.position", master_note);
+}
+
+#[test]
+fn deleting_the_rule_that_forces_a_title_bar_hides_the_global_rows() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "appearance.title_bar.height", "type": "int", "min": 0, "max": 100, "default": 30},
+            {"path": "appearance.title_bar.buttons", "type": "string_array", "default": []},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].title_bar", "type": "enum", "values": ["off", "forced"], "default": "off"}
+        ]
+    }"#;
+    let note = "Only used when a title bar is enabled globally or by a window rule.";
+    let app = TestApp::new(
+        "prereq-title-bar-delete",
+        "[appearance.title_bar]\nmode = \"off\"\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\ntitle_bar = \"forced\"\n",
+        schema,
+    );
+    app.click_sidebar("Appearance");
+    assert_row_visible(&app, "appearance.title_bar.height");
+    assert_row_visible(&app, "appearance.title_bar.buttons");
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Delete").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rules().row_count(), 0);
+
+    app.click_sidebar("Appearance");
+    assert_row_hidden(&app, "appearance.title_bar.height");
+    assert_row_hidden(&app, "appearance.title_bar.buttons");
+
+    app.find_button("Undo").invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&app, "appearance.title_bar.height");
+    assert_row_visible(&app, "appearance.title_bar.buttons");
+    assert_row_notice_without_badge(&app, "appearance.title_bar.height", note);
+}
+
+#[test]
+fn cancelling_a_forced_title_bar_draft_hides_the_global_rows() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "appearance.title_bar.height", "type": "int", "min": 0, "max": 100, "default": 30},
+            {"path": "appearance.title_bar.buttons", "type": "string_array", "default": []},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].title_bar", "type": "enum", "values": ["off", "forced"], "default": "off"}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-title-bar-draft-cancel",
+        "[appearance.title_bar]\nmode = \"off\"\n",
+        schema,
+    );
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    app.find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(250);
+    app.find_combobox("Title Bar")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert_eq!(
+        app.find_combobox("Title Bar").accessible_value().as_deref(),
+        Some("forced")
+    );
+
+    app.click_sidebar("Appearance");
+    assert_row_visible(&app, "appearance.title_bar.height");
+    assert_row_visible(&app, "appearance.title_bar.buttons");
+
+    app.click_sidebar("Window Rules");
+    app.find_rule("Any window")
+        .invoke_accessible_default_action();
+    settle(250);
+    app.find_button("Delete").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rules().row_count(), 0);
+
+    app.click_sidebar("Appearance");
+    assert_row_hidden(&app, "appearance.title_bar.height");
+    assert_row_hidden(&app, "appearance.title_bar.buttons");
+}
+
+#[test]
+fn pending_title_bar_off_overrides_a_saved_forced_rule() {
+    let title_schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "appearance.title_bar.height", "type": "int", "min": 0, "max": 100, "default": 30},
+            {"path": "appearance.title_bar.buttons", "type": "string_array", "default": []},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].title_bar", "type": "enum", "values": ["off", "forced"], "default": "off"}
+        ]
+    }"#;
+    let title = TestApp::new(
+        "prereq-title-bar-pending-off",
+        "[appearance.title_bar]\nmode = \"off\"\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\ntitle_bar = \"forced\"\n",
+        title_schema,
+    );
+    title.click_sidebar("Window Rules");
+    title.find_rule("kitty").invoke_accessible_default_action();
+    settle(250);
+    title
+        .find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        title
+            .find_combobox("Title Bar")
+            .accessible_value()
+            .as_deref(),
+        Some("forced")
+    );
+    title
+        .find_combobox("Title Bar")
+        .invoke_accessible_decrement_action();
+    settle(250);
+    assert_eq!(
+        title
+            .find_combobox("Title Bar")
+            .accessible_value()
+            .as_deref(),
+        Some("off")
+    );
+
+    title.click_sidebar("Appearance");
+    assert_row_hidden(&title, "appearance.title_bar.height");
+    assert_row_hidden(&title, "appearance.title_bar.buttons");
+    title.find_button("Undo").invoke_accessible_default_action();
+    settle(250);
+    assert_row_visible(&title, "appearance.title_bar.height");
+    assert_row_visible(&title, "appearance.title_bar.buttons");
+    drop(title);
+
+    let shadow_schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.shadow.enabled", "type": "bool", "default": true},
+            {"path": "appearance.shadow.softness", "type": "int", "min": 0, "max": 100, "default": 10},
+            {"path": "appearance.shadow.offset_x", "type": "int", "min": -20, "max": 20, "default": 2},
+            {"path": "appearance.shadow.offset_y", "type": "int", "min": -20, "max": 20, "default": 4},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].shadow", "type": "bool", "default": false}
+        ]
+    }"#;
+    let shadow = TestApp::new(
+        "prereq-shadow-pending-off",
+        "[appearance.shadow]\nenabled = false\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\nshadow = true\n",
+        shadow_schema,
+    );
+    shadow.click_sidebar("Window Rules");
+    shadow.find_rule("kitty").invoke_accessible_default_action();
+    settle(250);
+    shadow
+        .find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        shadow.find_switch("Shadow").accessible_checked(),
+        Some(true)
+    );
+    shadow
+        .find_switch("Shadow")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        shadow.find_switch("Shadow").accessible_checked(),
+        Some(false)
+    );
+
+    shadow.click_sidebar("Appearance");
+    for key in [
+        "appearance.shadow.softness",
+        "appearance.shadow.offset_x",
+        "appearance.shadow.offset_y",
+    ] {
+        assert_row_hidden(&shadow, key);
+    }
+    shadow
+        .find_button("Undo")
+        .invoke_accessible_default_action();
+    settle(250);
+    for key in [
+        "appearance.shadow.softness",
+        "appearance.shadow.offset_x",
+        "appearance.shadow.offset_y",
+    ] {
+        assert_row_visible(&shadow, key);
+    }
+}
+
+#[test]
+fn workspace_layout_falls_back_to_global_without_an_output() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]},
+            {"path": "workspace[].layout.master.position", "type": "enum", "values": ["left", "center", "right"], "default": "left"},
+            {"path": "workspace[].layout.dwindle.preserve_split", "type": "bool", "default": false}
+        ]
+    }"#;
+    let master_note = "Only used in the master layout.";
+    let dwindle_note = "Only used in the dwindle layout.";
+    let app = TestApp::new(
+        "prereq-workspace-global-fallback",
+        "[layout]\nmode = \"dwindle\"\n\n[[workspace]]\nname = \"global\"\n",
+        schema,
+    );
+    app.click_sidebar("Workspace Rules");
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+
+    assert_row_visible(&app, "workspace[0].layout.dwindle.preserve_split");
+    assert_row_notice_without_badge(
+        &app,
+        "workspace[0].layout.dwindle.preserve_split",
+        dwindle_note,
+    );
+    assert_row_visible(&app, "workspace[0].layout.master.position");
+    assert_row_notice_parts(
+        &app,
+        "workspace[0].layout.master.position",
+        "Needs master layout",
+        master_note,
+    );
+}
+
+#[test]
+fn output_without_its_own_mode_keeps_scrolling_extent_visible() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "output.<name>.layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]},
+            {"path": "output.<name>.layout.scrolling.default_extent_fraction", "type": "float", "min": 0.1, "max": 4.0, "default": 0.5}
+        ]
+    }"#;
+    let note = "Only used in the scrolling layout.";
+    let app = TestApp::new(
+        "prereq-output-inherit-mode",
+        "[layout]\nmode = \"dwindle\"\n\n[output.DP-1]\nhdr = \"on\"\n\n[output.DP-2.layout]\nmode = \"dwindle\"\n\n[output.DP-3.layout]\nmode = \"scrolling\"\n",
+        schema,
+    );
+    app.click_sidebar("Outputs");
+
+    assert_row_visible(&app, "output.DP-1.layout.scrolling.default_extent_fraction");
+    assert_row_notice_without_badge(
+        &app,
+        "output.DP-1.layout.scrolling.default_extent_fraction",
+        note,
+    );
+    assert_row_hidden(&app, "output.DP-2.layout.scrolling.default_extent_fraction");
+    assert_row_visible(&app, "output.DP-3.layout.scrolling.default_extent_fraction");
+    assert_row_no_notice(&app, "output.DP-3.layout.scrolling.default_extent_fraction");
+}
+
+const DRAFT_POSITION_NOTE: &str =
+    "Only applies to floating windows; enable Default floating for this rule.";
+
+const DRAFT_POSITION_X: &str = "rule_draft::rule_add::window_rule::0::default_position.x";
+const DRAFT_POSITION_Y: &str = "rule_draft::rule_add::window_rule::0::default_position.y";
+
+fn add_window_rule_draft(app: &TestApp) {
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+    assert_eq!(app.ui.get_rule_selected_title().as_str(), "Any window");
+}
+
+#[test]
+fn new_rule_draft_position_fields_show_the_floating_notice() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.anchor", "type": "enum", "values": ["center", "top_left"], "default": "center"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000},
+            {"path": "window_rule[].default_position.y", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let app = TestApp::new("prereq-draft-position", "# no rules\n", schema);
+    set_window_size(&app, 1180, 780);
+    add_window_rule_draft(&app);
+
+    app.find_group_header("Default Position")
+        .invoke_accessible_default_action();
+    settle(250);
+    // Set the lower row first: the notice line makes each row taller, so the
+    // next row can move below the rule-editor viewport.
+    commit_text_input(&app, "Y offset", "20");
+    commit_text_input(&app, "X offset", "10");
+
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_Y,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    assert_eq!(visible_row(&app, DRAFT_POSITION_X).value.as_str(), "10");
+    assert_eq!(visible_row(&app, DRAFT_POSITION_Y).value.as_str(), "20");
+
+    app.find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        app.find_switch("Default Floating").accessible_checked(),
+        Some(false)
+    );
+    app.find_switch("Default Floating")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        app.find_switch("Default Floating").accessible_checked(),
+        Some(true)
+    );
+    assert_row_no_notice(&app, DRAFT_POSITION_X);
+    assert_row_no_notice(&app, DRAFT_POSITION_Y);
+    assert_eq!(visible_row(&app, DRAFT_POSITION_X).value.as_str(), "10");
+    assert_eq!(visible_row(&app, DRAFT_POSITION_Y).value.as_str(), "20");
+
+    app.find_switch("Default Floating")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        app.find_switch("Default Floating").accessible_checked(),
+        Some(false)
+    );
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_Y,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+}
+
+#[test]
+fn new_rule_draft_floating_size_fields_follow_the_same_notice() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_floating_size.width", "type": "float"}
+        ]
+    }"#;
+    let key = "rule_draft::rule_add::window_rule::0::default_floating_size.width";
+    let app = TestApp::new("prereq-draft-floating-size", "# no rules\n", schema);
+    add_window_rule_draft(&app);
+
+    app.find_group_header("Default Floating Size")
+        .invoke_accessible_default_action();
+    settle(250);
+    commit_text_input(&app, "Width", "0.5");
+    assert_row_notice_parts(&app, key, "Needs Default floating", DRAFT_POSITION_NOTE);
+    assert!(visible_row(&app, key).editable);
+
+    commit_text_input(&app, "Width", "");
+    assert_row_visible(&app, key);
+    assert_row_no_notice(&app, key);
+}
+
+#[test]
+fn clearing_a_draft_position_field_removes_the_notice() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.anchor", "type": "enum", "values": ["center", "top_left"], "default": "center"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000},
+            {"path": "window_rule[].default_position.y", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let app = TestApp::new("prereq-draft-position-clear", "# no rules\n", schema);
+    set_window_size(&app, 1180, 780);
+    add_window_rule_draft(&app);
+
+    app.find_group_header("Default Position")
+        .invoke_accessible_default_action();
+    settle(250);
+    commit_text_input(&app, "Y offset", "20");
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_Y,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    commit_text_input(&app, "X offset", "10");
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+
+    commit_text_input(&app, "X offset", "");
+    commit_text_input(&app, "Y offset", "");
+    assert_row_visible(&app, DRAFT_POSITION_X);
+    assert_row_visible(&app, DRAFT_POSITION_Y);
+    assert_row_no_notice(&app, DRAFT_POSITION_X);
+    assert_row_no_notice(&app, DRAFT_POSITION_Y);
+}
+
+#[test]
+fn draft_rule_blur_rows_never_hide() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.blur.enabled", "type": "bool", "default": true},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].blur", "type": "bool", "default": false},
+            {"path": "window_rule[].blur_popups", "type": "bool", "default": false},
+            {"path": "window_rule[].blur_ignore_alpha", "type": "float", "min": 0.0, "max": 1.0, "default": 0.0}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-draft-blur",
+        "[appearance.blur]\nenabled = false\n",
+        schema,
+    );
+    add_window_rule_draft(&app);
+
+    app.find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    assert_row_visible(&app, "rule_draft::rule_add::window_rule::0::blur");
+    assert_row_visible(&app, "rule_draft::rule_add::window_rule::0::blur_popups");
+    assert_row_visible(
+        &app,
+        "rule_draft::rule_add::window_rule::0::blur_ignore_alpha",
+    );
+    assert_row_notice_parts(
+        &app,
+        "rule_draft::rule_add::window_rule::0::blur",
+        "Needs blur",
+        "Blur is disabled globally.",
+    );
+    assert_row_no_notice(&app, "rule_draft::rule_add::window_rule::0::blur_popups");
+    assert_row_no_notice(
+        &app,
+        "rule_draft::rule_add::window_rule::0::blur_ignore_alpha",
+    );
+    assert_row_description_omits(
+        &app,
+        "rule_draft::rule_add::window_rule::0::blur_popups",
+        "Only used while blur is enabled and not disabled for this rule.",
+    );
+    assert_row_description_omits(
+        &app,
+        "rule_draft::rule_add::window_rule::0::blur_ignore_alpha",
+        "Only used while blur is enabled and not disabled for this rule.",
+    );
+}
+
+#[test]
+fn draft_pinned_or_scratchpad_suppresses_the_floating_notice() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_pinned", "type": "bool"},
+            {"path": "window_rule[].default_scratchpad", "type": "string", "default": ""},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let app = TestApp::new("prereq-draft-pinned", "# no rules\n", schema);
+    add_window_rule_draft(&app);
+    ensure_group_expanded(&app, "Default Position");
+    commit_text_input(&app, "X offset", "10");
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+
+    ensure_group_expanded(&app, "Behavior");
+    assert_eq!(
+        app.find_switch("Default Pinned").accessible_checked(),
+        Some(false)
+    );
+    app.find_switch("Default Pinned")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_no_notice(&app, DRAFT_POSITION_X);
+
+    app.find_switch("Default Pinned")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+
+    commit_text_input(&app, "Default Scratchpad", "notes");
+    assert_row_no_notice(&app, DRAFT_POSITION_X);
+    assert_eq!(visible_row(&app, DRAFT_POSITION_X).value.as_str(), "10");
+}
+
+#[test]
+fn draft_explicit_tiling_and_cleared_fields_follow_floating_placement() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+
+    let tiling = TestApp::new("prereq-draft-explicit-tiling", "# no rules\n", schema);
+    add_window_rule_draft(&tiling);
+    ensure_group_expanded(&tiling, "Behavior");
+    tiling
+        .find_switch("Default Floating")
+        .invoke_accessible_default_action();
+    settle(250);
+    tiling
+        .find_switch("Default Floating")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(
+        tiling.find_switch("Default Floating").accessible_checked(),
+        Some(false)
+    );
+    assert_row_notice_parts(
+        &tiling,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    drop(tiling);
+
+    let cleared = TestApp::new("prereq-draft-cleared-position", "# no rules\n", schema);
+    add_window_rule_draft(&cleared);
+    ensure_group_expanded(&cleared, "Default Position");
+    commit_text_input(&cleared, "X offset", "10");
+    assert_row_notice_parts(
+        &cleared,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    commit_text_input(&cleared, "X offset", "");
+    assert_row_visible(&cleared, DRAFT_POSITION_X);
+    assert_row_no_notice(&cleared, DRAFT_POSITION_X);
+}
+
+#[test]
+fn second_rule_draft_owns_its_values_and_notice() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let app = TestApp::new("prereq-draft-sequence", "# no rules\n", schema);
+    add_window_rule_draft(&app);
+    ensure_group_expanded(&app, "Default Position");
+    commit_text_input(&app, "X offset", "10");
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+    assert_eq!(visible_row(&app, DRAFT_POSITION_X).value.as_str(), "10");
+
+    app.find_button("Delete").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rules().row_count(), 0);
+
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    assert_eq!(app.ui.get_rules().row_count(), 1);
+    assert!(row_by_key(&app, DRAFT_POSITION_X).is_none());
+    ensure_group_expanded(&app, "Default Position");
+    let second = "rule_draft::rule_add::window_rule::1::default_position.x";
+    assert_row_visible(&app, second);
+    commit_text_input(&app, "X offset", "20");
+    assert_row_notice_parts(&app, second, "Needs Default floating", DRAFT_POSITION_NOTE);
+    assert_eq!(visible_row(&app, second).value.as_str(), "20");
+    assert!(row_by_key(&app, DRAFT_POSITION_X).is_none());
+}
+
+#[test]
+fn saved_floating_rule_is_not_affected_by_a_pending_draft() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000},
+            {"path": "window_rule[].default_position.y", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-draft-saved-rule",
+        "[[window_rule]]\nmatch.app_id = \"saved\"\ndefault_floating = true\ndefault_position = { x = 1, y = 2 }\n",
+        schema,
+    );
+    app.click_sidebar("Window Rules");
+    app.find_rule("saved").invoke_accessible_default_action();
+    settle(250);
+    assert_row_no_notice(&app, "window_rule[0].default_position.x");
+
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    ensure_group_expanded(&app, "Default Position");
+    commit_text_input(&app, "X offset", "10");
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+
+    app.find_rule("saved").invoke_accessible_default_action();
+    settle(250);
+    assert_row_no_notice(&app, "window_rule[0].default_position.x");
+    app.find_rule("Any window")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_row_notice_parts(
+        &app,
+        DRAFT_POSITION_X,
+        "Needs Default floating",
+        DRAFT_POSITION_NOTE,
+    );
+}
+
+#[test]
+fn draft_hide_only_rows_stay_visible() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].title_bar_buttons", "type": "string", "default": ""},
+            {"path": "window_rule[].default_scrolling_column", "type": "string", "default": ""},
+            {"path": "window_rule[].default_scrolling_column_order", "type": "string", "default": ""}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "prereq-draft-hide-only",
+        "[appearance.title_bar]\nmode = \"off\"\n",
+        schema,
+    );
+    add_window_rule_draft(&app);
+
+    assert_row_visible(
+        &app,
+        "rule_draft::rule_add::window_rule::0::title_bar_buttons",
+    );
+    assert_row_visible(
+        &app,
+        "rule_draft::rule_add::window_rule::0::default_scrolling_column_order",
+    );
+    assert_row_no_notice(
+        &app,
+        "rule_draft::rule_add::window_rule::0::title_bar_buttons",
+    );
+    assert_row_no_notice(
+        &app,
+        "rule_draft::rule_add::window_rule::0::default_scrolling_column_order",
+    );
+}
+
+#[test]
+fn prerequisite_badge_and_notice_line_render_for_a_configured_inactive_row() {
+    let app = TestApp::new(
+        "prereq-badge-configured",
+        "[appearance.blur]\nenabled = false\nradius = 12\n",
+        BLUR_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+
+    let radius = visible_row(&app, "appearance.blur.radius");
+    assert!(radius.editable, "a configured radius must stay editable");
+    assert_row_notice_parts(&app, "appearance.blur.radius", "Needs blur", BLUR_NOTE);
+    assert!(
+        find_accessible_text(&app, "Needs blur").is_some(),
+        "the badge text should be exposed to assistive technology"
+    );
+    assert_accessible_notice(&app, BLUR_NOTE);
+    assert_row_description_omits(&app, "appearance.blur.radius", BLUR_NOTE);
+    assert_eq!(
+        radius.description.as_str(),
+        "Blur radius in logical pixels."
+    );
+    assert_eq!(
+        app.find_slider("Radius").accessible_value().as_deref(),
+        Some("12")
+    );
+}
+
+#[test]
+fn prerequisite_badge_disappears_when_the_prerequisite_is_enabled() {
+    let app = TestApp::new(
+        "prereq-badge-enabled",
+        "[appearance.blur]\nenabled = false\nradius = 12\n",
+        BLUR_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    assert_row_notice_parts(&app, "appearance.blur.radius", "Needs blur", BLUR_NOTE);
+
+    app.find_switch("Enabled")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    let radius = visible_row(&app, "appearance.blur.radius");
+    assert_row_no_notice(&app, "appearance.blur.radius");
+    assert_no_accessible_notice(&app, BLUR_NOTE);
+    assert!(
+        find_accessible_text(&app, "Needs blur").is_none(),
+        "the badge should disappear with the prerequisite enabled"
+    );
+    assert_eq!(
+        radius.description.as_str(),
+        "Blur radius in logical pixels."
+    );
+    assert_eq!(
+        app.find_slider("Radius").accessible_value().as_deref(),
+        Some("12")
+    );
+}
+
+#[test]
+fn hidden_rows_have_no_badge_or_notice() {
+    let app = TestApp::new(
+        "prereq-badge-hidden",
+        "[appearance.blur]\nenabled = false\n",
+        BLUR_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+
+    assert_row_hidden(&app, "appearance.blur.radius");
+    assert_row_hidden(&app, "appearance.blur.passes");
+    assert_no_accessible_notice(&app, BLUR_NOTE);
+    assert!(
+        find_accessible_text(&app, "Needs blur").is_none(),
+        "hidden rows must not render a prerequisite badge"
+    );
+    assert_row_no_notice(&app, "appearance.blur.enabled");
+}
+
+#[test]
+fn notice_line_wraps_at_the_minimum_window() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_position.x", "type": "int", "min": -100000, "max": 100000}
+        ]
+    }"#;
+    let note = "Only applies to floating windows; enable Default floating for this rule.";
+    let app = TestApp::new(
+        "prereq-notice-wrap",
+        "[[window_rule]]\nmatch.app_id = \"tiling\"\ndefault_position = { x = 10 }\n",
+        schema,
+    );
+    set_window_size(&app, 920, 600);
+    assert_eq!(logical_window_size(&app), (920.0, 600.0));
+    app.click_sidebar("Window Rules");
+    ensure_group_expanded(&app, "Default Position");
+
+    assert_row_notice_parts(
+        &app,
+        "window_rule[0].default_position.x",
+        "Needs Default floating",
+        note,
+    );
+    let notice = find_accessible_text(&app, note).expect("notice line");
+    let input = app.find_text_input("X offset");
+    let row = setting_row_containing(&app, &input);
+    let row_position = row.absolute_position();
+    let row_size = row.size();
+    assert!(
+        row_position.x >= 0.0 && row_position.x + row_size.width <= 920.0,
+        "notice row overflows the window horizontally: {}..{}",
+        row_position.x,
+        row_position.x + row_size.width
+    );
+    let notice_position = notice.absolute_position();
+    let notice_size = notice.size();
+    assert!(
+        notice_position.x >= row_position.x - 1.0
+            && notice_position.x + notice_size.width <= row_position.x + row_size.width + 1.0,
+        "notice line overflows the row: {}..{} in {}..{}",
+        notice_position.x,
+        notice_position.x + notice_size.width,
+        row_position.x,
+        row_position.x + row_size.width
+    );
+    assert!(
+        notice_size.height > 20.0,
+        "the long notice should wrap at 920 px, height {}",
+        notice_size.height
+    );
+    let input_position = input.absolute_position();
+    assert!(
+        input_position.x + input.size().width <= row_position.x + row_size.width + 1.0,
+        "value control is clipped by the row"
+    );
+    let viewport = rule_editor_scroll(&app);
+    let viewport_position = viewport.absolute_position();
+    let viewport_size = viewport.size();
+    assert!(
+        row_position.y >= viewport_position.y - 1.0
+            && row_position.y + row_size.height <= viewport_position.y + viewport_size.height + 1.0,
+        "notice row falls outside the rule editor viewport: {}..{} in {}..{}",
+        row_position.y,
+        row_position.y + row_size.height,
+        viewport_position.y,
+        viewport_position.y + viewport_size.height
+    );
+}
+
+#[test]
+fn multi_prerequisite_badge_uses_plus_suffix() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.enabled", "type": "bool", "default": true},
+            {"path": "animation.windows_in.enabled", "type": "bool", "default": true},
+            {"path": "animation.windows_in.effect", "type": "string", "default": ""},
+            {"path": "animation.windows_in.style", "type": "enum", "values": ["popin", "slide"], "default": "popin"}
+        ]
+    }"#;
+    let note =
+        "Only used while this transition is enabled. Only used when no transition effect is set.";
+    let app = TestApp::new(
+        "prereq-badge-plus",
+        "[animation.windows_in]\nenabled = false\neffect = \"swirl\"\nstyle = \"slide\"\n",
+        schema,
+    );
+    app.click_sidebar("Animation");
+    ensure_group_expanded(&app, "Windows In");
+
+    assert_row_visible(&app, "animation.windows_in.style");
+    assert_row_notice_parts(
+        &app,
+        "animation.windows_in.style",
+        "Needs this transition +1 more",
+        note,
+    );
+    assert_accessible_notice(&app, note);
+}
+
+#[test]
+fn prerequisite_badge_stays_inside_the_rule_pane_at_minimum_size() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].default_floating", "type": "bool"},
+            {"path": "window_rule[].default_floating_size.width", "type": "float", "min": 0.1, "max": 1.0},
+            {"path": "window_rule[].default_floating_size.height", "type": "float", "min": 0.1, "max": 1.0}
+        ]
+    }"#;
+    let note = "Only applies to floating windows; enable Default floating for this rule.";
+    let app = TestApp::new(
+        "prereq-rule-badge-fit",
+        "[[window_rule]]\nmatch.app_id = \"floating-size\"\ndefault_floating_size = { width = 0.5 }\n",
+        schema,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Window Rules");
+    ensure_group_expanded(&app, "Default Floating Size");
+
+    let key = "window_rule[0].default_floating_size.width";
+    assert_row_notice_parts(&app, key, "Needs Default floating", note);
+    let row_item = visible_row(&app, key);
+    assert_eq!(row_item.number_range.as_str(), "0.1–1");
+
+    let row = setting_row_containing(&app, &app.find_slider("Width"));
+    let row_position = row.absolute_position();
+    let row_size = row.size();
+    let notice_badge = row
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label("Needs Default floating")
+        .find_first()
+        .expect("notice badge");
+    let range_badge = row
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label("0.1–1")
+        .find_first()
+        .expect("range badge");
+    let label = row
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label("Width")
+        .find_first()
+        .expect("row label");
+    let slider = app.find_slider("Width");
+    let notice = find_accessible_text(&app, note).expect("notice line");
+
+    assert!(
+        label.size().width > 0.0,
+        "the row label must keep a non-zero width"
+    );
+    for (name, element) in [
+        ("notice badge", notice_badge),
+        ("range badge", range_badge),
+        ("value control", slider),
+        ("notice line", notice),
+    ] {
+        let position = element.absolute_position();
+        let size = element.size();
+        assert!(
+            position.x >= row_position.x - 1.0
+                && position.x + size.width <= row_position.x + row_size.width + 1.0,
+            "{name} overflows the row horizontally: {}..{} in {}..{}",
+            position.x,
+            position.x + size.width,
+            row_position.x,
+            row_position.x + row_size.width
+        );
+    }
+    assert!(
+        row_position.x >= 0.0 && row_position.x + row_size.width <= 920.0,
+        "the row overflows the minimum window: {}..{}",
+        row_position.x,
+        row_position.x + row_size.width
+    );
+    let panel = ElementHandle::find_by_element_id(&app.ui, "AppWindow::rule-editor-panel")
+        .next()
+        .expect("rule editor panel");
+    let panel_position = panel.absolute_position();
+    let panel_size = panel.size();
+    assert!(
+        row_position.x >= panel_position.x - 1.0
+            && row_position.x + row_size.width <= panel_position.x + panel_size.width + 1.0,
+        "the row overflows the rule editor card"
+    );
+    let viewport = rule_editor_scroll(&app);
+    let viewport_position = viewport.absolute_position();
+    let viewport_size = viewport.size();
+    assert!(
+        row_position.y >= viewport_position.y - 1.0
+            && row_position.y + row_size.height <= viewport_position.y + viewport_size.height + 1.0,
+        "the row falls outside the rule editor viewport"
+    );
+}
+
+#[test]
+fn informational_prerequisite_notices_have_no_badge() {
+    let title_schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.title_bar.mode", "type": "enum", "values": ["off", "forced"], "default": "off"},
+            {"path": "appearance.title_bar.height", "type": "int", "min": 0, "max": 100, "default": 30},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].title_bar", "type": "enum", "values": ["off", "forced"], "default": "off"}
+        ]
+    }"#;
+    let title_note = "Only used when a title bar is enabled globally or by a window rule.";
+    let title = TestApp::new(
+        "prereq-info-title-bar",
+        "[appearance.title_bar]\nmode = \"off\"\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\ntitle_bar = \"forced\"\n",
+        title_schema,
+    );
+    title.click_sidebar("Appearance");
+    assert_row_notice_without_badge(&title, "appearance.title_bar.height", title_note);
+    assert_accessible_notice(&title, title_note);
+    drop(title);
+
+    let shadow_schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.shadow.enabled", "type": "bool", "default": true},
+            {"path": "appearance.shadow.softness", "type": "int", "min": 0, "max": 100, "default": 10},
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].shadow", "type": "bool", "default": false}
+        ]
+    }"#;
+    let shadow_note = "Only used while shadows are enabled globally or by a window rule.";
+    let shadow = TestApp::new(
+        "prereq-info-shadow",
+        "[appearance.shadow]\nenabled = false\n\n[[window_rule]]\nmatch.app_id = \"kitty\"\nshadow = true\n",
+        shadow_schema,
+    );
+    shadow.click_sidebar("Appearance");
+    assert_row_notice_without_badge(&shadow, "appearance.shadow.softness", shadow_note);
+    assert_accessible_notice(&shadow, shadow_note);
+    drop(shadow);
+
+    let workspace_schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "output.<name>.layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "workspace[].name", "type": "string", "default": ""},
+            {"path": "workspace[].output", "type": "string", "default": ""},
+            {"path": "workspace[].layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]},
+            {"path": "workspace[].layout.master.position", "type": "enum", "values": ["left", "center", "right"], "default": "left"}
+        ]
+    }"#;
+    let master_note = "Only used in the master layout.";
+    let workspace = TestApp::new(
+        "prereq-info-workspace",
+        "[layout]\nmode = \"scrolling\"\n\n[output.DP-1.layout]\nmode = \"master\"\n\n[[workspace]]\nname = \"inherited\"\noutput = \"DP-1\"\n",
+        workspace_schema,
+    );
+    workspace.click_sidebar("Workspace Rules");
+    ensure_group_expanded(&workspace, "Master");
+    assert_row_notice_without_badge(
+        &workspace,
+        "workspace[0].layout.master.position",
+        master_note,
+    );
+    assert_accessible_notice(&workspace, master_note);
+    drop(workspace);
+
+    let output_schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"], "default": "scrolling"},
+            {"path": "output.<name>.hdr", "type": "enum", "values": ["off", "on"], "default": "off"},
+            {"path": "output.<name>.layout.mode", "type": "enum", "values": ["scrolling", "dwindle", "master", "stacking"]},
+            {"path": "output.<name>.layout.scrolling.default_extent_fraction", "type": "float", "min": 0.1, "max": 4.0, "default": 0.5}
+        ]
+    }"#;
+    let scrolling_note = "Only used in the scrolling layout.";
+    let output = TestApp::new(
+        "prereq-info-output",
+        "[layout]\nmode = \"dwindle\"\n\n[output.DP-1]\nhdr = \"on\"\n",
+        output_schema,
+    );
+    output.click_sidebar("Outputs");
+    assert_row_notice_without_badge(
+        &output,
+        "output.DP-1.layout.scrolling.default_extent_fraction",
+        scrolling_note,
+    );
+    assert_accessible_notice(&output, scrolling_note);
+}
+
+#[test]
+fn config_inventory_marks_invalid_files() {
+    let app = TestApp::with_files(
+        "inventory-invalid",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+        &[("broken.toml", "[[workspace]]\ninvalid = [\n")],
+    );
+    app.click_sidebar("Dashboard");
+
+    let broken = app
+        .ui
+        .get_config_files()
+        .iter()
+        .find(|file| file.path.as_str() == "broken.toml")
+        .expect("broken.toml in the inventory");
+    assert_eq!(broken.status.as_str(), "Invalid");
+    assert!(!broken.loadable);
+    assert!(broken.summary.starts_with("Cannot load"));
+}
+
+// ---------------------------------------------------------------------------
+// Number slider inline value editor
+// ---------------------------------------------------------------------------
+
+const SLIDER_VALUE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8},
+        {"path": "appearance.font", "type": "string", "default": "Inter 10"}
+    ]
+}"#;
+
+const SLIDER_RANGE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8},
+        {"path": "appearance.test_float", "type": "float", "min": 0.1, "max": 4.0, "default": 1.0},
+        {"path": "appearance.test_wide", "type": "int", "min": 0, "max": 10000, "default": 10}
+    ]
+}"#;
+
+fn dispatch_enter(app: &TestApp) {
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+}
+
+fn dispatch_escape(app: &TestApp) {
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: "\u{1b}".into(),
+        });
+}
+
+/// Double-clicks a slider's value box (two left clicks inside the backend's
+/// click interval) and returns the editor it should have opened.
+fn open_slider_value_editor(app: &TestApp, label: &str) -> ElementHandle {
+    let value_box = app.find_button(&format!("Edit {label}"));
+    value_box.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(50);
+    value_box.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(250);
+    app.find_text_input(&format!("Edit {label}"))
+}
+
+#[test]
+fn slider_value_box_opens_editor_on_double_click() {
+    let original = "# keep this comment\n[appearance]\nfont = \"Inter 10\"\ncorner_radius = 8\n";
+    let app = TestApp::new("slider-value-double-click", original, SLIDER_VALUE_SCHEMA);
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let value_box = app.find_button("Edit Corner Radius");
+    let box_size = value_box.size();
+    assert!(
+        (box_size.width - 64.0).abs() <= 1.0,
+        "value box width {} != 64",
+        box_size.width
+    );
+
+    // A single click must not open the editor. Wait out the double-click
+    // interval so the later pair is counted on its own.
+    value_box.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(600);
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "a single click must not open the value editor"
+    );
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    assert_eq!(editor.accessible_value().as_deref(), Some("8"));
+    assert_eq!(
+        editor.accessible_description().as_deref(),
+        Some("Allowed range 0–24")
+    );
+
+    editor.set_accessible_value("10");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "Enter should close the value editor"
+    );
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("10")
+    );
+    let value_box = app.find_button("Edit Corner Radius");
+    assert!(
+        value_box
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("10")
+            .find_first()
+            .is_some(),
+        "the value box should display the committed value"
+    );
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    let written = std::fs::read_to_string(&app.config).unwrap();
+    assert!(
+        written.contains("# keep this comment"),
+        "saving must preserve the unrelated comment: {written}"
+    );
+    let saved: toml::Value = toml::from_str(&written).unwrap();
+    assert_eq!(
+        saved["appearance"]["corner_radius"].as_integer(),
+        Some(10),
+        "the committed value must be written: {written}"
+    );
+    assert!(!app.ui.get_dirty());
+}
+
+#[test]
+fn slider_value_editor_accessible_action_opens_and_commits() {
+    let app = TestApp::new(
+        "slider-value-accessible",
+        "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n",
+        SLIDER_VALUE_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    app.find_button("Edit Corner Radius")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    let editor = app.find_text_input("Edit Corner Radius");
+    assert_eq!(editor.accessible_value().as_deref(), Some("8"));
+    editor.set_accessible_value("12");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("12")
+    );
+    assert!(app.ui.get_dirty());
+    assert!(app.find_text_input_opt("Edit Corner Radius").is_none());
+}
+
+#[test]
+fn slider_value_editor_cancels_on_escape() {
+    let original = "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n";
+    let app = TestApp::new("slider-value-escape", original, SLIDER_VALUE_SCHEMA);
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    editor.set_accessible_value("99");
+    dispatch_escape(&app);
+    settle(250);
+
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "Escape must close the editor and leave no focused text input"
+    );
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("8"),
+        "Escape must not commit the typed value"
+    );
+    assert!(!app.ui.get_dirty(), "Escape must not dirty the app");
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        original,
+        "Escape must not write the config"
+    );
+}
+
+#[test]
+fn slider_value_editor_commits_on_focus_loss() {
+    let app = TestApp::new(
+        "slider-value-focus-loss",
+        "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n",
+        SLIDER_VALUE_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    editor.set_accessible_value("10");
+
+    // Clicking another text input takes focus, which commits the editor once.
+    app.find_text_input("Font")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(250);
+
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "focus loss should close the value editor"
+    );
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("10"),
+        "focus loss should commit the typed value exactly once"
+    );
+    assert!(app.ui.get_dirty());
+    let commits = app
+        .preview_calls()
+        .lines()
+        .filter(|line| line.contains("appearance.corner_radius"))
+        .count();
+    assert_eq!(
+        commits,
+        1,
+        "focus loss must commit once, not twice: {}",
+        app.preview_calls()
+    );
+}
+
+#[test]
+fn slider_value_editor_clamps_out_of_range_and_reports_invalid_text() {
+    let app = TestApp::new(
+        "slider-value-clamp-invalid",
+        "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n",
+        SLIDER_VALUE_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    editor.set_accessible_value("9999");
+    dispatch_enter(&app);
+    settle(250);
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("24"),
+        "an out-of-range value must clamp to the maximum"
+    );
+    assert!(app.ui.get_dirty());
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "clamping is not an error: {}",
+        app.ui.get_error_message()
+    );
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    assert_eq!(
+        editor.accessible_value().as_deref(),
+        Some("24"),
+        "reopening the editor must show the clamped pending value"
+    );
+    editor.set_accessible_value("abc");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert!(
+        app.ui.get_error_message().contains("is not a number"),
+        "invalid text should report a parse error: {:?}",
+        app.ui.get_error_message()
+    );
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("24"),
+        "invalid text must not replace the pending value"
+    );
+    let parse_error = app.ui.get_error_message();
+    assert!(app.find_text_input_opt("Edit Corner Radius").is_none());
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    editor.set_accessible_value("");
+    dispatch_enter(&app);
+    settle(250);
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "an empty value should close the editor"
+    );
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("24"),
+        "an empty value must not change the pending value"
+    );
+    assert_eq!(
+        app.ui.get_error_message(),
+        parse_error,
+        "an empty value must not attempt another commit"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved["appearance"]["corner_radius"].as_integer(),
+        Some(24),
+        "only the clamped value may be written"
+    );
+}
+
+#[test]
+fn slider_range_badge_shows_formatted_bounds() {
+    let app = TestApp::new(
+        "slider-range-badges",
+        "[appearance]\ncorner_radius = 8\ntest_float = 1.0\ntest_wide = 10\n",
+        SLIDER_RANGE_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let int_row = setting_row_containing(&app, &app.find_slider("Corner Radius"));
+    assert!(
+        int_row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("0–24")
+            .find_first()
+            .is_some(),
+        "the int slider row should show its 0–24 range badge"
+    );
+
+    let float_row = setting_row_containing(&app, &app.find_slider("Test Float"));
+    assert!(
+        float_row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("0.1–4")
+            .find_first()
+            .is_some(),
+        "the float slider row should show its 0.1–4 range badge"
+    );
+    assert!(app.find_button_opt("Edit Test Float").is_some());
+
+    let wide_input = app.find_text_input("Test Wide");
+    let wide_row = setting_row_containing(&app, &wide_input);
+    let wide_texts: Vec<String> = wide_row
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .iter()
+        .filter_map(|element| element.accessible_label().map(|label| label.to_string()))
+        .collect();
+    assert!(
+        !wide_texts.iter().any(|label| label.contains('–')),
+        "a 0–10000 row has no slider and must not show a range badge: {wide_texts:?}"
+    );
+    assert!(
+        find_slider_opt(&app, "Test Wide").is_none(),
+        "a span wider than 500 must not use a slider"
+    );
+    assert!(app.find_button_opt("Edit Test Wide").is_none());
+}
+
+#[test]
+fn workspace_model_count_has_no_value_box_or_range_badge() {
+    let app = TestApp::new(
+        "slider-workspace-model",
+        "[output.DP-1]\nhdr = \"on\"\n",
+        OUTPUT_WORKSPACES_SCHEMA,
+    );
+    open_outputs_page(&app);
+    step_workspace_model(&app, 1);
+    settle(250);
+    assert_eq!(workspace_model_label(&app), "Fixed count");
+
+    let row = setting_row_containing(&app, &app.find_combobox("Workspace model"));
+    assert!(
+        row.query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("1–64")
+            .find_first()
+            .is_none(),
+        "the workspace-model row must not show its slider bounds as a range badge"
+    );
+    assert!(
+        app.find_button_opt("Edit Workspace count").is_none(),
+        "the workspace-model count slider must not show a value box"
+    );
+    assert!(
+        app.find_text_input_opt("Edit Workspace count").is_none(),
+        "the workspace-model count must not open an inline value editor"
+    );
+
+    let slider = app.find_slider("Workspace count");
+    assert_eq!(slider.accessible_value().as_deref(), Some("1"));
+    slider.invoke_accessible_increment_action();
+    settle(250);
+    assert_eq!(
+        app.find_slider("Workspace count")
+            .accessible_value()
+            .as_deref(),
+        Some("2"),
+        "the count slider must keep working without a value box"
+    );
+}
+
+#[test]
+fn slider_value_box_stays_inside_the_row_at_the_minimum_window() {
+    let app = TestApp::new(
+        "slider-value-geometry",
+        "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n",
+        SLIDER_VALUE_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let value_box = app.find_button("Edit Corner Radius");
+    let position = value_box.absolute_position();
+    assert!(
+        (value_box.size().width - 64.0).abs() <= 1.0,
+        "value box width {} != 64 at 920x600",
+        value_box.size().width
+    );
+    assert!(
+        position.x + value_box.size().width <= 920.0,
+        "value box right edge {} exceeds the window",
+        position.x + value_box.size().width
+    );
+
+    let row = setting_row_containing(&app, &app.find_slider("Corner Radius"));
+    let clean_height = row.size().height;
+    open_slider_value_editor(&app, "Corner Radius");
+    let open_row = setting_row_containing(&app, &app.find_slider("Corner Radius"));
+    assert!(
+        (open_row.size().height - clean_height).abs() <= 1.0,
+        "opening the editor changed the row height from {clean_height} to {}",
+        open_row.size().height
+    );
+    dispatch_escape(&app);
+    settle(250);
+
+    // The dirty row adds a Preview badge and a Reset control next to the box.
+    app.find_slider("Corner Radius")
+        .invoke_accessible_increment_action();
+    settle(250);
+    assert!(app.find_button_opt("Reset Corner Radius").is_some());
+
+    let dirty_box = app.find_button("Edit Corner Radius");
+    let dirty_position = dirty_box.absolute_position();
+    assert!(
+        (dirty_box.size().width - 64.0).abs() <= 1.0,
+        "dirty value box width {} != 64",
+        dirty_box.size().width
+    );
+    assert!(
+        dirty_position.x + dirty_box.size().width <= 920.0,
+        "dirty value box right edge {} exceeds the window",
+        dirty_position.x + dirty_box.size().width
+    );
+    let dirty_row = setting_row_containing(&app, &app.find_slider("Corner Radius"));
+    let dirty_height = dirty_row.size().height;
+    open_slider_value_editor(&app, "Corner Radius");
+    let dirty_open_row = setting_row_containing(&app, &app.find_slider("Corner Radius"));
+    assert!(
+        (dirty_open_row.size().height - dirty_height).abs() <= 1.0,
+        "opening the editor changed the dirty row height from {dirty_height} to {}",
+        dirty_open_row.size().height
+    );
+}
+
+#[test]
+fn slider_value_editor_closes_when_the_value_changes_externally() {
+    let app = TestApp::new(
+        "slider-value-external",
+        "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n",
+        SLIDER_VALUE_SCHEMA,
+    );
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    editor.set_accessible_value("42");
+
+    // Stepping the slider from outside the editor changes the same key.
+    app.find_slider("Corner Radius")
+        .invoke_accessible_increment_action();
+    settle(250);
+
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "an external value change must close the stale editor"
+    );
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("9"),
+        "the external value must win over the stale draft"
+    );
+    let value_box = app.find_button("Edit Corner Radius");
+    assert!(
+        value_box
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("9")
+            .find_first()
+            .is_some(),
+        "the value box should show the external value, not the stale draft"
+    );
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved["appearance"]["corner_radius"].as_integer(),
+        Some(9),
+        "the discarded draft must not be written"
+    );
+}
+
+const FLOAT_OR_TABLE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "input.touchpad.scroll_factor", "type": "float_or_table", "min": 0.1, "max": 10.0}
+    ]
+}"#;
+
+fn setting_row_for_key(app: &TestApp, key: &str) -> vespera::RowItem {
+    for group in app.ui.get_groups().iter() {
+        for row in group.rows.iter() {
+            if row.key.as_str() == key {
+                return row;
+            }
+        }
+    }
+    panic!("{key} row not found");
+}
+
+fn accessible_texts(element: &ElementHandle) -> Vec<String> {
+    element
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .iter()
+        .filter_map(|child| child.accessible_label().map(|label| label.to_string()))
+        .collect()
+}
+
+#[test]
+fn float_or_table_scalar_shows_range_badge_and_commits() {
+    let app = TestApp::new(
+        "slider-float-or-table-scalar",
+        "[input.touchpad]\nscroll_factor = 1.5\n",
+        FLOAT_OR_TABLE_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Input");
+    settle(500);
+
+    let row = setting_row_for_key(&app, "input.touchpad.scroll_factor");
+    assert_eq!(row.kind.as_str(), "number");
+    assert!(row.use_slider);
+    assert!(row.editable);
+
+    let label = find_accessible_text(&app, "Scroll factor").expect("Scroll factor label");
+    let setting = setting_row_containing(&app, &label);
+    assert!(
+        accessible_texts(&setting)
+            .iter()
+            .any(|text| text == "0.1–10"),
+        "the scalar float_or_table row should show its 0.1–10 range badge: {:?}",
+        accessible_texts(&setting)
+    );
+    let value_box = app.find_button("Edit Scroll factor");
+    assert!(
+        (value_box.size().width - 64.0).abs() <= 1.0,
+        "the scalar float_or_table row should have a 64 px value box"
+    );
+
+    let editor = open_slider_value_editor(&app, "Scroll factor");
+    assert_eq!(editor.accessible_value().as_deref(), Some("1.5"));
+    assert_eq!(
+        editor.accessible_description().as_deref(),
+        Some("Allowed range 0.1–10")
+    );
+    editor.set_accessible_value("2.5");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert!(app.ui.get_dirty());
+    assert_eq!(
+        app.find_slider("Scroll factor")
+            .accessible_value()
+            .as_deref(),
+        Some("2.5")
+    );
+    let pending = setting_row_for_key(&app, "input.touchpad.scroll_factor");
+    assert_eq!(pending.kind.as_str(), "number");
+    assert_eq!(pending.text_value.as_str(), "2.5");
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let written = &saved["input"]["touchpad"]["scroll_factor"];
+    assert_eq!(written.as_float(), Some(2.5));
+    assert!(
+        !written.is_table(),
+        "the scalar must stay a number: {written}"
+    );
+}
+
+#[test]
+fn float_or_table_table_value_has_no_range_badge_or_value_box() {
+    let app = TestApp::new(
+        "slider-float-or-table-table",
+        "[input.touchpad.scroll_factor]\nhorizontal = 1.5\nvertical = 2.0\n",
+        FLOAT_OR_TABLE_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Input");
+    settle(500);
+
+    let row = setting_row_for_key(&app, "input.touchpad.scroll_factor");
+    assert_eq!(row.kind.as_str(), "text");
+    assert!(!row.editable);
+
+    let label = find_accessible_text(&app, "Scroll factor").expect("Scroll factor label");
+    let setting = setting_row_containing(&app, &label);
+    assert!(
+        !accessible_texts(&setting)
+            .iter()
+            .any(|text| text.contains('–')),
+        "a table-valued float_or_table row must not show a range badge: {:?}",
+        accessible_texts(&setting)
+    );
+    assert!(
+        app.find_button_opt("Edit Scroll factor").is_none(),
+        "a table-valued float_or_table row must not show a value box"
+    );
+    assert!(
+        app.find_text_input_opt("Edit Scroll factor").is_none(),
+        "a table-valued float_or_table row must not open a value editor"
+    );
+    assert!(
+        find_slider_opt(&app, "Scroll factor").is_none(),
+        "a table-valued float_or_table row must not use a slider"
+    );
+}
+
+#[test]
+fn slider_value_editor_unchanged_commit_is_a_noop() {
+    let original = "[appearance]\ncorner_radius = 8\nfont = \"Inter 10\"\n";
+    let app = TestApp::new("slider-value-noop-commit", original, SLIDER_VALUE_SCHEMA);
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    open_slider_value_editor(&app, "Corner Radius");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert!(app.find_text_input_opt("Edit Corner Radius").is_none());
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("8")
+    );
+    assert!(!app.ui.get_dirty());
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(app.preview_calls().is_empty());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+
+    // Clearing the field and committing is also a no-op.
+    let editor = open_slider_value_editor(&app, "Corner Radius");
+    editor.set_accessible_value("");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert!(app.find_text_input_opt("Edit Corner Radius").is_none());
+    assert_eq!(
+        app.find_slider("Corner Radius")
+            .accessible_value()
+            .as_deref(),
+        Some("8")
+    );
+    assert!(!app.ui.get_dirty());
+    assert!(app.ui.get_error_message().is_empty());
+    assert!(app.preview_calls().is_empty());
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
+}
+
+#[test]
+fn read_only_number_row_hides_range_badge_and_value_box() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.corner_radius", "type": "int", "min": 0, "max": 24, "default": 8}
+        ]
+    }"#;
+    let app = TestApp::new_outside_home(
+        "slider-read-only",
+        "[appearance]\ncorner_radius = 8\n",
+        schema,
+    );
+    assert!(!app.ui.get_editing_enabled());
+    app.click_sidebar("Appearance");
+    settle(500);
+
+    let row = setting_row_for_key(&app, "appearance.corner_radius");
+    assert!(!row.editable);
+    assert_eq!(row.number_range.as_str(), "0–24");
+
+    let label = find_accessible_text(&app, "Corner Radius").expect("Corner Radius label");
+    let setting = setting_row_containing(&app, &label);
+    let texts = accessible_texts(&setting);
+    assert!(
+        !texts.iter().any(|text| text == "0–24"),
+        "a read-only row must hide the range badge: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "8"),
+        "a read-only row must still show its value: {texts:?}"
+    );
+    assert!(
+        app.find_button_opt("Edit Corner Radius").is_none(),
+        "a read-only row must not show the value box"
+    );
+    assert!(
+        app.find_text_input_opt("Edit Corner Radius").is_none(),
+        "a read-only row must not open a value editor"
+    );
+    assert!(
+        find_slider_opt(&app, "Corner Radius").is_none(),
+        "a read-only row renders a value chip, not a slider"
+    );
+}
+
+#[test]
+fn rule_number_slider_value_box_stays_inside_the_editor_at_minimum_window() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "window_rule[].match.app_id", "type": "string", "default": ""},
+            {"path": "window_rule[].opacity", "type": "float", "min": 0.0, "max": 1.0, "default": 1.0}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "rule-slider-minimum",
+        "[[window_rule]]\nmatch.app_id = \"^kitty$\"\nopacity = 0.5\n",
+        schema,
+    );
+    set_window_size(&app, 920, 600);
+    assert_eq!(logical_window_size(&app), (920.0, 600.0));
+    app.click_sidebar("Window Rules");
+    settle(500);
+
+    app.find_rule("^kitty$").invoke_accessible_default_action();
+    settle(300);
+    app.find_group_header("Behavior")
+        .invoke_accessible_default_action();
+    settle(400);
+
+    let scroll = ElementHandle::find_by_element_id(&app.ui, "AppWindow::rule_scroll")
+        .next()
+        .expect("rule editor scroll view");
+    let scroll_position = scroll.absolute_position();
+    let scroll_size = scroll.size();
+    let scroll_right = scroll_position.x + scroll_size.width;
+    let scroll_bottom = scroll_position.y + scroll_size.height;
+
+    let slider = app.find_slider("Opacity");
+    let value_box = app.find_button("Edit Opacity");
+    let slider_position = slider.absolute_position();
+    let slider_size = slider.size();
+    let box_position = value_box.absolute_position();
+    let box_size = value_box.size();
+
+    assert!(
+        (box_size.width - 64.0).abs() <= 1.0,
+        "rule value box width {} != 64",
+        box_size.width
+    );
+    assert!(
+        slider_position.x >= scroll_position.x - 0.5,
+        "the opacity slider starts at {} before the viewport {}",
+        slider_position.x,
+        scroll_position.x
+    );
+    assert!(
+        slider_position.x + slider_size.width <= scroll_right + 0.5,
+        "the opacity slider cluster overflows the viewport: right {} > {}",
+        slider_position.x + slider_size.width,
+        scroll_right
+    );
+    assert!(
+        box_position.x >= scroll_position.x - 0.5,
+        "the opacity value box starts at {} before the viewport {}",
+        box_position.x,
+        scroll_position.x
+    );
+    assert!(
+        box_position.x + box_size.width <= scroll_right + 0.5,
+        "the opacity value box overflows the viewport: right {} > {}",
+        box_position.x + box_size.width,
+        scroll_right
+    );
+    assert!(
+        box_position.x + box_size.width <= 920.0,
+        "the opacity value box overflows the window: right {}",
+        box_position.x + box_size.width
+    );
+    assert!(
+        slider_position.y >= scroll_position.y - 0.5
+            && slider_position.y + slider_size.height <= scroll_bottom + 0.5,
+        "the opacity slider is vertically clipped by the viewport: {}..{} outside {}..{}",
+        slider_position.y,
+        slider_position.y + slider_size.height,
+        scroll_position.y,
+        scroll_bottom
+    );
+}
+
+#[test]
+fn range_badge_uses_corrected_bounds_for_inverted_schema() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "appearance.test_minmax", "type": "int", "min": 10, "max": 5, "default": 10}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "slider-inverted-bounds",
+        "[appearance]\ntest_minmax = 10\n",
+        schema,
+    );
+    app.click_sidebar("Appearance");
+    settle(250);
+
+    let slider = app.find_slider("Test Minmax");
+    assert_eq!(
+        slider.accessible_value_minimum(),
+        Some(10.0),
+        "the corrected slider must start at the schema minimum"
+    );
+    assert_eq!(
+        slider.accessible_value_maximum(),
+        Some(11.0),
+        "an inverted schema maximum must render as minimum + 1"
+    );
+
+    let label = find_accessible_text(&app, "Test Minmax").expect("Test Minmax label");
+    let setting = setting_row_containing(&app, &label);
+    let texts = accessible_texts(&setting);
+    assert!(
+        texts.iter().any(|text| text == "10–11"),
+        "the badge must format the corrected bounds, not 10–5: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "10–5"),
+        "the raw inverted bounds must not leak into the badge: {texts:?}"
+    );
+
+    app.find_button("Edit Test Minmax")
+        .invoke_accessible_default_action();
+    settle(250);
+    let editor = app.find_text_input("Edit Test Minmax");
+    assert_eq!(editor.accessible_value().as_deref(), Some("10"));
+    editor.set_accessible_value("20");
+    dispatch_enter(&app);
+    settle(250);
+
+    assert!(
+        app.find_text_input_opt("Edit Test Minmax").is_none(),
+        "Enter should close the value editor"
+    );
+    let pending = setting_row_for_key(&app, "appearance.test_minmax");
+    assert_eq!(
+        pending.text_value.as_str(),
+        "11",
+        "a value above the corrected maximum must clamp to 11, not the raw max of 5"
+    );
+    assert_eq!(pending.value.as_str(), "11");
+    assert_eq!(
+        app.find_slider("Test Minmax").accessible_value().as_deref(),
+        Some("11"),
+        "the slider must agree with the clamped pending value"
+    );
+    let label = find_accessible_text(&app, "Test Minmax").expect("Test Minmax label");
+    let setting = setting_row_containing(&app, &label);
+    assert!(
+        accessible_texts(&setting)
+            .iter()
+            .any(|text| text == "10–11"),
+        "the badge must keep the corrected bounds after the edit"
+    );
+    assert!(app.ui.get_dirty());
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "clamping is not an error: {}",
+        app.ui.get_error_message()
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved["appearance"]["test_minmax"].as_integer(),
+        Some(11),
+        "Save must write the corrected maximum, never the raw 5"
+    );
+}
