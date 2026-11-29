@@ -803,11 +803,63 @@ fn about_page_shows_version_license_and_disclaimer() {
         Some("FlatScrollView"),
         "the About page must be a scroll view, not an overflowing layout"
     );
-    assert!(
-        clipped_below >= 1,
-        "the About copy should exceed the 600 px viewport and be clipped for \
-         scrolling (tallest bottom {max_bottom})"
-    );
+
+    // Whether the copy is taller than the viewport depends on the font's metrics,
+    // so assert the invariant instead of a height: at 920x600 the page is usable
+    // when the copy either fits the shell or is reachable by scrolling it.
+    let shell_bottom = position.y + size.height;
+    if max_bottom <= shell_bottom + 0.5 {
+        // All copy is visible; any remaining scroll range is padding, not copy.
+        assert_eq!(
+            clipped_below, 0,
+            "About copy fits the shell bottom {shell_bottom} but is clipped \
+             (tallest bottom {max_bottom})"
+        );
+    } else {
+        assert!(
+            clipped_below >= 1,
+            "the About copy exceeds the shell bottom {shell_bottom} but no copy \
+             reports being clipped (tallest bottom {max_bottom})"
+        );
+        let bottom_most = copy
+            .iter()
+            .max_by(|left, right| {
+                let left = left.absolute_position().y + left.size().height;
+                let right = right.absolute_position().y + right.size().height;
+                left.total_cmp(&right)
+            })
+            .expect("the About page rendered no copy");
+        let bottom_most_before = bottom_most.absolute_position().y;
+        shell.scroll(0.0, -100_000.0);
+        settle(150);
+        let bottom_most_after = bottom_most.absolute_position().y;
+        assert!(
+            bottom_most_after < bottom_most_before - 1.0,
+            "the About page did not scroll to reach copy clipped below the \
+             viewport ({bottom_most_before} -> {bottom_most_after})"
+        );
+        assert!(
+            bottom_most_after + bottom_most.size().height <= shell_bottom + 0.5,
+            "the last About line stays unreachable at the 600 px viewport: \
+             {}..{} > {shell_bottom}",
+            bottom_most_after,
+            bottom_most_after + bottom_most.size().height
+        );
+        assert!(
+            bottom_most_after >= position.y - 0.5,
+            "scrolling the About page pushed the last line above the viewport: \
+             {bottom_most_after} < {}",
+            position.y
+        );
+        shell.scroll(0.0, 100_000.0);
+        settle(150);
+        let restored = bottom_most.absolute_position().y;
+        assert!(
+            (restored - bottom_most_before).abs() <= 1.0,
+            "scrolling the About page back did not restore the copy position \
+             ({bottom_most_before} -> {restored})"
+        );
+    }
 
     // `--section about` opens the page without a selection, with Advanced off.
     drop(app);
@@ -10224,14 +10276,31 @@ fn keybind_composer_stays_inside_minimum_window() {
         .expect("composer argument viewport");
         let chord = app.find_text_input("Chord");
         let action = app.find_text_input("Action");
+        let editor_width = keybind_viewport_width(width as f32);
+        // The Action and Chord fields share the full-width editor row with a
+        // stretch of 2:1, so the Action field takes about half the editor while
+        // the Chord field takes about a quarter. Compare against the editor
+        // width instead of a pixel floor: the fields' minimum widths and the
+        // Record button's label follow the UI font, so absolute pixels differ
+        // between fonts (font-dependent text used to make Action 298.33 px on a
+        // 591 px editor).
         assert!(
-            action.size().width >= 300.0,
-            "the New keybind Action field is cramped at {width}x{height}: {}",
+            action.size().width >= editor_width * 0.45,
+            "the New keybind Action field is cramped at {width}x{height}: {} of \
+             the {editor_width} px editor",
             action.size().width
         );
         assert!(
-            chord.size().width >= 150.0,
-            "the New keybind Chord field is cramped at {width}x{height}: {}",
+            action.size().width >= chord.size().width * 1.5,
+            "the New keybind Action field lost its two-thirds share at \
+             {width}x{height}: {} vs Chord {}",
+            action.size().width,
+            chord.size().width
+        );
+        assert!(
+            chord.size().width >= editor_width * 0.22,
+            "the New keybind Chord field is cramped at {width}x{height}: {} of \
+             the {editor_width} px editor",
             chord.size().width
         );
         let add = app.find_button("Add keybind");
