@@ -110,8 +110,7 @@ Known gaps include:
 - Raw highlighting stops above 400 lines and treats tab or non-ASCII lines as plain text.
 - Accessibility is basic: keyboard navigation and screen-reader coverage are partial.
 
-See [STATUS.md](STATUS.md) for the current state and [PLAN.md](PLAN.md) for architecture
-and milestones.
+See [PLAN.md](PLAN.md) for architecture and milestones.
 
 ## AI-assisted development
 

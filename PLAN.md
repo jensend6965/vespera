@@ -1,7 +1,7 @@
 # Vespera — a native settings app for Umbriel
 
-Status: M0–M3 first pass implemented; see `STATUS.md` for current state, tests, gaps,
-and invariants. This file owns architecture, decisions, and milestones.
+Status: M0–M3 first pass implemented. This file owns architecture, decisions,
+milestones, and the implementation summary.
 
 Vespera is a Rust GUI for configuring [Umbriel](https://github.com/noctalia-dev/umbriel)
 without hand-editing TOML. It borrows the visual language of Noctalia v5's settings
@@ -19,7 +19,7 @@ M0–M3 first pass landed: schema browser and merge, safe editing with
 preview/backup/rollback, rules and keybinds, routing and discovery, raw TOML with
 display-only syntax highlighting, option prerequisites, and generated metadata for
 Umbriel 0.1.0 revision `360edb827c2d` (301 descriptions of 484 leaves, 62%). M4
-(packaging, theme preview canvas, accessibility pass) is open. See `STATUS.md`.
+(packaging, theme preview canvas, accessibility pass) is open.
 Distribution is a public GitHub repository with a user-local installer and no distro
 packaging; issues are welcome, but pull requests are not accepted for now.
 
@@ -275,7 +275,7 @@ pages; the largest remaining holes are per-event `animation.*` and the `scratchp
    page splits or a section moves.
 4. Regenerate with
    `tools/gen_metadata.py --docs ../umbriel/docs/user --out assets/metadata.generated.json`.
-5. Implement new matchers/enums/defaults/removals or record them in `STATUS.md` before
+5. Implement new matchers/enums/defaults/removals, or document them in this file, before
    calling the update done. Keep revision and counts in step across docs.
 
 A non-blocking "metadata is older than this Umbriel build" banner, humanized labels for
@@ -285,7 +285,7 @@ not block v1 on it.
 
 ## 9. Config engine
 
-The rules below are the design contract; `STATUS.md` records current coverage and gaps.
+The rules below are the design contract.
 
 ### Load and merge
 
@@ -376,7 +376,7 @@ preview canvas.
 
 ## 11. UX requirements
 
-Target behavior, not a description of current state; coverage is in `STATUS.md`.
+Target behavior, not a description of current state.
 
 - **Search first**: Ctrl+K focuses search; matches show section and group; Enter jumps.
   Fuzzy match label, path, description, and enum values.

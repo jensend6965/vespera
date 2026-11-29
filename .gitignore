@@ -5,3 +5,9 @@
 *.swp
 __pycache__/
 *.py[cod]
+
+# Local-only AI tooling and working notes
+/AGENTS.md
+/STATUS.md
+/opencode.json
+/.opencode/
