@@ -54,7 +54,7 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Linux with a Wayland session.
 - [`umbriel`](https://github.com/noctalia-dev/umbriel) on `PATH`. The schema and validation
   come from the installed binary; without it, editing is unavailable.
-- Rust stable with edition 2024 support ([`rust-toolchain.toml`](rust-toolchain.toml)).
+- Rust 1.95 or newer (edition 2024; see [`rust-toolchain.toml`](rust-toolchain.toml)).
 - Build packages: `pkg-config`, `libfontconfig1-dev`, and `libfreetype-dev` on
   Debian/Ubuntu; `pkgconf`, `fontconfig`, and `freetype2` on Arch.
 
