@@ -1,0 +1,197 @@
+// Vespera design tokens. See docs/DESIGN.md for the rules that consume them.
+//
+// The values track Noctalia v5's style vocabulary (MIT): a compact Material-3-like
+// surface ramp, a 2/4/8/12/16/24/32 spacing scale, 3/6/9/12 radii, and 28/32/38
+// controls. The palette is replaced at startup from the user's generated Noctalia colors.
+
+export global Theme {
+    // ------------------------------------------------------------------ color roles
+    in-out property <color> primary: #7aa2f7;
+    in-out property <color> on-primary: #16161e;
+    in-out property <color> primary-container: #2a3a5f;
+    in-out property <color> on-primary-container: #d7e3ff;
+
+    in-out property <color> secondary: #bb9af7;
+    in-out property <color> on-secondary: #16161e;
+    in-out property <color> secondary-container: #3b2f55;
+    in-out property <color> on-secondary-container: #e8ddff;
+
+    in-out property <color> error: #f7768e;
+    in-out property <color> on-error: #16161e;
+    in-out property <color> error-container: #5a2a3a;
+    in-out property <color> on-error-container: #ffd9df;
+
+    in-out property <color> surface: #1a1b26;
+    in-out property <color> surface-container-lowest: #16161e;
+    in-out property <color> surface-container-low: #1e2030;
+    in-out property <color> surface-container: #24283b;
+    in-out property <color> surface-container-high: #2f3549;
+    in-out property <color> on-surface: #c0caf5;
+    in-out property <color> on-surface-variant: #9aa5ce;
+    in-out property <color> outline: #4a5272;
+    in-out property <color> outline-variant: #353d57;
+    in-out property <color> shadow: #15161e;
+    in-out property <color> scrim: #00000080;
+
+    in-out property <color> hover: #7aa2f71f;
+    in-out property <color> on-hover: #c0caf5;
+
+    // ------------------------------------------------------------------ radius
+    in-out property <length> radius-sm: 3px;
+    in-out property <length> radius-md: 6px;
+    in-out property <length> radius-lg: 9px;
+    in-out property <length> radius-xl: 12px;
+    in-out property <length> radius-pill: 999px;
+
+    // ------------------------------------------------------------------ spacing scale
+    in-out property <length> space-2xs: 2px;
+    in-out property <length> space-xs: 4px;
+    in-out property <length> space-sm: 8px;
+    in-out property <length> space-md: 12px;
+    in-out property <length> space-lg: 16px;
+    in-out property <length> space-xl: 24px;
+    in-out property <length> space-2xl: 32px;
+
+    // ------------------------------------------------------------------ semantic layout
+    in-out property <length> page-padding: 24px;
+    in-out property <length> panel-padding: 16px;
+    in-out property <length> card-padding: 12px;
+    in-out property <length> row-padding: 12px;
+
+    in-out property <length> gap-stack: 2px;
+    in-out property <length> gap-list: 4px;
+    in-out property <length> gap-controls: 8px;
+    in-out property <length> gap-panels: 12px;
+
+    // ------------------------------------------------------------------ controls
+    in-out property <length> control-height-sm: 28px;
+    in-out property <length> control-height: 32px;
+    in-out property <length> control-height-lg: 38px;
+    in-out property <length> icon-button: 24px;
+    in-out property <length> badge-height: 18px;
+    in-out property <length> badge-height-sm: 16px;
+    in-out property <length> toggle-width: 44px;
+    in-out property <length> toggle-height: 24px;
+    in-out property <length> toggle-knob: 18px;
+    in-out property <length> toggle-inset: 3px;
+
+    // ------------------------------------------------------------------ layout
+    in-out property <length> sidebar-width: 248px;
+    in-out property <length> header-height: 88px;
+    // Main-column width below which header actions shorten their visible labels.
+    in-out property <length> header-compact-width: 780px;
+    // Page content is capped at this width and centered in the main column; the page
+    // gutter grows past page-padding only once the cap applies.
+    in-out property <length> content-max-width: 1100px;
+    in-out property <length> sidebar-item-height: 34px;
+    in-out property <length> window-width: 1180px;
+    in-out property <length> window-height: 780px;
+    in-out property <length> window-min-width: 920px;
+    in-out property <length> window-min-height: 600px;
+    // Fixed-width page shells otherwise cap winit's derived maximum width.
+    in-out property <length> window-max-width: 100000px;
+    in-out property <length> list-height: 216px;
+    in-out property <length> raw-list-width: 250px;
+    // Raw TOML editor gutter: wide enough for five mono digits plus its end padding.
+    in-out property <length> raw-gutter-width: 48px;
+    // One line-height factor for the gutter, the caret band, and the text input, so the
+    // three stay on the same baseline grid.
+    in-out property <float> raw-line-height-factor: 1.35;
+    in-out property <length> file-route-label-width: 190px;
+    in-out property <length> config-path-width: 190px;
+
+    // ------------------------------------------------------------------ rows
+    in-out property <length> row-height: 72px;
+    in-out property <length> row-height-md: 44px;
+    in-out property <length> row-height-sm: 52px;
+    in-out property <length> row-height-xs: 32px;
+    in-out property <length> group-header-height: 36px;
+    in-out property <length> stat-card-height: 88px;
+    in-out property <length> diagnostic-height: 64px;
+
+    // ------------------------------------------------------------------ component widths
+    in-out property <length> field-width: 220px;
+    in-out property <length> field-width-lg: 340px;
+    in-out property <length> text-control-width: 230px;
+    in-out property <length> slider-width: 150px;
+    in-out property <length> slider-value-width: 56px;
+    // Editable value box; wider than the plain label so a raw number fits.
+    in-out property <length> slider-value-box-width: 64px;
+    in-out property <length> keybind-column-width: 120px;
+    in-out property <length> action-name-width: 260px;
+    in-out property <length> rule-index-width: 22px;
+    in-out property <length> rules-list-width: 320px;
+    in-out property <length> dialog-width: 620px;
+    in-out property <length> dialog-height: 520px;
+    in-out property <length> picker-detail-width: 170px;
+    in-out property <length> value-chip-min-width: 52px;
+    in-out property <length> value-chip-max-width: 240px;
+    in-out property <length> action-arg-label-width: 120px;
+    in-out property <length> action-composer-max-height: 48px;
+    in-out property <float> action-composer-height-share: 0.15;
+    // Cap for the keybind conflict panel's scrolling peer list. The panel header and
+    // padding sit outside it, so a long conflict list still leaves the detail page's
+    // Change action / Change chord / Delete row visible at the minimum window.
+    in-out property <length> keybind-conflict-max-height: 72px;
+    in-out property <int> enum-menu-rows: 8;
+
+    // ------------------------------------------------------------------ icons
+    in-out property <length> icon-sm: 12px;
+    in-out property <length> icon-md: 16px;
+    in-out property <length> icon-lg: 20px;
+    in-out property <length> icon-xl: 24px;
+
+    // ------------------------------------------------------------------ strokes and motion
+    in-out property <length> stroke-thin: 1px;
+    in-out property <duration> motion-fast: 120ms;
+    in-out property <duration> motion-base: 160ms;
+    in-out property <duration> motion-settle: 200ms;
+    in-out property <duration> watch-interval: 1000ms;
+
+    // ------------------------------------------------------------------ type
+    in-out property <length> font-mini: 11px;
+    in-out property <length> font-caption: 13px;
+    in-out property <length> font-body: 14px;
+    in-out property <length> font-title: 16px;
+    in-out property <length> font-header: 22px;
+
+    in-out property <string> font-family: "Sans";
+    in-out property <string> font-mono: "Monospace";
+
+    // ------------------------------------------------------------------ raw TOML syntax
+    // The highlighted raw editor hides the TextInput's glyphs and draws one colored run
+    // per token above them. Chrome-matched inks are bound to palette roles, so the
+    // imported Noctalia palette recolors them with everything else; only the syntax hues
+    // are a fixed code palette, adapted to a light editor well by `raw-ink`.
+    in-out property <color> raw-plain: on-surface;
+    in-out property <color> raw-comment: on-surface-variant;
+    in-out property <color> raw-header: #bb9af7;
+    in-out property <color> raw-key: #7aa2f7;
+    in-out property <color> raw-operator: #89ddff;
+    in-out property <color> raw-string: #9ece6a;
+    in-out property <color> raw-number: #ff9e64;
+    in-out property <color> raw-bool: #e0af68;
+    in-out property <color> raw-date: #2ac3de;
+    // Caret drawn by the editor while the input's own glyphs are transparent.
+    in-out property <color> raw-caret: on-surface;
+    // Translucent, so the colored runs stay readable inside a selection.
+    in-out property <color> raw-selection: primary.with-alpha(0.4);
+    // Invisible ink for the input's glyphs and its selection foreground, which the
+    // overlay runs replace.
+    in-out property <color> raw-transparent-ink: #00000000;
+    // One line of ASCII digits used to measure the editor's mono character advance. A long
+    // run keeps the rounding error of the measured advance far below a pixel at any
+    // column; the count below is derived from this string, so the two cannot drift.
+    in-out property <string> raw-advance-probe: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    in-out property <int> raw-advance-probe-chars: raw-advance-probe.character-count;
+
+    // Adapt a fixed syntax hue to the editor well. A light well would wash out the
+    // dark-ramp hues, so they are mixed toward black there; a dark well uses them as
+    // authored. Palette-derived inks (`raw-plain`, `raw-comment`, `raw-caret`) already
+    // match the imported palette and are never passed through this.
+    public pure function raw-ink(base: color) -> color {
+        let well = surface-container-lowest;
+        let level = well.red * 0.299 + well.green * 0.587 + well.blue * 0.114;
+        return level > 0.5 ? base.mix(#000000, 0.55) : base;
+    }
+}

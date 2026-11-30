@@ -1,0 +1,2972 @@
+import { Theme } from "theme.slint";
+
+// One highlighted run in the raw TOML editor. `line` and `column` are 0-based, and
+// `column` counts characters in the line, so runs land on the editor's mono advance.
+// `kind` is one of header, key, operator, string, number, bool, date, comment, or plain.
+export struct RawToken {
+    line: int,
+    column: int,
+    text: string,
+    kind: string,
+}
+
+// A single colored token run. Exported with a stable type name so UI journeys can count
+// overlay runs; instances stay anonymous because they repeat per token.
+export component RawTokenRun inherits Text { }
+
+// The raw editor's caret in highlighted mode, where the input's own caret is transparent.
+// Exported with a stable type name so UI journeys can assert it; instances stay anonymous.
+export component RawEditorCaret inherits Rectangle { }
+
+// A small status pill used for Advanced, Default, and diagnostics counts.
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.surface-container-high;
+    in property <color> text-color: Theme.on-surface-variant;
+
+    height: Theme.badge-height;
+    width: max(Theme.space-xl, label.preferred-width + Theme.space-lg);
+    border-radius: Theme.radius-pill;
+    background: root.tint;
+
+    label := Text {
+        text: root.text;
+        color: root.text-color;
+        font-family: Theme.font-family;
+        font-size: Theme.font-mini;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+}
+
+// Scroll view with a flat, low-contrast scrollbar that blends into the surface.
+export component FlatScrollView inherits Rectangle {
+    in property <length> content-width: self.width;
+
+    // Scroll state for editors that draw beside the viewport (a line-number gutter) or
+    // follow a caret. Viewport offsets are the distance scrolled from the content
+    // origin, so they are positive; the Flickable's own content coordinates are negative.
+    out property <length> viewport-x: -scroll.content-x;
+    out property <length> viewport-y: -scroll.content-y;
+    out property <length> viewport-width: scroll.width;
+    out property <length> viewport-height: scroll.height;
+
+    private property <length> max-scroll: Math.max(0px, scroll.content-height - scroll.height);
+    private property <length> max-scroll-x: Math.max(0px, scroll.content-width - scroll.width);
+    private property <length> thumb-height: Math.min(
+        self.height,
+        Math.max(
+            Theme.icon-xl,
+            self.height * scroll.height / Math.max(scroll.content-height, 1px)
+        )
+    );
+    private property <length> thumb-space: Math.max(0px, self.height - self.thumb-height);
+    private property <float> progress: root.max-scroll <= 0px
+        ? 0
+        : Math.min(1, Math.max(0, -scroll.content-y / root.max-scroll));
+    private property <length> thumb-width: Math.min(
+        self.width,
+        Math.max(
+            Theme.icon-xl,
+            self.width * scroll.width / Math.max(scroll.content-width, 1px)
+        )
+    );
+    private property <length> thumb-space-x: Math.max(0px, self.width - self.thumb-width);
+    private property <float> progress-x: root.max-scroll-x <= 0px
+        ? 0
+        : Math.min(1, Math.max(0, -scroll.content-x / root.max-scroll-x));
+
+    // A reveal can arrive before the Flickable has measured its content (the first layout
+    // pass), when the clamp against the still-empty range loses it. The request is
+    // remembered and re-applied whenever the scrollable range appears or changes; the
+    // height trigger also covers a content and viewport change of the same size, which
+    // leaves `max-scroll` unchanged.
+    private property <length> reveal-offset: 0px;
+    private property <length> reveal-height: 0px;
+
+    // Re-apply the stored request when the scrollable range or the viewport height
+    // changes. Both triggers are idempotent, and `apply-reveal` writes only
+    // `scroll.content-y`, which feeds neither property.
+    changed height => { root.apply-reveal(root.reveal-offset, root.reveal-height); }
+    changed max-scroll => { root.apply-reveal(root.reveal-offset, root.reveal-height); }
+
+    public function scroll-to(offset: length) {
+        scroll.content-y = Math.max(-root.max-scroll, Math.min(0px, offset));
+    }
+
+    public function scroll-x-to(offset: length) {
+        scroll.content-x = Math.max(-root.max-scroll-x, Math.min(0px, offset));
+    }
+
+    // Give content with absolutely positioned children (the raw editor's text input)
+    // a scrollable height. FlatScrollView otherwise derives it from layout children.
+    public function set-content-height(height: length) {
+        scroll.content-height = Math.max(self.height, height);
+    }
+
+    public function reveal-item(offset: length, item-height: length) {
+        root.reveal-offset = offset;
+        root.reveal-height = item-height;
+        root.apply-reveal(offset, item-height);
+    }
+
+    // Scroll the item that starts at `offset` and is `item-height` tall fully into view.
+    // `offset` is measured downward in content coordinates (0 at the content top), while
+    // `content-y` is the negated viewport position, so `scroll-to` receives the value
+    // negated: the item top, or the item bottom minus the viewport height. Pure
+    // geometry: the caller supplies both values, and a negative offset means the caller
+    // has no item to reveal. Not animated.
+    function apply-reveal(offset: length, item-height: length) {
+        if (root.height <= 0px || offset < 0px || item-height <= 0px) {
+            return;
+        }
+        let viewport-top = -scroll.content-y;
+        if (offset < viewport-top) {
+            root.scroll-to(0px - offset);
+        } else if (offset + item-height > viewport-top + root.height) {
+            root.scroll-to(root.height - (offset + item-height));
+        }
+    }
+
+    // Flickable, not ScrollView: std-widgets ScrollView reserves 12px for its
+    // scrollbar even when it is hidden, which clips the right edge of the content.
+    scroll := Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: root.content-width;
+        mouse-drag-pan-enabled: false;
+        @children
+    }
+
+    Rectangle {
+        visible: root.max-scroll > 1px;
+        x: root.width - Theme.space-sm;
+        y: root.progress * root.thumb-space;
+        width: Theme.space-sm;
+        height: root.thumb-height;
+        opacity: handle.has-hover || handle.pressed ? 1 : 0.55;
+
+        Rectangle {
+            x: parent.width - Theme.space-xs;
+            width: Theme.space-xs;
+            height: 100%;
+            border-radius: Theme.radius-pill;
+            background: handle.has-hover || handle.pressed
+                ? Theme.outline
+                : Theme.outline-variant;
+        }
+
+        handle := TouchArea {
+            property <length> drag-start: 0px;
+            property <length> content-start: 0px;
+            mouse-cursor: pointer;
+
+            pointer-event(event) => {
+                if (event.button != PointerEventButton.left) {
+                    return;
+                }
+                if (event.kind == PointerEventKind.down) {
+                    self.drag-start = self.mouse-y;
+                    self.content-start = scroll.content-y;
+                }
+            }
+
+            moved => {
+                if (self.pressed && root.max-scroll > 0px && root.thumb-space > 0px) {
+                    let delta = self.mouse-y - self.drag-start;
+                    scroll.content-y = Math.max(
+                        -root.max-scroll,
+                        Math.min(0px, self.content-start - delta * root.max-scroll / root.thumb-space)
+                    );
+                }
+            }
+        }
+    }
+
+    // Horizontal counterpart, inert wherever content-width equals the viewport (every
+    // existing instance) and shown by the raw editor for long TOML lines.
+    Rectangle {
+        visible: root.max-scroll-x > 1px;
+        x: root.progress-x * root.thumb-space-x;
+        y: root.height - Theme.space-sm;
+        width: root.thumb-width;
+        height: Theme.space-sm;
+        opacity: xhandle.has-hover || xhandle.pressed ? 1 : 0.55;
+
+        Rectangle {
+            y: parent.height - Theme.space-xs;
+            width: 100%;
+            height: Theme.space-xs;
+            border-radius: Theme.radius-pill;
+            background: xhandle.has-hover || xhandle.pressed
+                ? Theme.outline
+                : Theme.outline-variant;
+        }
+
+        xhandle := TouchArea {
+            property <length> drag-start: 0px;
+            property <length> content-start: 0px;
+            mouse-cursor: pointer;
+
+            pointer-event(event) => {
+                if (event.button != PointerEventButton.left) {
+                    return;
+                }
+                if (event.kind == PointerEventKind.down) {
+                    self.drag-start = self.mouse-x;
+                    self.content-start = scroll.content-x;
+                }
+            }
+
+            moved => {
+                if (self.pressed && root.max-scroll-x > 0px && root.thumb-space-x > 0px) {
+                    let delta = self.mouse-x - self.drag-start;
+                    scroll.content-x = Math.max(
+                        -root.max-scroll-x,
+                        Math.min(0px, self.content-start - delta * root.max-scroll-x / root.thumb-space-x)
+                    );
+                }
+            }
+        }
+    }
+}
+
+// Original line icon for a section. Icons live in ui/icons and are tinted by the
+// sidebar/page state instead of carrying their own color.
+export component SectionGlyph inherits Image {
+    in property <string> kind;
+    in property <color> tint: Theme.on-surface-variant;
+
+    width: Theme.icon-md;
+    height: Theme.icon-md;
+    colorize: root.tint;
+    source: root.kind == "dashboard" ? @image-url("icons/dashboard.svg")
+        : root.kind == "general" ? @image-url("icons/general.svg")
+        : root.kind == "appearance" ? @image-url("icons/appearance.svg")
+        : root.kind == "colors" ? @image-url("icons/colors.svg")
+        : root.kind == "animation" ? @image-url("icons/animation.svg")
+        : root.kind == "effects" ? @image-url("icons/effects.svg")
+        : root.kind == "layout" ? @image-url("icons/layout.svg")
+        : root.kind == "input" ? @image-url("icons/input.svg")
+        : root.kind == "output" ? @image-url("icons/output.svg")
+        : root.kind == "keybinds" ? @image-url("icons/keybinds.svg")
+        : root.kind == "window_rule" ? @image-url("icons/window_rule.svg")
+        : root.kind == "layer_rule" ? @image-url("icons/layer_rule.svg")
+        : root.kind == "workspace" ? @image-url("icons/workspace.svg")
+        : root.kind == "workspaces" ? @image-url("icons/workspaces.svg")
+        : root.kind == "scratchpad" ? @image-url("icons/scratchpad.svg")
+        : root.kind == "hot_corners" ? @image-url("icons/hot_corners.svg")
+        : root.kind == "overview" ? @image-url("icons/overview.svg")
+        : root.kind == "security_context_rule" ? @image-url("icons/security_context_rule.svg")
+        : root.kind == "environment" ? @image-url("icons/environment.svg")
+        : root.kind == "events" ? @image-url("icons/events.svg")
+        : root.kind == "screencast" ? @image-url("icons/screencast.svg")
+        : root.kind == "include" ? @image-url("icons/include.svg")
+        : root.kind == "routing" ? @image-url("icons/include.svg")
+        : root.kind == "drm" ? @image-url("icons/drm.svg")
+        : root.kind == "diagnostics" ? @image-url("icons/diagnostics.svg")
+        : root.kind == "raw" ? @image-url("icons/raw.svg")
+        : root.kind == "about" ? @image-url("icons/about.svg")
+        : root.kind == "search" ? @image-url("icons/search.svg")
+        : @image-url("icons/generic.svg");
+}
+
+export component SidebarItem inherits Rectangle {
+    in property <string> label;
+    in property <string> section_id;
+    in property <bool> active;
+    callback clicked();
+
+    height: Theme.sidebar-item-height;
+    border-radius: Theme.radius-lg;
+    background: root.active ? Theme.primary : (touch.has-hover ? Theme.hover : transparent);
+
+    animate background { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        padding-left: Theme.row-padding;
+        padding-right: Theme.row-padding;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        SectionGlyph {
+            kind: root.section_id;
+            tint: root.active ? Theme.on-primary : Theme.on-surface-variant;
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.on-primary : Theme.on-surface;
+            font-family: Theme.font-family;
+            font-size: Theme.font-body;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component SearchBox inherits Rectangle {
+    in-out property <string> query;
+    callback changed(string);
+
+    height: Theme.control-height-lg;
+    border-radius: Theme.radius-lg;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    HorizontalLayout {
+        padding-left: Theme.space-md;
+        padding-right: Theme.space-sm;
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+
+        Text {
+            text: "⌕";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-title;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 100%;
+
+            Text {
+                text: "Search settings…";
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-body;
+                vertical-alignment: center;
+                height: 100%;
+                visible: root.query == "" && !input.has-focus;
+                opacity: 0.8;
+            }
+
+            input := TextInput {
+                text <=> root.query;
+                accessible-label: "Search settings";
+                single-line: true;
+                color: Theme.on-surface;
+                font-family: Theme.font-family;
+                font-size: Theme.font-body;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+                edited => { root.changed(root.query); }
+            }
+        }
+
+        Rectangle {
+            width: Theme.icon-button;
+            height: Theme.icon-button;
+            border-radius: Theme.radius-md;
+            background: clear-touch.has-hover ? Theme.surface-container-high : transparent;
+            visible: root.query != "";
+
+            Text {
+                text: "×";
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+
+            clear-touch := TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: "Clear search";
+                accessible-action-default => {
+                    root.query = "";
+                    root.changed("");
+                }
+                clicked => {
+                    root.query = "";
+                    root.changed("");
+                }
+            }
+        }
+    }
+}
+
+export component ToolButton inherits Rectangle {
+    in property <string> label;
+    in property <string> accessible-text: root.label;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <length> label-max-width: 10000px;
+    callback clicked();
+
+    height: Theme.control-height;
+    opacity: root.enabled ? 1.0 : 0.4;
+    width: min(root.label-max-width, max(Theme.space-2xl * 2, label_text.preferred-width + Theme.space-xl));
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.primary : (touch.has-hover ? Theme.surface-container-high : Theme.surface-container);
+    border-width: Theme.stroke-thin;
+    border-color: root.active ? Theme.primary : Theme.outline-variant;
+
+    animate background { duration: Theme.motion-fast; }
+
+    label_text := Text {
+        text: root.label;
+        color: root.active ? Theme.on-primary : Theme.on-surface;
+        font-family: Theme.font-family;
+        font-size: Theme.font-caption;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.accessible-text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+}
+
+// Filled call-to-action button. Unlike ToolButton it is a FocusScope, so it joins the tab
+// order and activates with Return or Space as well as the pointer. `enabled` is the
+// FocusScope's own property, so a disabled button also refuses focus.
+export component PrimaryButton inherits FocusScope {
+    in property <string> label;
+    in property <string> accessible-text: root.label;
+    callback clicked();
+
+    width: max(Theme.space-2xl * 3, label_text.preferred-width + Theme.space-xl);
+    height: Theme.control-height;
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    bg := Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.radius-md;
+        // Hover lifts the fill toward the foreground role, which keeps the label readable
+        // in both the dark and light palettes.
+        background: root.enabled && touch.has-hover
+            ? Theme.primary.mix(Theme.on-surface, 0.12)
+            : Theme.primary;
+        border-width: Theme.stroke-thin;
+        // The outline role sits too close to a primary fill to read as a focus ring, so the
+        // focused border uses the fill's own foreground role instead.
+        border-color: root.has-focus ? Theme.on-primary : Theme.primary;
+
+        animate background { duration: Theme.motion-fast; }
+
+        label_text := Text {
+            text: root.label;
+            color: Theme.on-primary;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => {
+            root.focus();
+            root.clicked();
+        }
+    }
+
+    key-pressed(event) => {
+        if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    accessible-role: button;
+    accessible-label: root.accessible-text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+}
+
+component ValueChip inherits Rectangle {
+    in property <string> text;
+    in property <string> kind;
+    in property <bool> is-default;
+    in property <color> swatch: transparent;
+
+    height: Theme.control-height-sm;
+    width: min(
+        Theme.value-chip-max-width,
+        max(
+            Theme.value-chip-min-width,
+            value_text.preferred-width + Theme.space-lg
+                + (root.kind == "color" ? Theme.icon-sm + Theme.space-sm : 0px)
+        )
+    );
+    border-radius: Theme.radius-md;
+    background: root.kind == "bool-on" ? Theme.primary : Theme.surface-container-high;
+    border-width: root.is-default ? Theme.stroke-thin : 0px;
+    border-color: Theme.outline-variant;
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        if root.kind == "color" : Rectangle {
+            width: Theme.icon-sm;
+            height: Theme.icon-sm;
+            border-radius: Theme.radius-sm;
+            background: root.swatch;
+            border-width: Theme.stroke-thin;
+            border-color: Theme.outline-variant;
+        }
+
+        value_text := Text {
+            text: root.text;
+            color: root.kind == "bool-on" ? Theme.on-primary : Theme.on-surface;
+            font-family: root.kind == "color" ? Theme.font-mono : Theme.font-family;
+            font-size: Theme.font-caption;
+            font-weight: root.kind == "bool-on" ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            height: 100%;
+            overflow: elide;
+        }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked;
+    in property <string> label;
+    callback toggled(bool);
+
+    width: Theme.toggle-width;
+    height: Theme.toggle-height;
+    border-radius: Theme.radius-pill;
+    background: root.checked ? Theme.primary : Theme.surface-container-high;
+    border-width: Theme.stroke-thin;
+    border-color: root.checked ? Theme.primary : Theme.outline-variant;
+
+    animate background { duration: Theme.motion-fast; }
+
+    Rectangle {
+        width: Theme.toggle-knob;
+        height: Theme.toggle-knob;
+        border-radius: Theme.radius-pill;
+        y: Theme.toggle-inset;
+        x: root.checked
+            ? Theme.toggle-width - Theme.toggle-knob - Theme.toggle-inset
+            : Theme.toggle-inset;
+        background: root.checked ? Theme.on-primary : Theme.on-surface-variant;
+        animate x { duration: Theme.motion-fast; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+}
+
+export component EnumSelect inherits Rectangle {
+    in property <string> value;
+    in property <[string]> values;
+    in property <string> label;
+    // Live presets may hold a single value; let keyboard/AT users still pick it.
+    in property <bool> allow_single_step: false;
+    callback selected(string);
+    callback selected-index(int);
+    callback step(int);
+
+    width: Theme.field-width;
+    height: Theme.control-height;
+    border-radius: Theme.radius-md;
+    background: Theme.surface-container-high;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    HorizontalLayout {
+        padding-left: Theme.space-md;
+        padding-right: Theme.space-md;
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.value;
+            color: Theme.on-surface;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+
+        Text {
+            text: "⌄";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu.show(); }
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + Theme.space-2xs;
+        width: root.width;
+        height: Math.min(root.values.length, Theme.enum-menu-rows) * Theme.control-height
+            + Math.min(root.values.length, Theme.enum-menu-rows) * Theme.space-2xs
+            + Theme.space-2xs;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-container-high;
+            border-width: Theme.stroke-thin;
+            border-color: Theme.outline-variant;
+
+            FlatScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+
+                VerticalLayout {
+                    width: 100%;
+                    padding: Theme.space-2xs;
+                    spacing: Theme.space-2xs;
+
+                for item[index] in root.values : Rectangle {
+                    height: Theme.control-height;
+                    border-radius: Theme.radius-sm;
+                    background: item == root.value
+                        ? Theme.primary
+                        : (item_touch.has-hover ? Theme.hover : transparent);
+
+                    accessible-role: button;
+                    accessible-label: item;
+                    accessible-action-default => {
+                        root.selected-index(index);
+                        root.selected(item);
+                        menu.close();
+                    }
+
+                    item_touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.selected-index(index);
+                            root.selected(item);
+                            menu.close();
+                        }
+                    }
+
+                    Text {
+                        text: item;
+                        color: item == root.value ? Theme.on-primary : Theme.on-surface;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-caption;
+                        vertical-alignment: center;
+                        x: Theme.space-md;
+                        height: 100%;
+                        overflow: elide;
+                    }
+                }
+                }
+            }
+        }
+    }
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-action-default => { menu.show(); }
+    accessible-action-increment => { if (root.values.length > 1 || (root.allow_single_step && root.values.length == 1)) { root.step(1); } }
+    accessible-action-decrement => { if (root.values.length > 1 || (root.allow_single_step && root.values.length == 1)) { root.step(-1); } }
+}
+
+component SliderControl inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step;
+    callback committed(float);
+
+    width: Theme.slider-width;
+    height: Theme.control-height;
+
+    private property <float> preview: root.value;
+    private property <bool> dragging: false;
+
+    changed value => { if (!root.dragging) { root.preview = root.value; } }
+
+    pure function clamp-value(candidate: float) -> float {
+        if (root.maximum <= root.minimum) {
+            return root.minimum;
+        }
+        return Math.max(root.minimum, Math.min(root.maximum, candidate));
+    }
+
+    pure function snap-value(candidate: float) -> float {
+        if (root.step <= 0) {
+            return root.clamp-value(candidate);
+        }
+        let snapped = root.minimum + Math.round((candidate - root.minimum) / root.step) * root.step;
+        return root.clamp-value(snapped);
+    }
+
+    pure function value-at(position: length) -> float {
+        if (root.maximum <= root.minimum || root.width <= 0) {
+            return root.minimum;
+        }
+        let raw = root.minimum + (position / root.width) * (root.maximum - root.minimum);
+        return root.snap-value(raw);
+    }
+
+    pure function progress() -> float {
+        if (root.maximum <= root.minimum) {
+            return 0;
+        }
+        let fraction = (root.preview - root.minimum) / (root.maximum - root.minimum);
+        return Math.max(0, Math.min(1, fraction));
+    }
+
+    Rectangle {
+        width: 100%;
+        height: Theme.space-xs;
+        y: (root.height - self.height) / 2;
+        border-radius: Theme.radius-pill;
+        background: Theme.surface-container-high;
+
+        Rectangle {
+            x: 0;
+            width: root.progress() * parent.width;
+            height: 100%;
+            border-radius: Theme.radius-pill;
+            background: Theme.primary;
+        }
+    }
+
+    Rectangle {
+        x: Math.max(0, Math.min(
+            root.width - Theme.icon-button,
+            root.progress() * (root.width - Theme.icon-md) + (Theme.icon-md - Theme.icon-button) / 2
+        ));
+        y: (root.height - Theme.icon-button) / 2;
+        width: Theme.icon-button;
+        height: Theme.icon-button;
+        border-radius: Theme.radius-pill;
+        background: Theme.hover;
+        visible: touch.has-hover || root.dragging;
+    }
+
+    Rectangle {
+        x: root.progress() * (root.width - Theme.icon-md);
+        y: (root.height - Theme.icon-md) / 2;
+        width: Theme.icon-md;
+        height: Theme.icon-md;
+        border-radius: Theme.radius-pill;
+        background: Theme.primary;
+        border-width: Theme.stroke-thin;
+        border-color: Theme.surface;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                if (event.button != PointerEventButton.left) {
+                    return;
+                }
+                root.dragging = true;
+                root.preview = root.value-at(self.mouse-x);
+            } else if (event.kind == PointerEventKind.move) {
+                if (root.dragging) {
+                    root.preview = root.value-at(self.mouse-x);
+                }
+            } else if (event.kind == PointerEventKind.up) {
+                if (event.button != PointerEventButton.left) {
+                    return;
+                }
+                if (root.dragging) {
+                    root.dragging = false;
+                    root.committed(root.preview);
+                }
+            } else if (event.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+                root.preview = root.value;
+            }
+        }
+    }
+}
+
+// NumberSlider's value cell. Double-click (or the accessible default action) opens an
+// inline editor; the caller parses the committed text, so no number parsing lives here.
+component SliderValueBox inherits Rectangle {
+    in property <string> display;
+    in property <string> edit_text;
+    in property <string> range_text;
+    in property <float> value;
+    in property <string> label;
+    callback edited(string);
+
+    width: Theme.slider-value-box-width;
+    height: Theme.control-height-sm;
+    border-radius: Theme.radius-md;
+    background: value-touch.has-hover && !root.editing
+        ? Theme.hover
+        : Theme.surface-container-high;
+    border-width: Theme.stroke-thin;
+    border-color: root.editing ? Theme.primary : Theme.outline-variant;
+    animate background { duration: Theme.motion-fast; }
+
+    private property <bool> editing: false;
+    private property <string> draft: "";
+
+    // An external Reset, Undo, save, or model refresh replaces the value; close the editor
+    // instead of leaving stale text in it.
+    changed value => { if (root.editing) { root.cancel-edit(); } }
+    changed edit_text => { if (root.editing) { root.cancel-edit(); } }
+
+    function begin-edit() {
+        if (root.editing) {
+            return;
+        }
+        root.draft = root.edit_text;
+        root.editing = true;
+        value-input.focus();
+        value-input.select-all();
+    }
+
+    // Hide the input before clearing focus so losing focus cannot re-enter commit-edit().
+    function stop-edit() {
+        root.editing = false;
+        root.draft = root.edit_text;
+        value-input.clear-focus();
+    }
+
+    function commit-edit() {
+        if (!root.editing) {
+            return;
+        }
+        let text = root.draft;
+        let previous = root.edit_text;
+        root.stop-edit();
+        if (!text.is-empty && text != previous) {
+            root.edited(text);
+        }
+    }
+
+    function cancel-edit() {
+        root.stop-edit();
+    }
+
+    value-touch := TouchArea {
+        mouse-cursor: text;
+        double-clicked => { root.begin-edit(); }
+    }
+
+    Text {
+        visible: !root.editing;
+        text: root.display;
+        color: Theme.on-surface;
+        font-family: Theme.font-mono;
+        font-size: Theme.font-caption;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+        x: Theme.space-sm;
+        width: parent.width - Theme.space-sm * 2;
+        height: 100%;
+    }
+
+    FocusScope {
+        x: Theme.space-sm;
+        width: parent.width - Theme.space-sm * 2;
+        height: 100%;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (root.editing && event.text == Key.Escape) {
+                root.cancel-edit();
+                return accept;
+            }
+            return reject;
+        }
+
+        value-input := TextInput {
+            visible: root.editing;
+            text <=> root.draft;
+            accessible-label: "Edit " + root.label;
+            accessible-description: root.range_text == ""
+                ? ""
+                : "Allowed range " + root.range_text;
+            single-line: true;
+            color: Theme.on-surface;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+            accepted => { root.commit-edit(); }
+            changed has-focus => {
+                if (!self.has-focus && root.editing) {
+                    root.commit-edit();
+                }
+            }
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: "Edit " + root.label;
+    accessible-action-default => { root.begin-edit(); }
+}
+
+export component NumberSlider inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step;
+    in property <string> display;
+    in property <string> label;
+    // Raw numeric text without the unit; seeds the inline editor and is never parsed here.
+    in property <string> edit_text;
+    // Caller-formatted bounds for assistive technology, e.g. "0–24"; empty when unbounded.
+    in property <string> range_text;
+    in property <bool> value_editable: true;
+    callback committed(float);
+    callback edited(string);
+
+    height: Theme.control-height;
+
+    HorizontalLayout {
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        SliderControl {
+            minimum: root.minimum;
+            maximum: root.maximum;
+            step: root.step;
+            value: root.value;
+            committed(value) => { root.committed(value); }
+        }
+
+        if root.value_editable : value-box := SliderValueBox {
+            display: root.display;
+            edit_text: root.edit_text;
+            range_text: root.range_text;
+            value: root.value;
+            label: root.label;
+            edited(text) => { root.edited(text); }
+        }
+
+        if !root.value_editable : Text {
+            text: root.display;
+            color: Theme.on-surface;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            width: Theme.slider-value-width;
+        }
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-set-value(value) => { root.committed(value.to-float()); }
+    accessible-action-increment => { root.committed(Math.min(root.maximum, root.value + root.step)); }
+    accessible-action-decrement => { root.committed(Math.max(root.minimum, root.value - root.step)); }
+}
+
+export component TextControl inherits Rectangle {
+    in-out property <string> text_value;
+    in property <string> committed_text;
+    in property <string> kind;
+    in property <color> swatch;
+    in property <string> label;
+    callback committed(string);
+
+    width: Theme.text-control-width;
+    height: Theme.control-height;
+    border-radius: Theme.radius-md;
+    background: Theme.surface-container-high;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    HorizontalLayout {
+        padding-left: Theme.space-md;
+        padding-right: Theme.space-md;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        if root.kind == "color" : Rectangle {
+            width: Theme.icon-sm;
+            height: Theme.icon-sm;
+            border-radius: Theme.radius-sm;
+            background: root.swatch;
+            border-width: Theme.stroke-thin;
+            border-color: Theme.outline-variant;
+        }
+
+        TextInput {
+            text <=> root.text_value;
+            accessible-label: root.label;
+            single-line: true;
+            color: Theme.on-surface;
+            font-family: root.kind == "color" ? Theme.font-mono : Theme.font-family;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+            height: 100%;
+            accepted => { root.committed(root.text_value); }
+            changed has-focus => {
+                if (!self.has-focus && root.text_value != root.committed_text) {
+                    root.committed(root.text_value);
+                }
+            }
+        }
+    }
+}
+
+export component ResetButton inherits Rectangle {
+    in property <string> label: "Reset to default";
+    callback clicked();
+
+    width: Theme.icon-button;
+    height: Theme.icon-button;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.hover : transparent;
+
+    Text {
+        text: "↺";
+        color: Theme.on-surface-variant;
+        font-family: Theme.font-family;
+        font-size: Theme.font-body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component FileRouteRow inherits Rectangle {
+    in property <string> section;
+    in property <string> label;
+    in property <string> destination;
+    in property <string> notice: "";
+    in property <bool> is_main: false;
+    in property <bool> enabled: true;
+    in-out property <string> edited-path: root.destination;
+    callback commit(string, string);
+    callback draft(string, string);
+    callback pick(string);
+    callback use-main(string);
+
+    height: root.notice == "" ? Theme.row-height : content.preferred-height;
+    border-radius: Theme.radius-lg;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    content := VerticalLayout {
+        width: 100%;
+        spacing: Theme.gap-controls;
+
+        HorizontalLayout {
+            width: 100%;
+            height: Theme.row-height;
+            padding-left: Theme.card-padding;
+            padding-right: Theme.card-padding;
+            spacing: Theme.gap-controls;
+            cross-axis-alignment: center;
+
+            HorizontalLayout {
+                width: Theme.file-route-label-width;
+                spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.label;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    overflow: elide;
+                }
+
+                if root.is_main : Badge {
+                    text: "Main config";
+                    height: Theme.badge-height-sm;
+                    horizontal-stretch: 0;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.control-height-lg;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-container-high;
+                border-width: Theme.stroke-thin;
+                border-color: Theme.outline-variant;
+
+                Text {
+                    text: "Default";
+                    visible: root.edited-path == "" && !input.has-focus;
+                    color: Theme.on-surface-variant;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    x: Theme.space-md;
+                    height: 100%;
+                }
+
+                input := TextInput {
+                    text <=> root.edited-path;
+                    edited => { root.draft(root.section, root.edited-path); }
+                    enabled: root.enabled;
+                    accessible-label: "File for " + root.label;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    x: Theme.space-md;
+                    width: parent.width - Theme.space-md * 2;
+                    height: 100%;
+                    accepted => { root.commit(root.section, root.edited-path); }
+                }
+            }
+
+            ToolButton {
+                label: "Browse";
+                accessible-text: "Browse file for " + root.label;
+                enabled: root.enabled;
+                clicked => { root.pick(root.section); }
+            }
+
+            ToolButton {
+                label: "Save";
+                accessible-text: "Save route for " + root.label;
+                enabled: root.enabled;
+                clicked => { root.commit(root.section, root.edited-path); }
+            }
+
+            ToolButton {
+                label: "Default";
+                accessible-text: "Use default for " + root.label;
+                enabled: root.enabled;
+                clicked => {
+                    root.edited-path = "";
+                    root.commit(root.section, "");
+                }
+            }
+        }
+
+        if root.notice != "" : HorizontalLayout {
+            width: 100%;
+            padding-left: Theme.card-padding;
+            padding-right: Theme.card-padding;
+            padding-bottom: Theme.card-padding;
+            spacing: Theme.gap-controls;
+            cross-axis-alignment: center;
+
+            Text {
+                text: root.notice;
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-caption;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                min-width: 0;
+                accessible-label: root.notice;
+            }
+
+            ToolButton {
+                label: "Use main config";
+                accessible-text: "Use main config for " + root.label;
+                enabled: root.enabled;
+                clicked => { root.use-main(root.section); }
+            }
+        }
+    }
+}
+
+// One inventory row in the All config files card: mono path, status pill,
+// summary, and the single action for the file's state.
+export component ConfigFileRow inherits Rectangle {
+    in property <string> path;
+    in property <string> status;
+    in property <string> summary;
+    in property <bool> loaded;
+    in property <bool> ignored;
+    in property <bool> loadable;
+    in property <bool> actions_enabled: true;
+    in property <bool> compact: false;
+    callback edit(string);
+    callback load(string);
+    callback ignore(string);
+    callback unignore(string);
+
+    private property <color> status-tint:
+        root.status == "Main config" || root.status == "Included"
+            ? Theme.primary
+            : root.status == "Optional include"
+                ? Theme.primary-container
+                : root.status == "Invalid"
+                    ? Theme.error
+                    : root.status == "Ignored"
+                        ? Theme.secondary
+                        : Theme.surface-container-high;
+    private property <color> status-text:
+        root.status == "Main config" || root.status == "Included"
+            ? Theme.on-primary
+            : root.status == "Optional include"
+                ? Theme.on-primary-container
+                : root.status == "Invalid"
+                    ? Theme.on-error
+                    : root.status == "Ignored"
+                        ? Theme.on-secondary
+                        : Theme.on-surface-variant;
+
+    height: root.compact ? Theme.row-height-md : Theme.row-height-sm;
+    border-radius: root.compact ? Theme.radius-md : Theme.radius-lg;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    HorizontalLayout {
+        padding-left: Theme.card-padding;
+        padding-right: Theme.card-padding;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        if root.compact : Text {
+            text: root.path;
+            color: Theme.on-surface;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-mini;
+            wrap: no-wrap;
+            overflow: elide;
+            width: Theme.config-path-width;
+            vertical-alignment: center;
+        }
+
+        if !root.compact : VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.gap-stack;
+            alignment: start;
+
+            Text {
+                text: root.path;
+                color: Theme.on-surface;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-mini;
+                wrap: no-wrap;
+                overflow: elide;
+                width: 100%;
+            }
+
+            Text {
+                text: root.summary;
+                color: root.status == "Invalid" ? Theme.error : Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-mini;
+                wrap: word-wrap;
+                width: 100%;
+            }
+        }
+
+        if root.compact : Text {
+            text: root.summary;
+            color: root.status == "Invalid" ? Theme.error : Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-mini;
+            wrap: no-wrap;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        Badge {
+            text: root.status;
+            visible: root.status != "";
+            tint: root.status-tint;
+            text-color: root.status-text;
+        }
+
+        ToolButton {
+            label: "Edit";
+            accessible-text: "Edit " + root.path;
+            visible: root.loaded;
+            clicked => { root.edit(root.path); }
+        }
+
+        ToolButton {
+            label: "Load";
+            accessible-text: "Load " + root.path;
+            visible: !root.loaded && !root.ignored && root.loadable;
+            enabled: root.actions_enabled;
+            clicked => { root.load(root.path); }
+        }
+
+        ToolButton {
+            label: "Ignore";
+            accessible-text: "Ignore " + root.path;
+            visible: !root.loaded && !root.ignored;
+            enabled: root.actions_enabled;
+            clicked => { root.ignore(root.path); }
+        }
+
+        ToolButton {
+            label: "Unignore";
+            accessible-text: "Unignore " + root.path;
+            visible: root.ignored;
+            enabled: root.actions_enabled;
+            clicked => { root.unignore(root.path); }
+        }
+    }
+}
+
+export component KeybindRow inherits Rectangle {
+    in property <string> chord;
+    in property <string> action;
+    in property <string> source;
+    in property <bool> conflict;
+    callback open();
+
+    height: Theme.row-height-sm;
+    border-radius: Theme.radius-lg;
+    background: touch.has-hover ? Theme.surface-container-high : Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: root.conflict ? Theme.error : Theme.outline-variant;
+
+    animate background { duration: Theme.motion-fast; }
+
+    HorizontalLayout {
+        width: 100%;
+        padding-left: Theme.row-padding;
+        padding-right: Theme.row-padding;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        VerticalLayout {
+            width: Theme.keybind-column-width;
+            spacing: Theme.gap-stack;
+
+            Text {
+                text: root.chord;
+                color: Theme.on-surface;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-caption;
+                width: 100%;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.source;
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-mini;
+                width: 100%;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: root.action;
+            horizontal-stretch: 1;
+            color: Theme.on-surface;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Badge {
+            text: "Conflict";
+            visible: root.conflict;
+            tint: Theme.error;
+            text-color: Theme.on-primary;
+        }
+
+        Text {
+            text: "›";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-title;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.chord + " · " + root.action;
+    accessible-action-default => { root.open(); }
+}
+
+export component LabeledInput inherits Rectangle {
+    in property <string> label;
+    in property <bool> label_visible: true;
+    in property <bool> editable: true;
+    in-out property <string> text_value;
+    in property <string> placeholder;
+    callback edited(string);
+
+    VerticalLayout {
+        spacing: Theme.gap-stack;
+        alignment: start;
+
+        if root.label_visible : Text {
+            text: root.label;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-mini;
+        }
+
+        Rectangle {
+            height: Theme.control-height;
+            border-radius: Theme.radius-md;
+            background: root.editable ? Theme.surface-container-high : Theme.surface-container;
+            border-width: Theme.stroke-thin;
+            border-color: Theme.outline-variant;
+
+            Text {
+                text: root.placeholder;
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-caption;
+                vertical-alignment: center;
+                x: Theme.row-padding;
+                height: 100%;
+                visible: root.text_value == "" && !input.has-focus;
+                opacity: 0.8;
+            }
+
+            input := TextInput {
+                text <=> root.text_value;
+                accessible-label: root.label;
+                single-line: true;
+                read-only: !root.editable;
+                color: root.editable ? Theme.on-surface : Theme.on-surface-variant;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-caption;
+                vertical-alignment: center;
+                x: Theme.row-padding;
+                width: parent.width - Theme.row-padding * 2;
+                height: 100%;
+                edited => { root.edited(root.text_value); }
+            }
+        }
+    }
+}
+
+// Raw TOML editor: a fixed line-number gutter beside a builtin TextInput, so the caret
+// position is available for current-line emphasis, caret-follow scrolling, and
+// jump-to-line. The gutter, caret band, and text share one mono font and line-height
+// factor, and the gutter tracks the text's vertical scroll.
+export component RawEditor inherits Rectangle {
+    in-out property <string> text_value;
+    in property <bool> read_only;
+    in-out property <int> jump_offset: -1;
+    callback edited(string);
+    callback active-line-changed(int);
+    in property <string> line_numbers: "";
+    in property <int> line_count: 1;
+    in property <int> jump_line: -1;
+    // Highlighted runs supplied by Rust. Empty means no highlight: the input keeps its own
+    // glyphs and caret.
+    in property <[RawToken]> tokens;
+
+    background: Theme.surface-container-lowest;
+    border-radius: Theme.radius-lg;
+    // TextInput has no chrome of its own; mirror the app's field focus outline so the
+    // editor still shows keyboard focus.
+    border-width: text_area.has-focus ? Theme.stroke-thin : 0px;
+    border-color: Theme.primary;
+    clip: true;
+
+    ContextMenuArea {
+        Menu {
+            if !root.read_only : MenuItem {
+                title: "Undo";
+                activated => { text_area.undo(); }
+            }
+
+            if !root.read_only : MenuItem {
+                title: "Redo";
+                activated => { text_area.redo(); }
+            }
+
+            if !root.read_only : MenuSeparator { }
+
+            if !root.read_only : MenuItem {
+                title: "Cut";
+                enabled: text_area.has-selection;
+                activated => { text_area.cut(); }
+            }
+
+            MenuItem {
+                title: "Copy";
+                enabled: text_area.has-selection;
+                activated => { text_area.copy(); }
+            }
+
+            if !root.read_only : MenuItem {
+                title: "Paste";
+                activated => { text_area.paste(); }
+            }
+
+            MenuItem {
+                title: "Select All";
+                enabled: root.text_value != "";
+                activated => { text_area.select-all(); }
+            }
+        }
+    }
+
+    // A 20-line probe with the editor's exact metrics. `preferred-height` is rounded to
+    // whole pixels, so a two-line probe drifts (measured 43/2 = 21.5 px against the
+    // true 21.25); 20 lines keep the rounding error under 0.025 px per line.
+    probe := Text {
+        x: 0;
+        y: 0;
+        opacity: 0;
+        text: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20";
+        font-family: Theme.font-mono;
+        font-size: Theme.font-caption;
+        line-height-factor: Theme.raw-line-height-factor;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    private property <int> probe-lines: 20;
+
+    // Character-advance probe: same mono face and size as the text, so
+    // preferred-width / chars is one character's advance. The digit run and its count
+    // both live in `Theme` (the count is derived from the string), so they cannot drift.
+    advance_probe := Text {
+        x: 0;
+        y: 0;
+        opacity: 0;
+        text: Theme.raw-advance-probe;
+        font-family: Theme.font-mono;
+        font-size: Theme.font-caption;
+        line-height-factor: Theme.raw-line-height-factor;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    private property <length> raw-advance: Math.max(
+        0px,
+        (advance_probe.preferred-width / (Theme.raw-advance-probe-chars * 1px)) * 1px
+    );
+    // Highlighted mode replaces the input's glyphs and caret with the run overlay. The
+    // advance guard keeps the very first frame unhighlighted: before the invisible probe
+    // has been measured every run would otherwise stack at x = 0.
+    private property <bool> highlight-active: root.tokens.length > 0 && root.raw-advance > 0px;
+    private property <length> measured-line-height: Math.max(
+        Theme.font-caption,
+        (probe.preferred-height / (root.probe-lines * 1px)) * 1px
+    );
+    // The whole text is a much longer measuring stick than the probe, so once Rust
+    // supplies `line_count`, `preferred-height / line_count` is the more exact step.
+    // Fall back to the probe while the count is still the default (unpopulated) value.
+    private property <length> content-line-height: (
+        text_area.preferred-height / (root.line_count * 1px)
+    ) * 1px;
+    private property <length> line-height: Math.max(
+        Theme.font-caption,
+        root.line_count > 1 ? root.content-line-height : root.measured-line-height
+    );
+    private property <int> active-line: 0;
+    // The caret's exact content y, used for the band so a rounded probe page never makes
+    // the highlight drift on long files.
+    private property <length> caret-y: 0;
+    // The caret's exact content x, used to draw the caret while the input's own is
+    // transparent.
+    private property <length> caret-x: 0;
+    // Aliased so `changed` can observe the text box height; dotted paths are not valid
+    // change triggers.
+    private property <length> text-box-height: text_area.height;
+    // Same reason: observe the viewport height without a dotted change trigger.
+    private property <length> viewport-height: editor.viewport-height;
+    // A jump requested before the first layout pass cannot scroll yet. Remember it and
+    // apply it once the viewport and the text content both have a height.
+    private property <bool> jump-pending: false;
+    private property <int> pending-jump-offset: -1;
+    private property <int> pending-jump-line: -1;
+
+    // Gutter. `viewport-y` grows downward, so the numbers move up by it in lockstep
+    // with the text. Not focusable and not exposed to assistive technology.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: Theme.raw-gutter-width;
+        height: 100%;
+        clip: true;
+
+        Text {
+            x: 0;
+            y: 0px - editor.viewport-y;
+            width: parent.width - Theme.space-sm;
+            text: root.line_numbers;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            line-height-factor: Theme.raw-line-height-factor;
+            wrap: no-wrap;
+            horizontal-alignment: right;
+            accessible-role: none;
+        }
+
+        Rectangle {
+            x: parent.width - Theme.stroke-thin;
+            width: Theme.stroke-thin;
+            height: 100%;
+            background: Theme.outline-variant;
+        }
+    }
+
+    editor := FlatScrollView {
+        x: Theme.raw-gutter-width;
+        y: 0;
+        width: parent.width - Theme.raw-gutter-width;
+        height: 100%;
+        content-width: Math.max(self.width, text_area.width);
+
+        // Current-line emphasis sits behind the text and spans the content width, so it
+        // stays continuous while long lines scroll sideways.
+        Rectangle {
+            x: 0;
+            y: root.caret-y;
+            width: text_area.width;
+            height: root.line-height;
+            background: Theme.surface-container;
+        }
+
+        text_area := TextInput {
+            x: 0;
+            y: 0;
+            width: Math.max(editor.viewport-width, self.preferred-width + Theme.space-sm);
+            height: Math.max(editor.viewport-height, self.preferred-height + Theme.space-sm);
+            text <=> root.text_value;
+            single-line: false;
+            wrap: no-wrap;
+            read-only: root.read_only;
+            accessible-label: "Raw TOML";
+            // Highlighted mode hides the input's glyphs and draws colored runs above it;
+            // the transparent selection foreground keeps runs from being drawn twice.
+            color: root.highlight-active ? Theme.raw-transparent-ink : Theme.on-surface;
+            selection-background-color: root.highlight-active
+                ? Theme.raw-selection
+                : Theme.primary-container;
+            selection-foreground-color: root.highlight-active
+                ? Theme.raw-transparent-ink
+                : Theme.on-primary-container;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            line-height-factor: Theme.raw-line-height-factor;
+            page-height: editor.viewport-height;
+
+            edited => { root.edited(self.text); }
+
+            cursor-position-changed(pos) => {
+                // Round, not floor: the measured step can be fractions of a pixel off,
+                // and floor would persistently land one line above the caret.
+                root.active-line = Math.round(pos.y / root.line-height);
+                root.caret-y = pos.y;
+                root.caret-x = pos.x;
+                root.follow-caret(pos);
+            }
+        }
+
+        // Colored token runs over the transparent input. Absolute x/y, so they never take
+        // part in the Flickable's content size, and they are not input elements, so the
+        // text input below keeps every pointer event.
+        for token in root.tokens : RawTokenRun {
+            x: token.column * root.raw-advance;
+            y: token.line * root.line-height;
+            text: token.text;
+            color: root.token-color(token.kind);
+            font-family: Theme.font-mono;
+            font-size: Theme.font-caption;
+            line-height-factor: Theme.raw-line-height-factor;
+            wrap: no-wrap;
+            accessible-role: none;
+        }
+
+        // Caret above the run overlay, so the caret's line band never tints it.
+        RawEditorCaret {
+            visible: root.highlight-active && text_area.has-focus;
+            x: root.caret-x;
+            y: root.caret-y;
+            width: Math.max(Theme.stroke-thin, text_area.text-cursor-width);
+            height: root.line-height;
+            background: Theme.raw-caret;
+            accessible-role: none;
+        }
+
+        // IME composition is invisible in a transparent input, so show it beside the caret
+        // instead. Purely visual: no input handling and no layout participation, and it is
+        // clamped to the remaining content width so it cannot run past the editor edge.
+        Rectangle {
+            visible: root.highlight-active && text_area.has-focus
+                && text_area.preedit-text != "";
+            x: root.caret-x;
+            y: root.caret-y + root.line-height;
+            height: root.line-height;
+            width: Math.min(
+                preedit_label.preferred-width + Theme.space-sm * 2,
+                Math.max(0px, text_area.width - root.caret-x)
+            );
+            border-radius: Theme.radius-sm;
+            background: Theme.surface-container-high;
+            border-width: Theme.stroke-thin;
+            border-color: Theme.outline-variant;
+            accessible-role: none;
+
+            preedit_label := Text {
+                x: Theme.space-sm;
+                width: parent.width - Theme.space-sm * 2;
+                height: parent.height;
+                text: text_area.preedit-text;
+                color: Theme.on-surface;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-caption;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // The text input is absolutely positioned (for scrolling), so the Flickable cannot
+    // infer its content height from layout children. Keep it in sync with the text box.
+    init => {
+        editor.set-content-height(root.text-box-height);
+        if (root.jump_offset >= 0 || root.jump_line > 0) {
+            root.request-jump(root.jump_offset, root.jump_line);
+        }
+        // A fresh editor starts at line 0; sync the observable value even when the
+        // previous instance left it at another line.
+        root.active-line-changed(root.active-line);
+    }
+    changed text-box-height => {
+        editor.set-content-height(root.text-box-height);
+        root.apply-pending-jump();
+    }
+    // The viewport and the text content can become measurable in either order; the
+    // pending jump is applied only once both exist, and never re-applied on a later
+    // resize because the pending flag is cleared.
+    changed viewport-height => { root.apply-pending-jump(); }
+
+    // Map a token kind to its ink. Chrome-matched kinds (`plain`, `comment`, and unknown
+    // kinds) take the palette-derived roles as they are; only the fixed syntax hues are
+    // adapted to a light editor well by `Theme.raw-ink`.
+    pure function token-color(kind: string) -> color {
+        if (kind == "comment") {
+            return Theme.raw-comment;
+        }
+        if (kind != "header" && kind != "key" && kind != "operator" && kind != "string"
+            && kind != "number" && kind != "bool" && kind != "date") {
+            return Theme.raw-plain;
+        }
+        let base = kind == "header" ? Theme.raw-header
+            : kind == "key" ? Theme.raw-key
+            : kind == "operator" ? Theme.raw-operator
+            : kind == "string" ? Theme.raw-string
+            : kind == "number" ? Theme.raw-number
+            : kind == "bool" ? Theme.raw-bool
+            : Theme.raw-date;
+        return Theme.raw-ink(base);
+    }
+
+    // Keep the caret inside the viewport with a small margin, as the old std TextEdit
+    // did. Both scroll setters clamp against the scrollable range.
+    function follow-caret(pos: Point) {
+        let margin = Theme.space-sm;
+        let top = pos.y - margin;
+        let bottom = pos.y + root.line-height + margin;
+        if (top < editor.viewport-y) {
+            editor.scroll-to(0px - top);
+        } else if (bottom > editor.viewport-y + editor.viewport-height) {
+            editor.scroll-to(0px - (bottom - editor.viewport-height));
+        }
+
+        let left = pos.x - margin;
+        let right = pos.x + text_area.text-cursor-width + margin;
+        if (left < editor.viewport-x) {
+            editor.scroll-x-to(0px - left);
+        } else if (right > editor.viewport-x + editor.viewport-width) {
+            editor.scroll-x-to(0px - (right - editor.viewport-width));
+        }
+    }
+
+    // Put the jumped-to line one third down the viewport rather than flush at its top.
+    // Line 1 clamps to the top instead.
+    function jump-to-line(line: int) {
+        let target = line * root.line-height - editor.viewport-height / 3;
+        editor.scroll-to(0px - Math.max(0px, target));
+    }
+
+    function apply-jump(offset: int, line: int) {
+        if (offset >= 0) {
+            text_area.set-selection-offsets(offset, offset);
+        }
+        if (line > 0) {
+            root.active-line = line - 1;
+            root.caret-y = root.active-line * root.line-height;
+            root.jump-to-line(root.active-line);
+        }
+    }
+
+    // Apply now when the editor is laid out, otherwise remember the target for the
+    // first moment both the viewport and the text content have a height.
+    function request-jump(offset: int, line: int) {
+        root.pending-jump-offset = offset;
+        root.pending-jump-line = line;
+        if (root.viewport-height > 0px && root.text-box-height > 0px) {
+            root.jump-pending = false;
+            root.apply-jump(offset, line);
+        } else {
+            root.jump-pending = true;
+        }
+    }
+
+    function apply-pending-jump() {
+        if (!root.jump-pending || root.viewport-height <= 0px || root.text-box-height <= 0px) {
+            return;
+        }
+        // Refresh the scroll range first; the viewport and content can become
+        // measurable in either order. This changes only the scroll range, never the
+        // viewport, so it cannot re-enter this handler.
+        editor.set-content-height(root.text-box-height);
+        let offset = root.pending-jump-offset;
+        let line = root.pending-jump-line;
+        root.jump-pending = false;
+        root.pending-jump-offset = -1;
+        root.pending-jump-line = -1;
+        root.apply-jump(offset, line);
+    }
+
+    changed jump_offset => {
+        if (root.jump_offset >= 0) {
+            root.request-jump(root.jump_offset, root.jump_line);
+        } else if (root.jump_line <= 0) {
+            root.jump-pending = false;
+            root.pending-jump-offset = -1;
+            root.pending-jump-line = -1;
+        }
+    }
+
+    changed jump_line => {
+        if (root.jump_line > 0) {
+            root.request-jump(root.jump_offset, root.jump_line);
+        } else if (root.jump_offset < 0) {
+            root.jump-pending = false;
+            root.pending-jump-offset = -1;
+            root.pending-jump-line = -1;
+        }
+    }
+
+    // External replacement (file switch, reload, diagnostics jump) happens while the
+    // input is unfocused; a focused input means the caret callback owns the band, so
+    // typing never resets it.
+    changed text_value => {
+        if (!text_area.has-focus) {
+            root.active-line = root.jump_line > 0 ? root.jump_line - 1 : 0;
+            root.caret-y = root.active-line * root.line-height;
+            root.caret-x = 0;
+        }
+    }
+
+    changed active-line => { root.active-line-changed(root.active-line); }
+}
+
+export component RawFileRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: Theme.row-height-xs;
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.primary : (touch.has-hover ? Theme.hover : transparent);
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.on-primary : Theme.on-surface;
+        font-family: Theme.font-mono;
+        font-size: Theme.font-mini;
+        vertical-alignment: center;
+        x: Theme.row-padding;
+        width: parent.width - Theme.row-padding * 2;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component ActionRow inherits Rectangle {
+    in property <string> name;
+    in property <string> usage;
+    in property <string> description;
+    callback clicked();
+
+    height: Theme.row-height-md;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.surface-container-high : Theme.surface-container;
+
+    VerticalLayout {
+        width: 100%;
+        padding-left: Theme.row-padding;
+        padding-right: Theme.row-padding;
+        spacing: Theme.gap-stack;
+        alignment: center;
+
+        HorizontalLayout {
+            width: 100%;
+            spacing: Theme.gap-controls;
+            cross-axis-alignment: center;
+
+            Text {
+                text: root.name;
+                color: Theme.on-surface;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-caption;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.usage;
+                visible: root.usage != "";
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-mini;
+                width: 40%;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: root.description;
+            visible: root.description != "";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-mini;
+            width: 100%;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.usage != "" ? root.name + " " + root.usage : root.name;
+    accessible-action-default => { root.clicked(); }
+}
+
+// One argument of a catalog action: a label plus an enum dropdown or free-text field.
+export component ActionArgRow inherits Rectangle {
+    in property <int> index;
+    in property <string> name;
+    in property <string> label;
+    in property <string> value;
+    in property <string> placeholder;
+    in property <bool> required;
+    in property <[string]> options;
+    in property <bool> name_mode;
+
+    callback edited(int, string);
+    callback selected(int, string);
+    callback toggle_name_mode();
+
+    private property <string> accessibility_label: root.required
+        ? root.label + " (required)"
+        : root.label;
+    private property <int> current_index: -1;
+
+    height: Theme.control-height + Theme.gap-stack;
+    background: transparent;
+
+    for option[i] in root.options : Rectangle {
+        init => {
+            if (root.value != "" && option == root.value) {
+                root.current_index = i;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.required ? root.label + " *" : root.label;
+            color: Theme.on-surface;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            width: Theme.action-arg-label-width;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.options.length > 0 : Rectangle {
+            horizontal-stretch: 1;
+            height: Theme.control-height;
+
+            EnumSelect {
+                width: 100%;
+                value: root.value;
+                values: root.options;
+                label: root.accessibility_label;
+                allow_single_step: true;
+                selected(value) => { root.selected(root.index, value); }
+                selected-index(i) => { root.current_index = i; }
+                step(delta) => {
+                    if (root.options.length > 0) {
+                        let cached = root.current_index;
+                        let index = (cached >= 0
+                            && cached < root.options.length
+                            && root.options[cached] == root.value)
+                            ? cached
+                            : (delta < 0 ? root.options.length : -1);
+                        let next = Math.mod(index + delta + root.options.length, root.options.length);
+                        root.current_index = next;
+                        root.selected(root.index, root.options[next]);
+                    }
+                }
+            }
+        }
+
+        if root.options.length == 0 : LabeledInput {
+            horizontal-stretch: 1;
+            label: root.accessibility_label;
+            label_visible: false;
+            text_value: root.value;
+            placeholder: root.placeholder;
+            edited(value) => { root.edited(root.index, value); }
+        }
+
+        if root.name == "workspace" : ToolButton {
+            label: "Name";
+            active: root.name_mode;
+            accessible-text: root.name_mode
+                ? "Stop using --name for " + root.label
+                : "Use --name for " + root.label;
+            clicked => { root.toggle_name_mode(); }
+        }
+
+        if !root.required && root.value != "" : ToolButton {
+            label: "Clear";
+            accessible-text: "Clear " + root.label;
+            clicked => {
+                root.current_index = -1;
+                root.selected(root.index, "");
+            }
+        }
+    }
+}
+
+export component RuleRow inherits Rectangle {
+    in property <int> index;
+    in property <string> number;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> active;
+    callback clicked();
+
+    height: Theme.row-height-sm;
+    border-radius: Theme.radius-lg;
+    background: root.active ? Theme.surface-container-high : Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: root.active ? Theme.primary : Theme.outline-variant;
+
+    HorizontalLayout {
+        width: 100%;
+        padding-left: Theme.row-padding;
+        padding-right: Theme.row-padding;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.number;
+            color: root.active ? Theme.primary : Theme.on-surface-variant;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-mini;
+            width: Theme.rule-index-width;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+
+        VerticalLayout {
+            spacing: Theme.gap-stack;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.title;
+                color: Theme.on-surface;
+                font-family: Theme.font-family;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                overflow: elide;
+                width: 100%;
+            }
+
+            Text {
+                text: root.subtitle;
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-mini;
+                overflow: elide;
+                width: 100%;
+            }
+        }
+
+        Text {
+            text: "›";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-title;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
+}
+
+component ListRow inherits Rectangle {
+    in-out property <string> text_value;
+    in property <string> committed_text;
+    in property <int> index;
+    callback edited(int, string);
+    callback removed(int);
+
+    height: Theme.control-height;
+    background: transparent;
+
+    HorizontalLayout {
+        width: 100%;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            height: Theme.control-height;
+            border-radius: Theme.radius-md;
+            background: input.has-focus
+                ? Theme.surface-container
+                : Theme.surface-container-lowest;
+            border-width: Theme.stroke-thin;
+            border-color: input.has-focus ? Theme.primary : Theme.outline-variant;
+
+            input := TextInput {
+                text <=> root.text_value;
+                accessible-label: "List item " + (root.index + 1);
+                single-line: true;
+                color: Theme.on-surface;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-caption;
+                vertical-alignment: center;
+                x: Theme.row-padding;
+                width: parent.width - Theme.row-padding * 2;
+                height: 100%;
+                accepted => {
+                    if (root.text_value != root.committed_text) {
+                        root.edited(root.index, root.text_value);
+                    }
+                }
+                changed has-focus => {
+                    if (!self.has-focus && root.text_value != root.committed_text) {
+                        root.edited(root.index, root.text_value);
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: Theme.icon-button;
+            height: Theme.icon-button;
+            border-radius: Theme.radius-md;
+            background: del.has-hover ? Theme.hover : transparent;
+
+            Text {
+                text: "×";
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-title;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+
+            del := TouchArea {
+                mouse-cursor: pointer;
+                accessible-role: button;
+                accessible-label: "Remove item " + (root.index + 1);
+                accessible-action-default => { root.removed(root.index); }
+                clicked => { root.removed(root.index); }
+            }
+        }
+    }
+}
+
+component ListControl inherits Rectangle {
+    in property <[string]> items;
+    in property <bool> pickable: false;
+    callback edit(int, string);
+    callback add(string);
+    callback remove(int);
+    callback pick();
+
+    private property <string> new_item;
+
+    pure function can-add() -> bool {
+        return !root.new_item.replace-all(" ", "").is-empty;
+    }
+
+    height: root.items.length == 0
+        ? Theme.control-height * 2 + Theme.gap-list
+        : root.items.length * (Theme.control-height + Theme.gap-list) + Theme.control-height + Theme.gap-list;
+
+    VerticalLayout {
+        width: 100%;
+        spacing: Theme.gap-list;
+
+        if root.items.length == 0 : Text {
+            text: "No items";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            vertical-alignment: center;
+            height: Theme.control-height;
+        }
+
+        for item[index] in root.items : ListRow {
+            text_value: item;
+            committed_text: item;
+            index: index;
+            edited(i, value) => { root.edit(i, value); }
+            removed(i) => { root.remove(i); }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap-controls;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.control-height;
+                border-radius: Theme.radius-md;
+                background: new_input.has-focus
+                    ? Theme.surface-container
+                    : Theme.surface-container-lowest;
+                border-width: Theme.stroke-thin;
+                border-color: new_input.has-focus ? Theme.primary : Theme.outline-variant;
+
+                Text {
+                    text: "Add item…";
+                    color: Theme.on-surface-variant;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    x: Theme.row-padding;
+                    height: 100%;
+                    visible: root.new_item == "" && !new_input.has-focus;
+                    opacity: 0.8;
+                }
+
+                new_input := TextInput {
+                    text <=> root.new_item;
+                    accessible-label: "New list item";
+                    single-line: true;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    x: Theme.row-padding;
+                    width: parent.width - Theme.row-padding * 2;
+                    height: 100%;
+                    accepted => {
+                        if (root.can-add()) {
+                            root.add(root.new_item);
+                            root.new_item = "";
+                        }
+                    }
+                }
+            }
+
+            ToolButton {
+                label: "Add";
+                enabled: root.can-add();
+                clicked => {
+                    if (root.can-add()) {
+                        root.add(root.new_item);
+                        root.new_item = "";
+                    }
+                }
+            }
+
+            if root.pickable : ToolButton {
+                label: "Pick app…";
+                clicked => { root.pick(); }
+            }
+        }
+    }
+}
+
+// Three-mode editor for [output.<name>].workspaces. Umbriel maps the mode to the TOML
+// value: "Dynamic" is its sentinel, "Fixed count" an anonymous integer, and "Named
+// list" a string array, so the mode selects the control that writes the same key.
+component WorkspaceModelControl inherits Rectangle {
+    in property <string> model;
+    in property <[string]> models: ["Dynamic", "Fixed count", "Named list"];
+    in property <float> count;
+    in property <float> count-min: 1;
+    in property <float> count-max: 64;
+    in property <float> count-step: 1;
+    in property <[string]> items;
+    in property <string> row-label;
+    in property <bool> editable: true;
+
+    callback model_selected(string);
+    callback model_stepped(int);
+    callback count_committed(float);
+    callback item_edited(int, string);
+    callback item_added(string);
+    callback item_removed(int);
+
+    // Mirrors ListControl's height so the control's height matches its content.
+    private property <length> items-height: root.items.length == 0
+        ? Theme.control-height * 2 + Theme.gap-list
+        : root.items.length * (Theme.control-height + Theme.gap-list)
+            + Theme.control-height + Theme.gap-list;
+
+    private property <string> hint-text: root.model == "Fixed count"
+        ? "A fixed number of anonymous workspace positions. Umbriel never prunes them."
+        : root.model == "Named list"
+            ? "A fixed named inventory. Names persist while empty. Positions and numeric names are different selectors. Up to 64 names."
+            : root.model == "Invalid value"
+                ? "This value is not a workspace inventory. Pick a model, or fix it in Raw TOML."
+                : "Umbriel keeps an empty workspace at the end and adds another when it fills. Empty anonymous workspaces are pruned.";
+
+    // Mode row, the conditional count or list editor, the wrapped hint, and one gap
+    // between adjacent children. The row reserves this through the entry layout, so
+    // the hint is never clipped.
+    out property <length> editor-height: Theme.control-height
+        + (root.model == "Fixed count" ? Theme.gap-controls + Theme.control-height : 0px)
+        + (root.model == "Named list" ? Theme.gap-controls + root.items-height : 0px)
+        + Theme.gap-controls
+        + hint.preferred-height;
+
+    height: root.editor-height;
+    background: transparent;
+
+    VerticalLayout {
+        width: 100%;
+        spacing: Theme.gap-controls;
+
+        EnumSelect {
+            value: root.model;
+            values: root.models;
+            label: "Workspace model";
+            selected(value) => { if (root.editable) { root.model_selected(value); } }
+            step(delta) => { if (root.editable) { root.model_stepped(delta); } }
+        }
+
+        if root.model == "Fixed count" : NumberSlider {
+            value: root.count;
+            minimum: root.count-min;
+            maximum: root.count-max;
+            step: root.count-step;
+            display: "\{Math.round(root.count)}";
+            label: "Workspace count";
+            range_text: "";
+            value_editable: false;
+            committed(value) => { if (root.editable) { root.count_committed(value); } }
+        }
+
+        if root.model == "Named list" : ListControl {
+            items: root.items;
+            edit(index, value) => { if (root.editable) { root.item_edited(index, value); } }
+            add(value) => { if (root.editable) { root.item_added(value); } }
+            remove(index) => { if (root.editable) { root.item_removed(index); } }
+        }
+
+        hint := Text {
+            text: root.hint-text;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            wrap: word-wrap;
+            width: 100%;
+            accessible-label: root.row-label == ""
+                ? root.hint-text
+                : root.row-label + ": " + root.hint-text;
+        }
+    }
+}
+
+// One flat setting row inside a group panel. The panel owns the border and radius.
+export component SettingEntry inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    // Full prerequisite sentence; empty when the row has no notice.
+    in property <string> notice;
+    // Short requirement name for the title-row badge; empty hides the badge.
+    in property <string> notice_label;
+    in property <string> key;
+    in property <string> path;
+    in property <string> value;
+    in property <string> kind;
+    in property <string> type-name;
+    in property <bool> advanced;
+    in property <bool> show_path;
+    in property <bool> divider;
+    in property <bool> is-default;
+    in property <color> swatch: transparent;
+    in property <bool> editable;
+    in property <bool> allow_pick;
+    in property <bool> dirty;
+    in property <bool> reset_enabled;
+    in property <bool> bool_value;
+    in property <float> number_value;
+    in property <float> number_min;
+    in property <float> number_max;
+    in property <float> number_step;
+    in property <bool> use_slider;
+    // Caller-formatted bounds, e.g. "0–24"; empty hides the badge.
+    in property <string> number_range;
+    in property <string> text_value;
+    in property <int> enum_count;
+    in property <[string]> enum_values;
+    in property <[string]> items;
+
+    callback set_bool(string, bool);
+    callback step_enum(string, int);
+    callback set_enum(string, string);
+    callback set_number(string, float);
+    callback set_text(string, string);
+    callback set_list_item(string, int, string);
+    callback add_list_item(string, string);
+    callback remove_list_item(string, int);
+    callback pick_list(string);
+    callback reset_key(string);
+
+    private property <length> list-height: root.items.length == 0
+        ? Theme.control-height * 2 + Theme.gap-list
+        : root.items.length * (Theme.control-height + Theme.gap-list) + Theme.control-height + Theme.gap-list;
+
+    // List and workspace-model rows put a full-width editor under the label row.
+    private property <bool> inline-editor: root.kind == "list" || root.kind == "workspace-model";
+
+    private property <length> body-height: root.show_path
+        ? Theme.row-height - Theme.card-padding * 2
+        : Theme.control-height + Theme.space-xs;
+
+    private property <length> default-height: root.kind == "list" && root.editable
+        ? Theme.card-padding * 2 + Theme.gap-controls
+            + root.body-height
+            + root.list-height
+        : root.body-height + Theme.card-padding * 2;
+
+    // The workspace-model editor wraps its hint, and a notice adds its own line, so
+    // those rows take the inner layout's height instead of a formula. Badge rows also
+    // use it because the title line may wrap its badges onto a second line.
+    private property <bool> has-notice: root.notice != "";
+
+    private property <bool> has-badges: root.notice_label != ""
+        || root.advanced
+        || root.is_default
+        || (root.editable && root.number_range != "");
+
+    // A wrapped badge line or a control that has to drop below the text makes the
+    // title block taller than the fixed body height.
+    private property <bool> tight: root.width < Theme.text-control-width + Theme.field-width;
+
+    // Only a narrow row with a prerequisite or range badge on the title line needs the
+    // badge line and the control on their own rows; metadata-only badges and ordinary
+    // rows keep the compact single-line layout.
+    private property <bool> stack-title: root.tight
+        && (root.notice_label != "" || (root.editable && root.number_range != ""));
+
+    // Keep the control column at its design width; in a narrow row the flex wraps it
+    // below the text instead of squeezing it.
+    private property <length> control-min-width: root.inline-editor
+        ? Theme.icon-button
+        : !root.editable
+            ? Theme.value-chip-min-width
+            : root.kind == "bool-on" || root.kind == "bool-off"
+                ? Theme.toggle-width
+                : root.kind == "enum"
+                    ? Theme.field-width
+                    : root.kind == "number" && root.use_slider
+                        ? Theme.slider-width + Theme.gap-controls + Theme.slider-value-box-width
+                        : Theme.text-control-width;
+
+    private property <length> title-height: root.has-badges
+        ? Math.max(root.body-height, title-wrap.preferred-height)
+        : root.body-height;
+
+    height: (root.kind == "workspace-model" && root.editable)
+        || root.has-notice
+        || root.has-badges
+        ? entry-layout.preferred-height
+        : root.default-height;
+
+    background: transparent;
+
+    if root.divider : Rectangle {
+        x: Theme.card-padding;
+        y: 0;
+        width: parent.width - Theme.card-padding * 2;
+        height: Theme.stroke-thin;
+        background: Theme.outline-variant;
+    }
+
+    entry-layout := VerticalLayout {
+        width: 100%;
+        padding: Theme.card-padding;
+        spacing: Theme.gap-controls;
+
+            title-wrap := FlexboxLayout {
+                width: 100%;
+                height: root.title-height;
+                flex-wrap: root.stack-title ? wrap : no-wrap;
+                spacing: Theme.gap-panels;
+                spacing-vertical: Theme.gap-controls;
+                alignment: stretch;
+                cross-axis-alignment: center;
+
+                title-column := VerticalLayout {
+                    spacing: Theme.gap-stack;
+                    horizontal-stretch: 1;
+                    min-width: root.stack-title ? parent.width : 0px;
+
+                    if root.stack-title : VerticalLayout {
+                        width: 100%;
+                        spacing: Theme.gap-stack;
+
+                        Text {
+                            text: root.label;
+                            color: Theme.on-surface;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-body;
+                            font-weight: 600;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            width: 100%;
+                        }
+
+                        HorizontalLayout {
+                            width: 100%;
+                            height: root.has-badges ? Theme.badge-height-sm : 0px;
+                            preferred-height: root.has-badges ? Theme.badge-height-sm : 0px;
+                            spacing: Theme.space-sm;
+                            cross-axis-alignment: center;
+
+                            if root.notice_label != "" : Badge {
+                                text: root.notice_label;
+                                height: Theme.badge-height-sm;
+                                tint: Theme.secondary-container;
+                                text-color: Theme.on-secondary-container;
+                                horizontal-stretch: 0;
+                            }
+
+                            if root.advanced : Badge {
+                                text: "Advanced";
+                                height: Theme.badge-height-sm;
+                            }
+
+                            if root.is-default : Badge {
+                                text: "Default";
+                                height: Theme.badge-height-sm;
+                            }
+
+                            if root.editable && root.number_range != "" : Badge {
+                                text: root.number_range;
+                                height: Theme.badge-height-sm;
+                            }
+                        }
+                    }
+
+                    if !root.stack-title : FlexboxLayout {
+                        width: 100%;
+                        spacing: Theme.space-sm;
+                        spacing-vertical: Theme.space-xs;
+                        alignment: stretch;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: root.label;
+                            color: Theme.on-surface;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-body;
+                            font-weight: 600;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            min-width: 0;
+                            horizontal-stretch: 1;
+                        }
+
+                        if root.notice_label != "" : Badge {
+                            text: root.notice_label;
+                            height: Theme.badge-height-sm;
+                            tint: Theme.secondary-container;
+                            text-color: Theme.on-secondary-container;
+                            horizontal-stretch: 0;
+                        }
+
+                        if root.advanced : Badge {
+                            text: "Advanced";
+                            height: Theme.badge-height-sm;
+                        }
+
+                        if root.is-default : Badge {
+                            text: "Default";
+                            height: Theme.badge-height-sm;
+                        }
+
+                        if root.editable && root.number_range != "" : Badge {
+                            text: root.number_range;
+                            height: Theme.badge-height-sm;
+                        }
+                    }
+
+                    Text {
+                        text: root.description;
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-caption;
+                        overflow: elide;
+                        wrap: no-wrap;
+                        min-width: 0;
+                        width: 100%;
+                        // The line is elided, so expose the full text to assistive
+                        // technology; warnings are prepended and must stay readable.
+                        accessible-label: root.description;
+                    }
+
+                    if root.show_path : Text {
+                        text: root.path;
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-mini;
+                        opacity: 0.7;
+                        overflow: elide;
+                        wrap: no-wrap;
+                        min-width: 0;
+                        width: 100%;
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    width: root.stack-title
+                        ? Math.min(root.control-min-width, parent.width)
+                        : self.preferred-width;
+                    spacing: Theme.gap-controls;
+                    alignment: end;
+                    cross-axis-alignment: center;
+
+                    if root.dirty : Badge {
+                        text: "Preview";
+                        tint: Theme.secondary;
+                        text-color: Theme.on-primary;
+                    }
+
+                    if root.reset_enabled : Rectangle {
+                        width: Theme.icon-button;
+                        height: Theme.icon-button;
+                        background: transparent;
+
+                        ResetButton {
+                            label: "Reset " + root.label;
+                            clicked => { root.reset_key(root.key); }
+                        }
+                    }
+
+                    if !root.editable : ValueChip {
+                        text: root.value;
+                        kind: root.kind;
+                        is-default: root.is-default;
+                        swatch: root.swatch;
+                    }
+
+                    if !root.inline-editor && root.editable && (root.kind == "bool-on" || root.kind == "bool-off") : ToggleSwitch {
+                        checked: root.bool_value;
+                        label: root.label;
+                        toggled(value) => { root.set_bool(root.key, value); }
+                    }
+
+                    if !root.inline-editor && root.editable && root.kind == "enum" : EnumSelect {
+                        value: root.value;
+                        values: root.enum_values;
+                        label: root.label;
+                        step(delta) => { root.step_enum(root.key, delta); }
+                        selected(value) => { root.set_enum(root.key, value); }
+                    }
+
+                    if !root.inline-editor && root.editable && root.kind == "number" && root.use_slider : NumberSlider {
+                        value: root.number_value;
+                        minimum: root.number_min;
+                        maximum: root.number_max;
+                        step: root.number_step;
+                        display: root.value;
+                        edit_text: root.text_value;
+                        range_text: root.number_range;
+                        label: root.label;
+                        committed(value) => { root.set_number(root.key, value); }
+                        edited(text) => { root.set_text(root.key, text); }
+                    }
+
+                    if !root.inline-editor && root.editable && (root.kind == "text" || root.kind == "color" || root.kind == "path" || root.kind == "curve" || root.kind == "effect" || root.kind == "action" || (root.kind == "number" && !root.use_slider)) : TextControl {
+                        text_value: root.text_value;
+                        committed_text: root.text_value;
+                        kind: root.kind;
+                        swatch: root.swatch;
+                        label: root.label;
+                        committed(value) => { root.set_text(root.key, value); }
+                    }
+                }
+            }
+
+            Text {
+                text: root.notice;
+                visible: root.notice != "";
+                color: Theme.secondary;
+                font-family: Theme.font-family;
+                font-size: Theme.font-caption;
+                wrap: word-wrap;
+                width: 100%;
+                min-width: 0;
+                accessible-label: root.notice;
+            }
+
+            if root.kind == "list" && root.editable : ListControl {
+                items: root.items;
+                pickable: root.allow_pick;
+                edit(index, value) => { root.set_list_item(root.key, index, value); }
+                add(value) => { root.add_list_item(root.key, value); }
+                remove(index) => { root.remove_list_item(root.key, index); }
+                pick() => { root.pick_list(root.key); }
+            }
+
+            if root.kind == "workspace-model" && root.editable : workspace-model := WorkspaceModelControl {
+                model: root.text_value;
+                models: root.enum_values;
+                count: root.number_value;
+                count-min: root.number_min;
+                count-max: root.number_max;
+                count-step: root.number_step;
+                items: root.items;
+                row-label: root.label;
+                editable: root.editable;
+                model_selected(value) => { root.set_enum(root.key, value); }
+                model_stepped(delta) => { root.step_enum(root.key, delta); }
+                count_committed(value) => { root.set_number(root.key, value); }
+                item_edited(index, value) => { root.set_list_item(root.key, index, value); }
+                item_added(value) => { root.add_list_item(root.key, value); }
+                item_removed(index) => { root.remove_list_item(root.key, index); }
+            }
+        }
+}
+
+export component DiagnosticEntry inherits Rectangle {
+    in property <string> severity;
+    in property <string> message;
+    in property <string> location;
+    callback clicked();
+
+    height: Theme.diagnostic-height;
+    border-radius: Theme.radius-xl;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: root.severity == "error" ? Theme.error : Theme.outline-variant;
+
+    HorizontalLayout {
+        width: 100%;
+        padding: Theme.card-padding;
+        spacing: Theme.gap-panels;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: Theme.space-sm;
+            height: Theme.space-sm;
+            border-radius: Theme.radius-pill;
+            background: root.severity == "error" ? Theme.error : Theme.secondary;
+        }
+
+        VerticalLayout {
+            spacing: Theme.gap-stack;
+            horizontal-stretch: 1;
+
+            Text {
+                text: root.message;
+                color: Theme.on-surface;
+                font-family: Theme.font-family;
+                font-size: Theme.font-body;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: Theme.row-height-xs;
+                width: 100%;
+            }
+
+            Text {
+                text: root.location;
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-mini;
+                visible: root.location != "";
+                overflow: elide;
+                width: 100%;
+            }
+        }
+
+        Badge {
+            text: root.severity;
+            tint: root.severity == "error" ? Theme.error : Theme.surface-container-high;
+            text-color: root.severity == "error" ? Theme.on-primary : Theme.on-surface-variant;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    accessible-role: button;
+    accessible-label: root.message;
+    accessible-description: root.location;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component StatCard inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> detail;
+
+    height: Theme.stat-card-height;
+    border-radius: Theme.radius-xl;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.outline-variant;
+
+    VerticalLayout {
+        padding: Theme.panel-padding;
+        spacing: Theme.gap-stack;
+        alignment: center;
+
+        Text {
+            text: root.title;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-mini;
+            font-weight: 600;
+        }
+
+        Text {
+            text: root.value;
+            color: Theme.on-surface;
+            font-family: Theme.font-family;
+            font-size: Theme.font-title;
+            font-weight: 600;
+            overflow: elide;
+            width: 100%;
+        }
+
+        Text {
+            text: root.detail;
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-mini;
+            overflow: elide;
+            width: 100%;
+        }
+    }
+}

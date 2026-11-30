@@ -1,0 +1,73 @@
+name: Bug report
+description: Report a reproducible problem with Vespera
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Please redact personal paths and config values,
+        and never attach your full real config. Security issues belong in the private
+        Security Advisories, not here.
+  - type: input
+    id: vespera-version
+    attributes:
+      label: Vespera version
+      description: Output of `vespera --version`.
+      placeholder: "vespera 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: umbriel-version
+    attributes:
+      label: Umbriel version and revision
+      description: Output of `umbriel --version`.
+      placeholder: "0.1.0 (2ccaa789a1fd)"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Distribution and session
+      description: Distribution, version, and compositor/session type.
+      placeholder: "Fedora 42, Wayland session"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that shows the problem.
+      placeholder: |
+        1. Run `vespera --config /tmp/vespera-test/config.toml`
+        2. Open section ...
+        3. Change ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: A short `RUST_LOG=debug` excerpt around the failure, with personal data removed.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: config-safety
+    attributes:
+      label: Config safety
+      options:
+        - label: I reproduced this with a temporary config, and I have not attached a full real config.
+          required: true

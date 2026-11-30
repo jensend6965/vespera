@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vespera
+GenericName=Compositor Settings
+Comment=Configure the Umbriel Wayland compositor
+Exec=vespera
+Icon=dev.vespera.Vespera
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=umbriel;wayland;compositor;settings;config;toml;
+StartupWMClass=dev.vespera.Vespera
