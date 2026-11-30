@@ -117,7 +117,13 @@ pub fn schema(binary: &Path) -> Result<SchemaDoc> {
     serde_json::from_slice(&output.stdout).context("could not parse the Umbriel schema JSON")
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// Umbriel reports no scrolling column for a window that is tiled in a non-scrolling
+/// layout, so an absent `column` must never look like the first column.
+fn no_column() -> i64 {
+    -1
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct WindowInfo {
     #[serde(default)]
     pub id: String,
@@ -152,9 +158,44 @@ pub struct WindowInfo {
     #[serde(default)]
     pub maximized_to_edges: bool,
     #[serde(default)]
+    /// Reported by the live listing; a minimized window is always floating, so
+    /// rule matching reads `floating` instead.
+    #[allow(dead_code)]
+    pub minimized: bool,
+    /// Scrolling-strip column, or `-1` when the layout has no client-stable column.
+    #[serde(default = "no_column")]
+    pub column: i64,
+    #[serde(default)]
     pub xwayland: bool,
     #[serde(default)]
     pub urgent: bool,
+}
+
+impl Default for WindowInfo {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            app_id: String::new(),
+            title: String::new(),
+            pid: 0,
+            output: String::new(),
+            workspace: String::new(),
+            xdg_tag: String::new(),
+            content_type: String::new(),
+            parent: String::new(),
+            scratchpad: String::new(),
+            floating: false,
+            focused: false,
+            active: false,
+            pinned: false,
+            maximized: false,
+            maximized_to_edges: false,
+            minimized: false,
+            column: -1,
+            xwayland: false,
+            urgent: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -340,6 +381,16 @@ pub fn actions(binary: &Path) -> Result<Vec<ActionInfo>> {
 pub struct OutputInfo {
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub make: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub serial: String,
+    /// `"make model serial"` when the display reports any EDID identity field,
+    /// else `null`.
+    #[serde(default)]
+    pub config_name: Option<String>,
 }
 
 pub fn outputs(binary: &Path) -> Result<Vec<OutputInfo>> {
@@ -429,6 +480,9 @@ pub struct WorkspaceInfo {
     pub index: i64,
     #[serde(default)]
     pub named: bool,
+    /// Layout name: `scrolling`, `dwindle`, `master`, or `stacking`.
+    #[serde(default)]
+    pub layout: String,
 }
 
 pub fn workspaces(binary: &Path) -> Result<Vec<WorkspaceInfo>> {
@@ -1402,15 +1456,19 @@ mod tests {
         let outputs = [
             OutputInfo {
                 name: "DP-1".to_string(),
+                ..Default::default()
             },
             OutputInfo {
                 name: String::new(),
+                ..Default::default()
             },
             OutputInfo {
                 name: "DP-1".to_string(),
+                ..Default::default()
             },
             OutputInfo {
                 name: "HDMI-A-1".to_string(),
+                ..Default::default()
             },
         ];
         let windows = [
@@ -1437,12 +1495,14 @@ mod tests {
                 name: "code".to_string(),
                 index: 1,
                 named: true,
+                ..Default::default()
             },
             WorkspaceInfo {
                 id: "2".to_string(),
                 name: String::new(),
                 index: 2,
                 named: false,
+                ..Default::default()
             },
         ];
 
@@ -1915,18 +1975,21 @@ mod tests {
                 name: "code".to_string(),
                 index: 1,
                 named: true,
+                ..Default::default()
             },
             WorkspaceInfo {
                 id: "DP-2:2".to_string(),
                 name: String::new(),
                 index: 2,
                 named: false,
+                ..Default::default()
             },
             WorkspaceInfo {
                 id: "DP-2:3".to_string(),
                 name: String::new(),
                 index: 0,
                 named: false,
+                ..Default::default()
             },
         ];
         let arg = ActionArg {
@@ -2051,6 +2114,26 @@ mod tests {
                 &[]
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn outputs_json_accepts_a_null_config_name() {
+        let outputs: Vec<super::OutputInfo> = serde_json::from_str(
+            r#"[
+                {"name":"DP-1","make":"","model":"","serial":"","config_name":null},
+                {"name":"HDMI-A-1","make":"ASUSTek COMPUTER INC","model":"VG30VQL1A",
+                 "serial":"MBLMDW017927","config_name":"ASUSTek COMPUTER INC VG30VQL1A MBLMDW017927"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(outputs[0].config_name, None);
+        assert_eq!(outputs[1].make, "ASUSTek COMPUTER INC");
+        assert_eq!(outputs[1].model, "VG30VQL1A");
+        assert_eq!(outputs[1].serial, "MBLMDW017927");
+        assert_eq!(
+            outputs[1].config_name.as_deref(),
+            Some("ASUSTek COMPUTER INC VG30VQL1A MBLMDW017927")
         );
     }
 

@@ -598,10 +598,48 @@ pub fn parse_keybind_rename(path: &str) -> Option<(String, String)> {
 
 #[derive(Debug, Clone)]
 pub struct KeybindEntry {
+    /// The full TOML key, including any `submap[name],` prefix.
     pub chord: String,
     pub action: String,
     pub source: PathBuf,
-    pub submap: String,
+    /// Keybind layer from the chord prefix, not the table `submap` transition.
+    pub layer: String,
+}
+
+/// Split a `submap[NAME]` layer prefix from a keybind chord key.
+///
+/// Mirrors Umbriel's `takeSubmapPrefix`: the key must start with `submap[`
+/// exactly, the layer is everything up to the first `]` (untrimmed, non-empty),
+/// one optional comma may follow `]`, and the remaining chord must be
+/// non-empty. Anything else is not a prefix, so the full key stays intact for
+/// writes and lookups.
+fn split_keybind_layer(chord: &str) -> Option<(&str, &str)> {
+    let inner = chord.strip_prefix("submap[")?;
+    let close = inner.find(']')?;
+    let layer = &inner[..close];
+    if layer.is_empty() {
+        return None;
+    }
+    let rest = &inner[close + 1..];
+    let rest = rest.strip_prefix(',').unwrap_or(rest);
+    if rest.is_empty() {
+        return None;
+    }
+    Some((layer, rest))
+}
+
+/// The `submap[NAME]` layer of a keybind chord, or an empty string when absent.
+pub fn keybind_layer(chord: &str) -> String {
+    split_keybind_layer(chord)
+        .map(|(layer, _)| layer.to_string())
+        .unwrap_or_default()
+}
+
+/// The chord with any `submap[NAME]` layer prefix removed.
+pub fn keybind_chord_without_layer(chord: &str) -> &str {
+    split_keybind_layer(chord)
+        .map(|(_, rest)| rest)
+        .unwrap_or(chord)
 }
 
 #[derive(Debug, Clone)]
@@ -677,22 +715,14 @@ impl ConfigModel {
         table
             .iter()
             .map(|(chord, value)| {
-                let (action, _table_form, submap) = match value {
-                    Value::String(action) => (action.clone(), false, String::new()),
-                    Value::Table(table) => (
-                        table
-                            .get("action")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        true,
-                        table
-                            .get("submap")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                    ),
-                    _ => (String::new(), false, String::new()),
+                let action = match value {
+                    Value::String(action) => action.clone(),
+                    Value::Table(table) => table
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    _ => String::new(),
                 };
                 let source = sources
                     .get(chord)
@@ -702,7 +732,7 @@ impl ConfigModel {
                     chord: chord.clone(),
                     action,
                     source,
-                    submap,
+                    layer: keybind_layer(chord),
                 }
             })
             .collect()
@@ -1249,5 +1279,76 @@ blur = true
         assert!(!is_output_inventory_key("output.workspaces"));
         assert!(!is_output_inventory_key("output..workspaces"));
         assert!(!is_output_inventory_key("appearance.corner_radius"));
+    }
+
+    #[test]
+    fn keybind_layer_comes_from_the_chord_prefix_not_the_table_transition() {
+        let model = ConfigModel {
+            values: table(
+                r#"
+                [keybinds]
+                "submap[resize],Mod+K" = { action = "spawn kitty", submap = "reset" }
+                "Mod+L" = "spawn foot"
+                "Mod+T" = { action = "spawn term", submap = "reset" }
+                " submap [ moved ] , Mod+J" = "spawn spaces"
+                "submap[broken,Mod+M" = "spawn broken"
+                "#,
+            ),
+            ..ConfigModel::default()
+        };
+        let entries = model.keybind_entries();
+        let entry = |chord: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.chord == chord)
+                .expect("entry exists")
+        };
+
+        let prefixed = entry("submap[resize],Mod+K");
+        assert_eq!(prefixed.layer, "resize");
+        assert_eq!(prefixed.chord, "submap[resize],Mod+K");
+
+        let bare = entry("Mod+L");
+        assert!(bare.layer.is_empty());
+
+        // The table `submap` field is a transition and never supplies a layer.
+        assert!(entry("Mod+T").layer.is_empty());
+
+        // Umbriel requires `submap[` exactly: leading or interior whitespace is not a prefix.
+        assert!(entry(" submap [ moved ] , Mod+J").layer.is_empty());
+        // A missing `]` is not a prefix.
+        assert!(entry("submap[broken,Mod+M").layer.is_empty());
+    }
+
+    #[test]
+    fn keybind_layer_prefix_is_parsed_like_umbriel() {
+        // Strict prefix: no leading whitespace, layer untrimmed, optional comma.
+        assert_eq!(keybind_layer("submap[resize],Mod+K"), "resize");
+        assert_eq!(keybind_layer("submap[resize]Mod+K"), "resize");
+        assert_eq!(keybind_layer("submap[ resize ],Mod+K"), " resize ");
+        assert_eq!(keybind_chord_without_layer("submap[resize],Mod+K"), "Mod+K");
+        assert_eq!(keybind_chord_without_layer("submap[resize]Mod+K"), "Mod+K");
+
+        // A space after the comma is not trimmed from the remaining chord, but the
+        // prefix is still taken exactly as Umbriel does.
+        assert_eq!(keybind_layer("submap[resize], Mod+K"), "resize");
+        assert_eq!(
+            keybind_chord_without_layer("submap[resize], Mod+K"),
+            " Mod+K"
+        );
+
+        // Anything else is not a prefix, and the full key is kept.
+        for chord in [
+            " submap[resize],Mod+K",
+            "submap [resize],Mod+K",
+            "submap[],Mod+K",
+            "submap[resize],",
+            "submap[resize]",
+            "submap[resize,Mod+K",
+            "submapx[resize],Mod+K",
+        ] {
+            assert_eq!(keybind_layer(chord), "", "{chord}");
+            assert_eq!(keybind_chord_without_layer(chord), chord, "{chord}");
+        }
     }
 }

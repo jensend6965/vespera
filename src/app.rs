@@ -220,6 +220,8 @@ struct Snapshot {
     keybind_detail_source: String,
     keybind_detail_submap: String,
     keybind_detail_hint: String,
+    keybind_conflict_count: i32,
+    keybind_conflict_detail: String,
     keybind_editor_open: bool,
     keybind_editor_is_new: bool,
     keybind_editor_is_rename: bool,
@@ -3621,6 +3623,8 @@ impl App {
         ui.set_keybind_detail_source(SharedString::from(snapshot.keybind_detail_source));
         ui.set_keybind_detail_submap(SharedString::from(snapshot.keybind_detail_submap));
         ui.set_keybind_detail_hint(SharedString::from(snapshot.keybind_detail_hint));
+        ui.set_keybind_conflict_count(snapshot.keybind_conflict_count);
+        ui.set_keybind_conflict_detail(SharedString::from(snapshot.keybind_conflict_detail));
         ui.set_keybind_editor_open(snapshot.keybind_editor_open);
         ui.set_keybind_editor_is_new(snapshot.keybind_editor_is_new);
         ui.set_keybind_editor_is_rename(snapshot.keybind_editor_is_rename);
@@ -3718,6 +3722,11 @@ impl App {
         let keybind_detail =
             keybind_detail_summary(&keybind_rows, state.selected_keybind.as_deref());
         let keybind_detail_open = keybind_detail_visible(&state);
+        let keybind_conflict = if keybind_detail_open {
+            keybind_conflict_details(&keybind_rows, &keybind_detail, &state.config.mod_key())
+        } else {
+            KeybindConflictDetail::default()
+        };
         let keybind_breadcrumb = keybind_breadcrumb(&state);
         let keybind_query = state.keybind_query.clone();
         let actions = if keybinds_visible {
@@ -4138,8 +4147,10 @@ impl App {
             keybind_detail_chord: keybind_detail.chord,
             keybind_detail_action: keybind_detail.action,
             keybind_detail_source: keybind_detail.source,
-            keybind_detail_submap: keybind_detail.submap,
+            keybind_detail_submap: keybind_detail.layer,
             keybind_detail_hint,
+            keybind_conflict_count: keybind_conflict.count,
+            keybind_conflict_detail: keybind_conflict.detail,
             keybind_editor_open,
             keybind_editor_is_new,
             keybind_editor_is_rename,
@@ -4755,23 +4766,37 @@ fn keybind_chord_conflict(state: &State, chord: &str, ignore: Option<&str>) -> (
         .iter()
         .find(|item| item.chord.as_str() == chord && ignore != Some(item.chord.as_str()))
     {
+        let source = if item.source.as_str() == "pending" {
+            "this unsaved change".to_string()
+        } else {
+            item.source.to_string()
+        };
+        let location = if item.submap.is_empty() {
+            source
+        } else {
+            format!("{source} (submap “{}”)", item.submap)
+        };
         let message = if ignore.is_some() {
             format!(
-                "{chord} is already bound to “{}”. Choose a different chord.",
+                "{chord} is already bound to “{}” in {location}. Choose a different chord.",
                 item.action
             )
         } else {
             format!(
-                "{chord} is already bound to “{}”. Select it in the list and use Change action.",
+                "{chord} is already bound to “{}” in {location}. Select it in the list and use Change action.",
                 item.action
             )
         };
         return (message, true);
     }
     let mod_key = state.config.mod_key();
+    let layer = config::keybind_layer(chord);
     let normalized = normalize_chord(chord, &mod_key);
     if let Some(item) = items.iter().find(|item| {
-        ignore != Some(item.chord.as_str()) && normalize_chord(&item.chord, &mod_key) == normalized
+        ignore != Some(item.chord.as_str())
+            && config::keybind_layer(&item.chord) == layer
+            && normalized.is_some()
+            && normalize_chord(&item.chord, &mod_key).as_ref() == normalized.as_ref()
     }) {
         let verb = if ignore.is_some() {
             "Renaming to it"
@@ -4982,16 +5007,6 @@ fn keybind_value_action(value: &Value) -> Option<String> {
         Value::String(action) => Some(action.clone()),
         Value::Table(table) => table
             .get("action")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        _ => None,
-    }
-}
-
-fn keybind_value_submap(value: &Value) -> Option<String> {
-    match value {
-        Value::Table(table) => table
-            .get("submap")
             .and_then(Value::as_str)
             .map(str::to_string),
         _ => None,
@@ -5640,7 +5655,7 @@ fn keybind_detail_hint(state: &State) -> String {
 
 struct KeybindRow {
     item: KeybindItem,
-    submap: String,
+    layer: String,
 }
 
 fn build_keybind_rows(state: &State) -> Vec<KeybindRow> {
@@ -5648,7 +5663,7 @@ fn build_keybind_rows(state: &State) -> Vec<KeybindRow> {
     for entry in state.config.keybind_entries() {
         entries.insert(
             entry.chord,
-            (entry.action, shorten_path(&entry.source), entry.submap),
+            (entry.action, shorten_path(&entry.source), entry.layer),
         );
     }
     for (path, value) in state.edits.pending() {
@@ -5656,61 +5671,70 @@ fn build_keybind_rows(state: &State) -> Vec<KeybindRow> {
             if let Some(action) = value.as_ref().and_then(Value::as_str) {
                 entries.insert(
                     chord.to_string(),
-                    (action.to_string(), "pending".to_string(), String::new()),
+                    (
+                        action.to_string(),
+                        "pending".to_string(),
+                        config::keybind_layer(chord),
+                    ),
                 );
             }
         } else if let Some(chord) = path.strip_prefix(config::KEYBIND_DELETE_PREFIX) {
             entries.remove(chord);
         } else if let Some((from, to)) = config::parse_keybind_rename(path) {
-            let Some((old_action, _, old_submap)) = entries.remove(&from) else {
+            let Some((old_action, _, _)) = entries.remove(&from) else {
                 continue;
             };
             let action = value
                 .as_ref()
                 .and_then(keybind_value_action)
                 .unwrap_or(old_action);
-            let submap = value
-                .as_ref()
-                .and_then(keybind_value_submap)
-                .unwrap_or(old_submap);
-            entries.insert(to, (action, "pending".to_string(), submap));
+            entries.insert(
+                to.clone(),
+                (action, "pending".to_string(), config::keybind_layer(&to)),
+            );
         } else if let Some(chord) = path.strip_prefix(config::KEYBIND_TABLE_PREFIX)
             && let Some(Value::Table(table)) = value.as_ref()
             && let Some(action) = table.get("action").and_then(Value::as_str)
         {
-            let submap = table
-                .get("submap")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
             entries.insert(
                 chord.to_string(),
-                (action.to_string(), "pending".to_string(), submap),
+                (
+                    action.to_string(),
+                    "pending".to_string(),
+                    config::keybind_layer(chord),
+                ),
             );
         }
     }
 
     let mod_key = state.config.mod_key();
-    let mut conflicts: HashMap<String, usize> = HashMap::new();
-    for (chord, (_, _, submap)) in &entries {
-        let normalized = format!("{submap}::{}", normalize_chord(chord, &mod_key));
-        *conflicts.entry(normalized).or_default() += 1;
+    let mut conflicts: HashMap<(String, String), usize> = HashMap::new();
+    for (chord, (_, _, layer)) in &entries {
+        // An unparsable spaced chord is not a binding upstream, so it never
+        // shares a normalized key with another row.
+        if let Some(normalized) = normalize_chord(chord, &mod_key) {
+            *conflicts.entry((layer.clone(), normalized)).or_default() += 1;
+        }
     }
 
     entries
         .into_iter()
-        .map(|(chord, (action, source, submap))| {
-            let normalized = format!("{submap}::{}", normalize_chord(&chord, &mod_key));
+        .map(|(chord, (action, source, layer))| {
+            let normalized = normalize_chord(&chord, &mod_key);
             let active = state.selected_keybind.as_deref() == Some(chord.as_str());
             let item = KeybindItem {
                 chord: SharedString::from(chord),
                 action: SharedString::from(action),
                 source: SharedString::from(source),
-                submap: SharedString::from(submap.as_str()),
-                conflict: conflicts.get(&normalized).is_some_and(|count| *count > 1),
+                submap: SharedString::from(layer.as_str()),
+                conflict: normalized.is_some_and(|normalized| {
+                    conflicts
+                        .get(&(layer.clone(), normalized))
+                        .is_some_and(|count| *count > 1)
+                }),
                 active,
             };
-            KeybindRow { item, submap }
+            KeybindRow { item, layer }
         })
         .collect()
 }
@@ -5723,7 +5747,7 @@ fn build_keybind_items(state: &State) -> Vec<KeybindItem> {
 }
 
 /// Case-insensitive substring match over the chord, action, source file, and
-/// submap. An empty query matches every binding.
+/// layer. An empty query matches every binding.
 fn keybind_row_matches(row: &KeybindRow, query: &str) -> bool {
     if query.is_empty() {
         return true;
@@ -5731,7 +5755,7 @@ fn keybind_row_matches(row: &KeybindRow, query: &str) -> bool {
     row.item.chord.as_str().to_lowercase().contains(query)
         || row.item.action.as_str().to_lowercase().contains(query)
         || row.item.source.as_str().to_lowercase().contains(query)
-        || row.submap.to_lowercase().contains(query)
+        || row.layer.to_lowercase().contains(query)
 }
 
 fn filter_keybind_rows(rows: &[KeybindRow], query: &str) -> Vec<KeybindItem> {
@@ -5770,7 +5794,7 @@ struct KeybindDetailSummary {
     chord: String,
     action: String,
     source: String,
-    submap: String,
+    layer: String,
 }
 
 fn keybind_detail_summary(rows: &[KeybindRow], selected: Option<&str>) -> KeybindDetailSummary {
@@ -5784,7 +5808,73 @@ fn keybind_detail_summary(rows: &[KeybindRow], selected: Option<&str>) -> Keybin
         chord: row.item.chord.as_str().to_string(),
         action: row.item.action.as_str().to_string(),
         source: row.item.source.as_str().to_string(),
-        submap: row.item.submap.as_str().to_string(),
+        layer: row.layer.clone(),
+    }
+}
+
+/// Conflicts for the selected binding: other bindings in the same layer whose
+/// chord normalizes to the same value, one `chord · layer · source · action`
+/// line each. Empty when nothing is selected or nothing conflicts.
+///
+/// `build_keybind_rows` collapses rows into a `BTreeMap` keyed by the raw chord
+/// before this runs, so an exact duplicate across files leaves only one row and
+/// cannot appear as a peer. Pending renames replace their source entry the same
+/// way; distinct keys that normalize equally remain visible.
+#[derive(Default)]
+struct KeybindConflictDetail {
+    count: i32,
+    detail: String,
+}
+
+fn keybind_conflict_details(
+    rows: &[KeybindRow],
+    selected: &KeybindDetailSummary,
+    mod_key: &str,
+) -> KeybindConflictDetail {
+    if selected.chord.is_empty() {
+        return KeybindConflictDetail::default();
+    }
+    let Some(normalized) = normalize_chord(&selected.chord, mod_key) else {
+        return KeybindConflictDetail::default();
+    };
+    let mut peers: Vec<&KeybindRow> = rows
+        .iter()
+        .filter(|row| {
+            // The same chord in another layer is a different binding, matching
+            // the row conflict badge. Peers share the layer and normalized chord.
+            row.layer == selected.layer
+                && normalize_chord(row.item.chord.as_str(), mod_key).as_ref() == Some(&normalized)
+                && !(row.item.chord.as_str() == selected.chord
+                    && row.item.source.as_str() == selected.source)
+        })
+        .collect();
+    peers.sort_by(|a, b| {
+        a.item
+            .chord
+            .as_str()
+            .cmp(b.item.chord.as_str())
+            .then_with(|| a.layer.cmp(&b.layer))
+            .then_with(|| a.item.source.as_str().cmp(b.item.source.as_str()))
+    });
+    let lines: Vec<String> = peers
+        .iter()
+        .map(|row| {
+            format!(
+                "{} · {} · {} · {}",
+                row.item.chord.as_str(),
+                if row.layer.is_empty() {
+                    "-"
+                } else {
+                    row.layer.as_str()
+                },
+                row.item.source.as_str(),
+                row.item.action.as_str()
+            )
+        })
+        .collect();
+    KeybindConflictDetail {
+        count: lines.len() as i32,
+        detail: lines.join("\n"),
     }
 }
 
@@ -5918,24 +6008,47 @@ fn chord_from_event(text: &str, alt: bool, ctrl: bool, shift: bool, meta: bool) 
     ChordResult::Chord(parts.join("+"))
 }
 
-fn normalize_chord(chord: &str, mod_key: &str) -> String {
+/// Normalize a chord for duplicate detection the way Umbriel parses keybinds:
+/// modifier aliases fold, keysyms lowercase, and the `submap[NAME]` layer is
+/// stripped.
+///
+/// Umbriel splits on `+` without trimming tokens and rejects empty tokens, so a
+/// spaced chord such as `Super + K` never parses. It also rejects a non-modifier
+/// before the final token. Those return `None` so an invalid chord can never
+/// normalize equal to a valid one.
+fn normalize_chord(chord: &str, mod_key: &str) -> Option<String> {
+    let chord = config::keybind_chord_without_layer(chord);
     let mut modifiers = Vec::new();
     let mut key = String::new();
-    for part in chord.split('+') {
-        let part = part.trim().to_ascii_lowercase();
-        match part.as_str() {
-            "" => {}
+    let last = chord.split('+').count().saturating_sub(1);
+    for (index, part) in chord.split('+').enumerate() {
+        if part.trim() != part || part.is_empty() {
+            return None;
+        }
+        let modifier = part.to_ascii_lowercase();
+        match modifier.as_str() {
             "mod" => modifiers.push(mod_key.to_ascii_lowercase()),
-            "super" | "logo" | "meta" => modifiers.push("super".to_string()),
+            // Umbriel accepts `super`, `logo`, and `win`; `meta` is not an alias.
+            "super" | "logo" | "win" => modifiers.push("super".to_string()),
             "ctrl" | "control" => modifiers.push("ctrl".to_string()),
             "alt" => modifiers.push("alt".to_string()),
             "shift" => modifiers.push("shift".to_string()),
-            other => key = other.to_string(),
+            // Umbriel folds every token but the last into the modifier state and
+            // rejects the chord when one is not a modifier, so only the final
+            // token may be the key. An earlier unknown token makes the chord
+            // invalid rather than a key that collides with a valid binding.
+            _ if index == last => {
+                // Umbriel parses keysyms case-insensitively and stores the
+                // lowered keysym, so `K` and `k` are the same binding. Wheel and
+                // mouse names are lowered upstream too.
+                key = modifier;
+            }
+            _ => return None,
         }
     }
     modifiers.sort();
     modifiers.dedup();
-    format!("{}+{key}", modifiers.join("+"))
+    Some(format!("{}+{key}", modifiers.join("+")))
 }
 
 fn build_action_items(state: &State) -> Vec<ActionItem> {
@@ -6250,12 +6363,22 @@ fn field_text(option: &OptionDef, value: Option<&Value>) -> (String, bool) {
 fn match_text(kind: &str, rule: &Value, state: &State) -> String {
     match kind {
         "window_rule" => {
+            let workspace = WorkspaceRuleContext::new(
+                &state.live_workspaces,
+                &state.live_windows,
+                &state.live_outputs,
+            );
             let count = state
                 .live_windows
                 .iter()
-                .filter(|window| window_rule_matches(rule, window))
+                .filter(|window| window_rule_matches(rule, window, &workspace))
                 .count();
-            format!("{count} window{}", if count == 1 { "" } else { "s" })
+            let mut text = format!("{count} window{}", if count == 1 { "" } else { "s" });
+            if let Some(note) = unevaluated_window_selector_note(rule) {
+                text.push_str(" · ");
+                text.push_str(&note);
+            }
+            text
         }
         "layer_rule" => {
             let count = state
@@ -6263,7 +6386,12 @@ fn match_text(kind: &str, rule: &Value, state: &State) -> String {
                 .iter()
                 .filter(|layer| layer.mapped && layer_rule_matches(rule, layer))
                 .count();
-            format!("{count} layer{}", if count == 1 { "" } else { "s" })
+            let mut text = format!("{count} layer{}", if count == 1 { "" } else { "s" });
+            if let Some(note) = unevaluated_layer_selector_note(rule) {
+                text.push_str(" · ");
+                text.push_str(&note);
+            }
+            text
         }
         _ => String::new(),
     }
@@ -6275,6 +6403,8 @@ fn selector_matches(value: Option<&Value>, target: &str) -> bool {
         Some(Value::String(pattern)) => Regex::new(pattern)
             .map(|regex| regex.is_match(target))
             .unwrap_or(false),
+        // An empty array places no constraint (Umbriel window-rule docs).
+        Some(Value::Array(patterns)) if patterns.is_empty() => true,
         Some(Value::Array(patterns)) => patterns.iter().any(|pattern| {
             pattern
                 .as_str()
@@ -6388,22 +6518,253 @@ fn window_match_fields(
     (!fields.is_empty()).then_some(fields)
 }
 
-fn window_rule_matches(rule: &Value, window: &umbriel::WindowInfo) -> bool {
+/// Per-evaluation snapshot of live workspace layouts, window counts, and output
+/// identities, so `match.output`, `match.layout`, `match.is_alone`, and
+/// `match.is_only_window` stay pure.
+#[derive(Debug, Clone, Default)]
+struct WorkspaceRuleContext {
+    /// Live workspace id -> layout name.
+    layouts: HashMap<String, String>,
+    /// Live workspace id -> tiled windows in its layout.
+    tiled: HashMap<String, TiledWindows>,
+    /// Live workspace id -> windows that share the workspace with one another.
+    shares: HashMap<String, usize>,
+    /// Live connector -> reported output identity.
+    outputs: HashMap<String, umbriel::OutputInfo>,
+}
+
+/// Tiled members of one workspace's layout, as far as a window listing reveals them.
+#[derive(Debug, Clone, Default)]
+struct TiledWindows {
+    total: usize,
+    /// Scrolling columns holding at least one tiled window.
+    columns: HashSet<i64>,
+    /// Tiled windows whose scrolling column the listing did not report.
+    unknown_columns: usize,
+}
+
+impl TiledWindows {
+    fn add(&mut self, window: &umbriel::WindowInfo) {
+        self.total += 1;
+        if window.column < 0 {
+            self.unknown_columns += 1;
+        } else {
+            self.columns.insert(window.column);
+        }
+    }
+}
+
+/// Umbriel's `sharesWorkspace`: a pinned window floats above the workspace and a
+/// scratchpad window has left it, so neither counts as company. Minimized windows
+/// stay mapped, so they still share it and count.
+fn shares_workspace(window: &umbriel::WindowInfo) -> bool {
+    !window.pinned && window.scratchpad.is_empty()
+}
+
+/// Umbriel's layout membership: only tiled windows occupy a column, and pinned
+/// windows float. A minimized window is always floating, so it is not tiled.
+fn is_tiled(window: &umbriel::WindowInfo) -> bool {
+    !window.floating && !window.pinned
+}
+
+impl WorkspaceRuleContext {
+    fn new(
+        workspaces: &[umbriel::WorkspaceInfo],
+        windows: &[umbriel::WindowInfo],
+        outputs: &[umbriel::OutputInfo],
+    ) -> Self {
+        let layouts = workspaces
+            .iter()
+            .map(|workspace| (workspace.id.clone(), workspace.layout.clone()))
+            .collect();
+        let mut tiled: HashMap<String, TiledWindows> = HashMap::new();
+        let mut shares: HashMap<String, usize> = HashMap::new();
+        for window in windows {
+            if window.workspace.is_empty() {
+                continue;
+            }
+            if shares_workspace(window) {
+                *shares.entry(window.workspace.clone()).or_default() += 1;
+            }
+            if is_tiled(window) {
+                tiled
+                    .entry(window.workspace.clone())
+                    .or_default()
+                    .add(window);
+            }
+        }
+        let outputs = outputs
+            .iter()
+            .filter(|output| !output.name.is_empty())
+            .map(|output| (output.name.clone(), output.clone()))
+            .collect();
+        Self {
+            layouts,
+            tiled,
+            shares,
+            outputs,
+        }
+    }
+
+    /// The live layout, or `None` when the window has no workspace or the
+    /// workspace is not in the live workspace list.
+    fn layout(&self, window: &umbriel::WindowInfo) -> Option<&str> {
+        if window.workspace.is_empty() {
+            return None;
+        }
+        self.layouts.get(&window.workspace).map(String::as_str)
+    }
+
+    /// Umbriel's `aloneColumn`: true while the workspace holds exactly one occupied
+    /// tiled column. A non-scrolling layout needs that column to hold one window;
+    /// scrolling matches every window of the sole column together.
+    fn is_alone(&self, window: &umbriel::WindowInfo) -> bool {
+        if !is_tiled(window) {
+            return false;
+        }
+        let Some(layout) = self.layout(window) else {
+            return false;
+        };
+        let Some(tiled) = self.tiled.get(&window.workspace) else {
+            return false;
+        };
+        if layout != "scrolling" {
+            return tiled.total == 1;
+        }
+        if tiled.total == 1 {
+            return true;
+        }
+        // A missing column, or an unreported peer column, cannot prove a sole column.
+        window.column >= 0 && tiled.unknown_columns == 0 && tiled.columns.len() == 1
+    }
+
+    /// `match.is_only_window`: no other window shares the workspace. Floating and
+    /// minimized windows count, while pinned and scratchpad ones do not.
+    fn is_only_window(&self, window: &umbriel::WindowInfo) -> bool {
+        if window.workspace.is_empty() || !shares_workspace(window) {
+            return false;
+        }
+        self.shares
+            .get(&window.workspace)
+            .is_some_and(|count| *count == 1)
+    }
+}
+
+fn layout_matches(
+    value: Option<&Value>,
+    window: &umbriel::WindowInfo,
+    workspace: &WorkspaceRuleContext,
+) -> bool {
+    match value {
+        None => true,
+        // An empty array is a constraint-free selector even when the workspace is unknown.
+        Some(Value::Array(patterns)) if patterns.is_empty() => true,
+        // `match.layout` is an enum, not a regex: an unknown value simply never matches.
+        Some(value @ (Value::String(_) | Value::Array(_))) => workspace
+            .layout(window)
+            .is_some_and(|layout| exact_matches(Some(value), layout)),
+        _ => true,
+    }
+}
+
+/// `match.output` searches the connector name and the monitor descriptor
+/// (`<make> <model> <serial>`). A window without an output never matches a
+/// configured selector, and a display with no EDID identity fields answers only
+/// to its connector.
+fn output_matches(
+    value: Option<&Value>,
+    window: &umbriel::WindowInfo,
+    workspace: &WorkspaceRuleContext,
+) -> bool {
+    match value {
+        None => true,
+        // An empty array places no constraint, per the rule docs.
+        Some(Value::Array(patterns)) if patterns.is_empty() => true,
+        Some(value @ (Value::String(_) | Value::Array(_))) => {
+            !window.output.is_empty()
+                && (selector_matches(Some(value), &window.output)
+                    || workspace
+                        .outputs
+                        .get(&window.output)
+                        .and_then(output_descriptor)
+                        .is_some_and(|descriptor| selector_matches(Some(value), &descriptor)))
+        }
+        _ => true,
+    }
+}
+
+/// Umbriel's `<make> <model> <serial>` descriptor, or `None` when the display
+/// reports no EDID identity field at all. Umbriel uses the descriptor whenever
+/// any field is present and renders missing fields as `Unknown`.
+fn output_descriptor(output: &umbriel::OutputInfo) -> Option<String> {
+    fn or_unknown(value: &str) -> &str {
+        if value.is_empty() { "Unknown" } else { value }
+    }
+
+    let identified =
+        !output.make.is_empty() || !output.model.is_empty() || !output.serial.is_empty();
+    identified.then(|| {
+        output.config_name.clone().unwrap_or_else(|| {
+            format!(
+                "{} {} {}",
+                or_unknown(&output.make),
+                or_unknown(&output.model),
+                or_unknown(&output.serial)
+            )
+        })
+    })
+}
+
+/// `match.is_cast_target` and `match.at_startup` have no live data source in
+/// Umbriel 0.1.0, so a rule using them is only partly evaluated.
+fn unevaluated_window_selector_note(rule: &Value) -> Option<String> {
+    let configured = |suffix: &str| config::value_at_suffix(rule, suffix).is_some();
+    match (
+        configured("match.is_cast_target"),
+        configured("match.at_startup"),
+    ) {
+        (false, false) => None,
+        (true, false) => Some("cast-target selector is not evaluated".to_string()),
+        (false, true) => Some("startup selector is not evaluated".to_string()),
+        (true, true) => Some("cast-target and startup selectors are not evaluated".to_string()),
+    }
+}
+
+fn window_rule_matches(
+    rule: &Value,
+    window: &umbriel::WindowInfo,
+    workspace: &WorkspaceRuleContext,
+) -> bool {
     let get = |path: &str| config::value_at_suffix(rule, path);
     selector_matches(get("match.app_id"), &window.app_id)
         && selector_matches(get("match.title"), &window.title)
         && selector_matches(get("match.xdg_tag"), &window.xdg_tag)
+        && output_matches(get("match.output"), window, workspace)
+        && layout_matches(get("match.layout"), window, workspace)
         && exact_matches(get("match.content_type"), &window.content_type)
         && bool_matches(get("match.is_floating"), window.floating)
         && bool_matches(get("match.is_focused"), window.focused)
         && bool_matches(get("match.is_pinned"), window.pinned)
         && bool_matches(get("match.is_dialog"), !window.parent.is_empty())
         && bool_matches(get("match.is_scratchpad"), !window.scratchpad.is_empty())
+        && bool_matches(get("match.is_alone"), workspace.is_alone(window))
+        && bool_matches(
+            get("match.is_only_window"),
+            workspace.is_only_window(window),
+        )
         && bool_matches(get("match.is_maximized"), window.maximized)
         && bool_matches(
             get("match.is_maximized_to_edges"),
             window.maximized_to_edges,
         )
+}
+
+/// `match.at_startup` has no live data source in Umbriel 0.1.0, so a layer rule
+/// using it is only partly evaluated.
+fn unevaluated_layer_selector_note(rule: &Value) -> Option<String> {
+    config::value_at_suffix(rule, "match.at_startup")
+        .is_some()
+        .then(|| "startup selector is not evaluated".to_string())
 }
 
 fn layer_rule_matches(rule: &Value, layer: &umbriel::LayerInfo) -> bool {
@@ -8267,12 +8628,20 @@ mod tests {
             app_id: "foo".to_string(),
             ..Default::default()
         };
-        assert!(super::window_rule_matches(&rule, &window));
+        assert!(super::window_rule_matches(
+            &rule,
+            &window,
+            &Default::default()
+        ));
         let other = crate::umbriel::WindowInfo {
             app_id: "bar".to_string(),
             ..Default::default()
         };
-        assert!(!super::window_rule_matches(&rule, &other));
+        assert!(!super::window_rule_matches(
+            &rule,
+            &other,
+            &Default::default()
+        ));
     }
 
     #[test]
@@ -8289,19 +8658,679 @@ mod tests {
             ..Default::default()
         };
         let plain = crate::umbriel::WindowInfo::default();
-        assert!(super::window_rule_matches(&maximized_rule, &maximized));
-        assert!(super::window_rule_matches(&maximized_rule, &edges));
-        assert!(!super::window_rule_matches(&maximized_rule, &plain));
+        let workspace = super::WorkspaceRuleContext::default();
+        assert!(super::window_rule_matches(
+            &maximized_rule,
+            &maximized,
+            &workspace
+        ));
+        assert!(super::window_rule_matches(
+            &maximized_rule,
+            &edges,
+            &workspace
+        ));
+        assert!(!super::window_rule_matches(
+            &maximized_rule,
+            &plain,
+            &workspace
+        ));
 
         let unmaximized_rule: toml::Value =
             toml::from_str("[match]\nis_maximized = false\n").unwrap();
-        assert!(super::window_rule_matches(&unmaximized_rule, &plain));
-        assert!(!super::window_rule_matches(&unmaximized_rule, &maximized));
-        assert!(!super::window_rule_matches(&unmaximized_rule, &edges));
+        assert!(super::window_rule_matches(
+            &unmaximized_rule,
+            &plain,
+            &workspace
+        ));
+        assert!(!super::window_rule_matches(
+            &unmaximized_rule,
+            &maximized,
+            &workspace
+        ));
+        assert!(!super::window_rule_matches(
+            &unmaximized_rule,
+            &edges,
+            &workspace
+        ));
 
         let absent: toml::Value = toml::from_str("[match]\n").unwrap();
-        assert!(super::window_rule_matches(&absent, &plain));
-        assert!(super::window_rule_matches(&absent, &maximized));
+        assert!(super::window_rule_matches(&absent, &plain, &workspace));
+        assert!(super::window_rule_matches(&absent, &maximized, &workspace));
+    }
+
+    fn rule_with_match(body: &str) -> toml::Value {
+        toml::from_str(&format!("[match]\n{body}\n")).unwrap()
+    }
+
+    #[test]
+    fn window_rule_matching_layout_requires_a_known_workspace() {
+        let workspaces = [
+            WorkspaceInfo {
+                id: "DP-1:1".to_string(),
+                layout: "scrolling".to_string(),
+                ..Default::default()
+            },
+            WorkspaceInfo {
+                id: "DP-1:2".to_string(),
+                layout: "dwindle".to_string(),
+                ..Default::default()
+            },
+        ];
+        let window = |workspace: &str, floating: bool| crate::umbriel::WindowInfo {
+            workspace: workspace.to_string(),
+            floating,
+            ..Default::default()
+        };
+        let tiled = window("DP-1:1", false);
+        let context =
+            super::WorkspaceRuleContext::new(&workspaces, std::slice::from_ref(&tiled), &[]);
+
+        // `match.layout` is an enum: the value must name the layout exactly.
+        let exact = rule_with_match(r#"layout = "scrolling""#);
+        assert!(super::window_rule_matches(&exact, &tiled, &context));
+        assert!(!super::window_rule_matches(
+            &exact,
+            &window("DP-1:2", false),
+            &context
+        ));
+
+        let array = rule_with_match(r#"layout = ["dwindle", "scrolling"]"#);
+        assert!(super::window_rule_matches(&array, &tiled, &context));
+        assert!(super::window_rule_matches(
+            &array,
+            &window("DP-1:2", false),
+            &context
+        ));
+        assert!(!super::window_rule_matches(
+            &array,
+            &window("DP-9:9", false),
+            &context
+        ));
+
+        // A substring and a regex never match, and a floating window follows its
+        // workspace's layout.
+        let substring = rule_with_match(r#"layout = "scroll""#);
+        assert!(!super::window_rule_matches(&substring, &tiled, &context));
+        let anchored = rule_with_match(r#"layout = "^scrolling$""#);
+        assert!(!super::window_rule_matches(&anchored, &tiled, &context));
+        assert!(super::window_rule_matches(
+            &exact,
+            &window("DP-1:1", true),
+            &context
+        ));
+        assert!(!super::window_rule_matches(
+            &exact,
+            &window("DP-1:2", false),
+            &context
+        ));
+
+        // An empty array places no constraint, unlike a missing workspace.
+        let empty = rule_with_match("layout = []");
+        assert!(super::window_rule_matches(&empty, &tiled, &context));
+        assert!(super::window_rule_matches(
+            &empty,
+            &window("", false),
+            &context
+        ));
+
+        // A window without a workspace, or one the live list does not know, never matches.
+        let unknown = super::WorkspaceRuleContext::new(&workspaces, &[], &[]);
+        assert!(!super::window_rule_matches(
+            &exact,
+            &window("", false),
+            &unknown
+        ));
+        assert!(!super::window_rule_matches(
+            &exact,
+            &window("DP-9:9", false),
+            &unknown
+        ));
+        assert!(super::window_rule_matches(
+            &empty,
+            &window("", false),
+            &unknown
+        ));
+        assert!(super::window_rule_matches(
+            &rule_with_match(""),
+            &window("DP-9:9", false),
+            &unknown
+        ));
+    }
+
+    #[test]
+    fn window_rule_matching_is_alone_ignores_floating_windows() {
+        let workspaces = [WorkspaceInfo {
+            id: "DP-1:1".to_string(),
+            layout: "dwindle".to_string(),
+            ..Default::default()
+        }];
+        let window = |workspace: &str, floating: bool| crate::umbriel::WindowInfo {
+            workspace: workspace.to_string(),
+            floating,
+            ..Default::default()
+        };
+        let tiled = window("DP-1:1", false);
+        let floating = window("DP-1:1", true);
+        let rule = rule_with_match("is_alone = true");
+        let off = rule_with_match("is_alone = false");
+        let context = |windows: &[crate::umbriel::WindowInfo]| {
+            super::WorkspaceRuleContext::new(&workspaces, windows, &[])
+        };
+
+        // Floating peers do not stop a lone tiled window from being alone.
+        let solo = context(std::slice::from_ref(&tiled));
+        assert!(super::window_rule_matches(&rule, &tiled, &solo));
+        let with_floating = context(&[tiled.clone(), floating.clone()]);
+        assert!(super::window_rule_matches(&rule, &tiled, &with_floating));
+        assert!(!super::window_rule_matches(
+            &rule,
+            &floating,
+            &with_floating
+        ));
+        assert!(super::window_rule_matches(&off, &floating, &with_floating));
+
+        // A tiled peer means the window is not alone.
+        let pair = context(&[tiled.clone(), window("DP-1:1", false)]);
+        assert!(!super::window_rule_matches(&rule, &tiled, &pair));
+        assert!(super::window_rule_matches(&off, &tiled, &pair));
+
+        // A pinned window floats above the workspace: it is neither alone nor company.
+        let pinned = crate::umbriel::WindowInfo {
+            workspace: "DP-1:1".to_string(),
+            pinned: true,
+            ..Default::default()
+        };
+        let with_pinned = context(&[tiled.clone(), pinned.clone()]);
+        assert!(super::window_rule_matches(&rule, &tiled, &with_pinned));
+        assert!(!super::window_rule_matches(&rule, &pinned, &with_pinned));
+
+        // A window without a workspace is not alone.
+        let homeless = window("", false);
+        let empty = context(std::slice::from_ref(&homeless));
+        assert!(!super::window_rule_matches(&rule, &homeless, &empty));
+    }
+
+    #[test]
+    fn window_rule_matching_is_alone_in_scrolling_columns() {
+        let workspaces = [WorkspaceInfo {
+            id: "DP-1:1".to_string(),
+            layout: "scrolling".to_string(),
+            ..Default::default()
+        }];
+        let window = |column: i64| crate::umbriel::WindowInfo {
+            workspace: "DP-1:1".to_string(),
+            column,
+            ..Default::default()
+        };
+        let rule = rule_with_match("is_alone = true");
+        let context = |windows: &[crate::umbriel::WindowInfo]| {
+            super::WorkspaceRuleContext::new(&workspaces, windows, &[])
+        };
+
+        // Every window in the only scrolling column is alone together.
+        let first = window(0);
+        let second = window(0);
+        let one_column = context(&[first.clone(), second.clone()]);
+        assert!(super::window_rule_matches(&rule, &first, &one_column));
+        assert!(super::window_rule_matches(&rule, &second, &one_column));
+
+        // Two occupied columns mean neither window is alone.
+        let split = [window(0), window(1)];
+        let two_columns = context(&split);
+        assert!(!super::window_rule_matches(&rule, &split[0], &two_columns));
+        assert!(!super::window_rule_matches(&rule, &split[1], &two_columns));
+
+        // An unreported column cannot be placed in the sole column.
+        let unreported = [window(-1), window(0)];
+        let mixed = context(&unreported);
+        assert!(!super::window_rule_matches(&rule, &unreported[0], &mixed));
+        assert!(!super::window_rule_matches(&rule, &unreported[1], &mixed));
+
+        // A lone tiled window is alone even when the listing omits its column.
+        let solo = [window(-1)];
+        let alone = context(&solo);
+        assert!(super::window_rule_matches(&rule, &solo[0], &alone));
+
+        // A floating window occupies no column.
+        let with_floating = [
+            window(0),
+            crate::umbriel::WindowInfo {
+                workspace: "DP-1:1".to_string(),
+                floating: true,
+                column: 1,
+                ..Default::default()
+            },
+        ];
+        let single = context(&with_floating);
+        assert!(super::window_rule_matches(
+            &rule,
+            &with_floating[0],
+            &single
+        ));
+    }
+
+    #[test]
+    fn window_rule_matching_is_only_window_counts_floating_windows() {
+        let workspaces = [WorkspaceInfo {
+            id: "DP-1:1".to_string(),
+            ..Default::default()
+        }];
+        let window = |workspace: &str, floating: bool| crate::umbriel::WindowInfo {
+            workspace: workspace.to_string(),
+            floating,
+            ..Default::default()
+        };
+        let tiled = window("DP-1:1", false);
+        let floating = window("DP-1:1", true);
+        let rule = rule_with_match("is_only_window = true");
+        let off = rule_with_match("is_only_window = false");
+        let context = |windows: &[crate::umbriel::WindowInfo]| {
+            super::WorkspaceRuleContext::new(&workspaces, windows, &[])
+        };
+
+        let solo = context(std::slice::from_ref(&tiled));
+        assert!(super::window_rule_matches(&rule, &tiled, &solo));
+
+        // A floating peer still means the workspace holds two windows.
+        let with_floating = context(&[tiled.clone(), floating.clone()]);
+        assert!(!super::window_rule_matches(&rule, &tiled, &with_floating));
+        assert!(!super::window_rule_matches(
+            &rule,
+            &floating,
+            &with_floating
+        ));
+        assert!(super::window_rule_matches(&off, &tiled, &with_floating));
+        assert!(super::window_rule_matches(&off, &floating, &with_floating));
+
+        // A lone floating window is the only window on its workspace.
+        let only_floating = context(std::slice::from_ref(&floating));
+        assert!(super::window_rule_matches(&rule, &floating, &only_floating));
+        assert!(!super::window_rule_matches(&off, &floating, &only_floating));
+
+        // A window without a workspace is not the only window of anything.
+        let homeless = window("", false);
+        let empty = context(std::slice::from_ref(&homeless));
+        assert!(!super::window_rule_matches(&rule, &homeless, &empty));
+        assert!(super::window_rule_matches(&off, &homeless, &empty));
+    }
+
+    #[test]
+    fn window_rule_matching_is_only_window_ignores_pinned_and_scratchpad_windows() {
+        let workspaces = [WorkspaceInfo {
+            id: "DP-1:1".to_string(),
+            ..Default::default()
+        }];
+        let window = || crate::umbriel::WindowInfo {
+            workspace: "DP-1:1".to_string(),
+            ..Default::default()
+        };
+        let tiled = window();
+        let pinned = crate::umbriel::WindowInfo {
+            pinned: true,
+            ..window()
+        };
+        let scratchpad = crate::umbriel::WindowInfo {
+            scratchpad: "notes".to_string(),
+            ..window()
+        };
+        let rule = rule_with_match("is_only_window = true");
+        let off = rule_with_match("is_only_window = false");
+        let context = |windows: &[crate::umbriel::WindowInfo]| {
+            super::WorkspaceRuleContext::new(&workspaces, windows, &[])
+        };
+
+        // A pinned peer does not suppress the only window.
+        let with_pinned = context(&[tiled.clone(), pinned.clone()]);
+        assert!(super::window_rule_matches(&rule, &tiled, &with_pinned));
+        assert!(!super::window_rule_matches(&rule, &pinned, &with_pinned));
+        assert!(super::window_rule_matches(&off, &pinned, &with_pinned));
+
+        // A lone pinned window is not the only window of its workspace.
+        let only_pinned = context(std::slice::from_ref(&pinned));
+        assert!(!super::window_rule_matches(&rule, &pinned, &only_pinned));
+
+        // A scratchpad window has left the workspace, so it does not count.
+        let with_scratchpad = context(&[tiled.clone(), scratchpad.clone()]);
+        assert!(super::window_rule_matches(&rule, &tiled, &with_scratchpad));
+        assert!(!super::window_rule_matches(
+            &rule,
+            &scratchpad,
+            &with_scratchpad
+        ));
+    }
+
+    #[test]
+    fn window_rule_matching_is_only_window_counts_minimized_floating_windows() {
+        let workspaces = [WorkspaceInfo {
+            id: "DP-1:1".to_string(),
+            ..Default::default()
+        }];
+        let window = || crate::umbriel::WindowInfo {
+            workspace: "DP-1:1".to_string(),
+            ..Default::default()
+        };
+        let tiled = window();
+        // Only floating windows can minimize, and minimization keeps them mapped.
+        let minimized = crate::umbriel::WindowInfo {
+            minimized: true,
+            floating: true,
+            ..window()
+        };
+        let rule = rule_with_match("is_only_window = true");
+        let off = rule_with_match("is_only_window = false");
+        let context = |windows: &[crate::umbriel::WindowInfo]| {
+            super::WorkspaceRuleContext::new(&workspaces, windows, &[])
+        };
+
+        // A minimized floater is still company, so it suppresses the only window.
+        let with_minimized = context(&[tiled.clone(), minimized.clone()]);
+        assert!(!super::window_rule_matches(&rule, &tiled, &with_minimized));
+        assert!(!super::window_rule_matches(
+            &rule,
+            &minimized,
+            &with_minimized
+        ));
+        assert!(super::window_rule_matches(&off, &tiled, &with_minimized));
+        assert!(super::window_rule_matches(
+            &off,
+            &minimized,
+            &with_minimized
+        ));
+
+        // A lone minimized float is the only window on its workspace.
+        let only_minimized = context(std::slice::from_ref(&minimized));
+        assert!(super::window_rule_matches(
+            &rule,
+            &minimized,
+            &only_minimized
+        ));
+        assert!(!super::window_rule_matches(
+            &off,
+            &minimized,
+            &only_minimized
+        ));
+    }
+
+    #[test]
+    fn window_rule_matching_honors_output_selector() {
+        let window = |output: &str| crate::umbriel::WindowInfo {
+            output: output.to_string(),
+            ..Default::default()
+        };
+        let on_hdmi = window("HDMI-A-1");
+        let context = super::WorkspaceRuleContext::default();
+
+        let single = rule_with_match(r#"output = "HDMI""#);
+        assert!(super::window_rule_matches(&single, &on_hdmi, &context));
+        assert!(!super::window_rule_matches(
+            &single,
+            &window("DP-1"),
+            &context
+        ));
+
+        let array = rule_with_match(r#"output = ["DP-1", "HDMI-A-1"]"#);
+        assert!(super::window_rule_matches(&array, &on_hdmi, &context));
+        assert!(!super::window_rule_matches(
+            &array,
+            &window("DP-2"),
+            &context
+        ));
+
+        // A window without an output never matches a configured selector.
+        assert!(!super::window_rule_matches(&single, &window(""), &context));
+        // An empty array places no constraint.
+        assert!(super::window_rule_matches(
+            &rule_with_match("output = []"),
+            &window(""),
+            &context
+        ));
+        assert!(super::window_rule_matches(
+            &rule_with_match(""),
+            &window(""),
+            &context
+        ));
+    }
+
+    #[test]
+    fn window_rule_matching_output_selector_searches_the_monitor_descriptor() {
+        let outputs = [crate::umbriel::OutputInfo {
+            name: "HDMI-A-1".to_string(),
+            make: "ASUSTek COMPUTER INC".to_string(),
+            model: "VG30VQL1A".to_string(),
+            serial: "MBLMDW017927".to_string(),
+            config_name: Some("ASUSTek COMPUTER INC VG30VQL1A MBLMDW017927".to_string()),
+        }];
+        let hdmi = crate::umbriel::WindowInfo {
+            output: "HDMI-A-1".to_string(),
+            ..Default::default()
+        };
+        let context = super::WorkspaceRuleContext::new(&[], &[], &outputs);
+
+        // The connector still matches.
+        let connector = rule_with_match(r#"output = "HDMI""#);
+        assert!(super::window_rule_matches(&connector, &hdmi, &context));
+
+        // The model alone matches inside the `<make> <model> <serial>` descriptor.
+        for pattern in ["VG30VQL1A", "^ASUSTek", "MBLMDW", "VG30VQL1A MBLMDW"] {
+            let descriptor = rule_with_match(&format!("output = {pattern:?}"));
+            assert!(
+                super::window_rule_matches(&descriptor, &hdmi, &context),
+                "{pattern}"
+            );
+        }
+        // An array matches any element, across connector and descriptor.
+        let array = rule_with_match(r#"output = ["DP-9", "VG30VQL1A"]"#);
+        assert!(super::window_rule_matches(&array, &hdmi, &context));
+        // Neither name matches an unrelated panel.
+        let other = rule_with_match(r#"output = "DELL U2720Q""#);
+        assert!(!super::window_rule_matches(&other, &hdmi, &context));
+
+        // A display with no EDID identity fields answers only to its connector.
+        let plain = [crate::umbriel::OutputInfo {
+            name: "DP-2".to_string(),
+            ..Default::default()
+        }];
+        let dp = crate::umbriel::WindowInfo {
+            output: "DP-2".to_string(),
+            ..Default::default()
+        };
+        let plain_context = super::WorkspaceRuleContext::new(&[], &[], &plain);
+        assert!(super::window_rule_matches(
+            &rule_with_match(r#"output = "DP-2""#),
+            &dp,
+            &plain_context
+        ));
+        for pattern in ["Unknown Unknown Unknown", "Unknown"] {
+            assert!(
+                !super::window_rule_matches(
+                    &rule_with_match(&format!("output = {pattern:?}")),
+                    &dp,
+                    &plain_context
+                ),
+                "{pattern}"
+            );
+        }
+
+        // A window without an output never matches a configured selector.
+        let homeless = crate::umbriel::WindowInfo::default();
+        for pattern in [r#"output = "HDMI""#, r#"output = "VG30""#] {
+            assert!(!super::window_rule_matches(
+                &rule_with_match(pattern),
+                &homeless,
+                &context
+            ));
+        }
+    }
+
+    #[test]
+    fn partial_edid_identity_still_produces_a_descriptor() {
+        let panel = crate::umbriel::OutputInfo {
+            name: "eDP-1".to_string(),
+            make: "AU Optronics".to_string(),
+            model: "0x6693".to_string(),
+            serial: String::new(),
+            config_name: None,
+        };
+        // Missing fields render as `Unknown`, matching Umbriel's identity helper.
+        assert_eq!(
+            super::output_descriptor(&panel),
+            Some("AU Optronics 0x6693 Unknown".to_string())
+        );
+        // The JSON descriptor wins when Umbriel supplies one.
+        let reported = crate::umbriel::OutputInfo {
+            config_name: Some("AU Optronics 0x6693 Unknown".to_string()),
+            ..panel.clone()
+        };
+        assert_eq!(
+            super::output_descriptor(&reported),
+            Some("AU Optronics 0x6693 Unknown".to_string())
+        );
+
+        let outputs = [panel.clone()];
+        let window = crate::umbriel::WindowInfo {
+            output: "eDP-1".to_string(),
+            ..Default::default()
+        };
+        let context = super::WorkspaceRuleContext::new(&[], &[], &outputs);
+        // A laptop panel identified only by make and model matches by make and by
+        // the full descriptor.
+        for pattern in [
+            r#"output = "AU Optronics""#,
+            r#"output = "^AU Optronics 0x6693 Unknown$""#,
+        ] {
+            assert!(
+                super::window_rule_matches(&rule_with_match(pattern), &window, &context),
+                "{pattern}"
+            );
+        }
+
+        // No identity field at all stays connector-only, never a descriptor.
+        let plain = crate::umbriel::OutputInfo {
+            name: "DP-2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(super::output_descriptor(&plain), None);
+        assert_eq!(
+            super::output_descriptor(&crate::umbriel::OutputInfo {
+                config_name: Some("Unknown Unknown Unknown".to_string()),
+                ..plain
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn empty_array_selectors_place_no_constraint() {
+        let empty = toml::Value::Array(Vec::new());
+        assert!(super::selector_matches(Some(&empty), "anything"));
+        assert!(super::selector_matches(Some(&empty), ""));
+
+        let window = crate::umbriel::WindowInfo {
+            app_id: "firefox".to_string(),
+            title: "Docs".to_string(),
+            xdg_tag: "tag.1".to_string(),
+            ..Default::default()
+        };
+        let context = super::WorkspaceRuleContext::default();
+        let rule = rule_with_match("app_id = []\ntitle = []\nxdg_tag = []");
+        assert!(super::window_rule_matches(&rule, &window, &context));
+
+        let layer = crate::umbriel::LayerInfo {
+            namespace: "wallpaper".to_string(),
+            ..Default::default()
+        };
+        assert!(super::layer_rule_matches(
+            &rule_with_match("namespace = []"),
+            &layer
+        ));
+    }
+
+    #[test]
+    fn window_rule_matching_keeps_existing_selectors_unconstrained_by_workspace() {
+        let window = crate::umbriel::WindowInfo {
+            app_id: "firefox".to_string(),
+            title: "Docs".to_string(),
+            xdg_tag: "tag.1".to_string(),
+            content_type: "video".to_string(),
+            floating: true,
+            focused: true,
+            pinned: true,
+            parent: "parent".to_string(),
+            scratchpad: "notes".to_string(),
+            maximized: true,
+            maximized_to_edges: true,
+            ..Default::default()
+        };
+        let rule = rule_with_match(
+            r#"app_id = "fire"
+title = "^Docs$"
+xdg_tag = "tag"
+content_type = "video"
+is_floating = true
+is_focused = true
+is_pinned = true
+is_dialog = true
+is_scratchpad = true
+is_maximized = true
+is_maximized_to_edges = true"#,
+        );
+        let context = super::WorkspaceRuleContext::default();
+        assert!(super::window_rule_matches(&rule, &window, &context));
+        assert!(!super::window_rule_matches(
+            &rule_with_match(r#"app_id = "^kitty$""#),
+            &window,
+            &context
+        ));
+        assert!(!super::window_rule_matches(
+            &rule_with_match("is_floating = false"),
+            &window,
+            &context
+        ));
+        // Absent layout, is_alone, and is_only_window stay unconstrained.
+        assert!(super::window_rule_matches(
+            &rule_with_match(r#"app_id = "firefox""#),
+            &window,
+            &context
+        ));
+    }
+
+    #[test]
+    fn window_rule_match_note_flags_unevaluated_selectors() {
+        assert_eq!(
+            super::unevaluated_window_selector_note(&rule_with_match("")),
+            None
+        );
+        assert_eq!(
+            super::unevaluated_window_selector_note(&rule_with_match("is_cast_target = true")),
+            Some("cast-target selector is not evaluated".to_string())
+        );
+        assert_eq!(
+            super::unevaluated_window_selector_note(&rule_with_match("at_startup = false")),
+            Some("startup selector is not evaluated".to_string())
+        );
+        assert_eq!(
+            super::unevaluated_window_selector_note(&rule_with_match(
+                "is_cast_target = true\nat_startup = true"
+            )),
+            Some("cast-target and startup selectors are not evaluated".to_string())
+        );
+    }
+
+    #[test]
+    fn layer_rule_match_note_flags_unevaluated_startup_selector() {
+        assert_eq!(
+            super::unevaluated_layer_selector_note(&rule_with_match("")),
+            None
+        );
+        assert_eq!(
+            super::unevaluated_layer_selector_note(&rule_with_match("at_startup = true")),
+            Some("startup selector is not evaluated".to_string())
+        );
+        // Layer rules have no cast-target selector to flag.
+        assert_eq!(
+            super::unevaluated_layer_selector_note(&rule_with_match("is_cast_target = true")),
+            None
+        );
     }
 
     #[test]
@@ -8363,6 +9392,111 @@ mod tests {
             normalize_chord("Mod+Return", "Super"),
             normalize_chord("Mod+Return", "Alt")
         );
+    }
+
+    #[test]
+    fn normalize_chord_strips_a_submap_layer_prefix() {
+        assert_eq!(
+            normalize_chord("submap[resize],Mod+K", "Super"),
+            normalize_chord("submap[resize],Super+K", "Super")
+        );
+        assert_eq!(
+            normalize_chord("submap[resize],Mod+K", "Super"),
+            normalize_chord("Mod+K", "Super")
+        );
+        // Spacing around `submap[` is not a prefix, so it stays part of the chord.
+        assert_ne!(
+            normalize_chord("submap [ resize ] , Mod+K", "Super"),
+            normalize_chord("Mod+K", "Super")
+        );
+        // A missing bracket is not a prefix, so the key stays part of the chord.
+        assert_ne!(
+            normalize_chord("submap[resize,Mod+K", "Super"),
+            normalize_chord("Mod+K", "Super")
+        );
+        // A malformed prefix leaves a non-final token before the key, so the
+        // chord is invalid instead of colliding with the bare key.
+        assert_eq!(normalize_chord("submap[broken,Mod+M", "Super"), None);
+        assert_ne!(
+            normalize_chord("submap[broken,Mod+M", "Super"),
+            normalize_chord("M", "Super")
+        );
+    }
+
+    #[test]
+    fn normalize_chord_is_case_insensitive_for_keys_and_modifiers() {
+        // Umbriel parses keysyms with XKB_KEYSYM_CASE_INSENSITIVE and stores the
+        // lowered keysym, so `K` and `k` are the same binding.
+        assert_eq!(
+            normalize_chord("Super+K", "Super"),
+            normalize_chord("Super+k", "Super")
+        );
+        assert_eq!(
+            normalize_chord("Mod+K", "Super"),
+            normalize_chord("Mod+k", "Super")
+        );
+        // Wheel and mouse names are lowered upstream too.
+        assert_eq!(
+            normalize_chord("Super+WheelUp", "Super"),
+            normalize_chord("Super+wheelup", "Super")
+        );
+        // Modifier names are case-insensitive aliases.
+        assert_eq!(
+            normalize_chord("super+K", "Super"),
+            normalize_chord("Super+K", "Super")
+        );
+        assert_eq!(
+            normalize_chord("SHIFT+MOD+K", "Super"),
+            normalize_chord("Mod+Shift+K", "Super")
+        );
+    }
+
+    #[test]
+    fn normalize_chord_accepts_umbriel_modifier_aliases_only() {
+        // Umbriel accepts `super`, `logo`, and `win` for Super.
+        assert_eq!(
+            normalize_chord("Win+K", "Super"),
+            normalize_chord("Super+K", "Super")
+        );
+        assert_eq!(
+            normalize_chord("logo+K", "Super"),
+            normalize_chord("Super+K", "Super")
+        );
+        assert_ne!(
+            normalize_chord("Meta+K", "Super"),
+            normalize_chord("Super+K", "Super")
+        );
+        // `meta` is not a modifier alias, and Umbriel rejects a non-modifier
+        // before the final token, so the whole chord is invalid and must not
+        // collide with the bare `K` binding.
+        assert_eq!(normalize_chord("Meta+K", "Super"), None);
+        assert_ne!(
+            normalize_chord("Meta+K", "Super"),
+            normalize_chord("K", "Super")
+        );
+        // The same rule rejects a key token before the final token. Upstream
+        // treats `K+Meta` as a bad chord too, so it is not a distinct `meta`
+        // binding.
+        assert_eq!(normalize_chord("K+Meta", "Super"), None);
+        assert_ne!(
+            normalize_chord("K+Meta", "Super"),
+            normalize_chord("K", "Super")
+        );
+    }
+
+    #[test]
+    fn normalize_chord_rejects_spaced_tokens() {
+        // Umbriel splits on `+` without trimming, so a spaced chord never parses
+        // and must not conflict with the valid form.
+        assert_eq!(normalize_chord("Super + K", "Super"), None);
+        assert_ne!(
+            normalize_chord("Super + K", "Super"),
+            normalize_chord("Super+K", "Super")
+        );
+        // Empty tokens are rejected too.
+        assert_eq!(normalize_chord("Super++K", "Super"), None);
+        // The space after `submap[..],` survives layer stripping and is invalid.
+        assert_eq!(normalize_chord("submap[resize], Mod+K", "Super"), None);
     }
 
     #[test]
@@ -9277,7 +10411,7 @@ name = ""
         let mut state = keybind_state(
             "[general]\nmod_key = \"Super\"\n\n\
              [keybinds]\n\"Super+L\" = \"spawn kitty\"\n\n\
-             [keybinds.\"Super+K\"]\naction = \"output-focus-next\"\nsubmap = \"resize\"\n",
+             [keybinds.\"submap[resize],Super+K\"]\naction = \"output-focus-next\"\nsubmap = \"reset\"\n",
         );
         state.config.root = std::env::temp_dir().join("vespera-source-test.toml");
         state
@@ -9292,18 +10426,21 @@ name = ""
     }
 
     #[test]
-    fn keybind_filter_matches_chord_action_source_and_submap_case_insensitively() {
+    fn keybind_filter_matches_chord_action_source_and_layer_case_insensitively() {
         let state = keybind_page_state();
         assert_eq!(filtered_chords(&state, "super+l"), vec!["Super+L"]);
         assert_eq!(filtered_chords(&state, "SPAWN"), vec!["Super+L"]);
         assert_eq!(filtered_chords(&state, "SOURCE-TEST.TOML").len(), 2);
-        assert_eq!(filtered_chords(&state, "RESIZE"), vec!["Super+K"]);
+        assert_eq!(
+            filtered_chords(&state, "RESIZE"),
+            vec!["submap[resize],Super+K"]
+        );
         assert_eq!(filtered_chords(&state, "").len(), 2);
         assert_eq!(filtered_chords(&state, "  space  ").len(), 0);
     }
 
     #[test]
-    fn keybind_items_carry_the_submap_through_filtering() {
+    fn keybind_items_carry_the_layer_through_filtering() {
         let state = keybind_page_state();
         let items = super::build_keybind_items(&state);
         let submap_of = |chord: &str| {
@@ -9313,7 +10450,7 @@ name = ""
                 .map(|item| item.submap.to_string())
                 .unwrap_or_default()
         };
-        assert_eq!(submap_of("Super+K"), "resize");
+        assert_eq!(submap_of("submap[resize],Super+K"), "resize");
         assert_eq!(submap_of("Super+L"), "");
 
         let filtered = super::filter_keybind_rows(&super::build_keybind_rows(&state), "resize");
@@ -9491,31 +10628,35 @@ name = ""
     #[test]
     fn filtered_query_keeps_the_detail_summary_from_the_unfiltered_rows() {
         let mut state = keybind_page_state();
-        super::open_keybind_detail_state(&mut state, "Super+K");
+        super::open_keybind_detail_state(&mut state, "submap[resize],Super+K");
         super::search_keybinds_state(&mut state, "spawn");
 
         let rows = super::build_keybind_rows(&state);
         let filtered = super::filter_keybind_rows(&rows, state.keybind_query.as_str());
         assert!(!filtered.is_empty());
-        assert!(!filtered.iter().any(|item| item.chord.as_str() == "Super+K"));
+        assert!(
+            !filtered
+                .iter()
+                .any(|item| item.chord.as_str() == "submap[resize],Super+K")
+        );
         assert!(super::keybind_detail_visible(&state));
 
         let summary = super::keybind_detail_summary(&rows, state.selected_keybind.as_deref());
-        assert_eq!(summary.chord, "Super+K");
+        assert_eq!(summary.chord, "submap[resize],Super+K");
         assert_eq!(summary.action, "output-focus-next");
         assert!(
             summary.source.ends_with("source-test.toml"),
             "source: {}",
             summary.source
         );
-        assert_eq!(summary.submap, "resize");
+        assert_eq!(summary.layer, "resize");
 
         super::search_keybinds_state(&mut state, "");
         let rows = super::build_keybind_rows(&state);
         assert_eq!(super::filter_keybind_rows(&rows, "").len(), 2);
         let summary = super::keybind_detail_summary(&rows, state.selected_keybind.as_deref());
-        assert_eq!(summary.chord, "Super+K");
-        assert_eq!(summary.submap, "resize");
+        assert_eq!(summary.chord, "submap[resize],Super+K");
+        assert_eq!(summary.layer, "resize");
     }
 
     #[test]
@@ -9529,8 +10670,225 @@ name = ""
             assert!(summary.chord.is_empty());
             assert!(summary.action.is_empty());
             assert!(summary.source.is_empty());
-            assert!(summary.submap.is_empty());
+            assert!(summary.layer.is_empty());
         }
+    }
+
+    fn conflict_detail(state: &super::State, chord: &str) -> super::KeybindConflictDetail {
+        let rows = super::build_keybind_rows(state);
+        let summary = super::keybind_detail_summary(&rows, Some(chord));
+        super::keybind_conflict_details(&rows, &summary, &state.config.mod_key())
+    }
+
+    /// Synthetic rows cover duplicate chord keys, which a merged TOML table can
+    /// only produce through includes or pending renames.
+    fn synthetic_keybind_row(
+        chord: &str,
+        layer: &str,
+        source: &str,
+        action: &str,
+    ) -> super::KeybindRow {
+        super::KeybindRow {
+            item: crate::KeybindItem {
+                chord: SharedString::from(chord),
+                action: SharedString::from(action),
+                source: SharedString::from(source),
+                submap: SharedString::from(layer),
+                conflict: false,
+                active: false,
+            },
+            layer: layer.to_string(),
+        }
+    }
+
+    #[test]
+    fn keybind_conflict_detail_lists_an_exact_duplicate_peer_line() {
+        let rows = vec![
+            synthetic_keybind_row("Super+2", "", "a.toml", "spawn a"),
+            synthetic_keybind_row("Super+2", "", "b.toml", "spawn b"),
+        ];
+        let summary = super::keybind_detail_summary(&rows, Some("Super+2"));
+        let detail = super::keybind_conflict_details(&rows, &summary, "Super");
+        assert_eq!(detail.count, 1);
+        assert_eq!(detail.detail, "Super+2 · - · b.toml · spawn b");
+    }
+
+    #[test]
+    fn keybind_conflict_detail_lists_a_normalized_duplicate_peer_line() {
+        let mut state = keybind_state(
+            "[general]\nmod_key = \"Super\"\n\n\
+             [keybinds]\n\"Super+2\" = \"spawn a\"\n\"Mod+2\" = \"spawn b\"\n",
+        );
+        state.config.root = std::path::PathBuf::from("/tmp/vespera-keybind-conflict.toml");
+
+        let detail = conflict_detail(&state, "Super+2");
+
+        assert_eq!(detail.count, 1);
+        assert_eq!(
+            detail.detail,
+            "Mod+2 · - · /tmp/vespera-keybind-conflict.toml · spawn b"
+        );
+    }
+
+    #[test]
+    fn keybind_conflict_detail_keeps_layers_separate() {
+        let mut state = keybind_state(
+            "[general]\nmod_key = \"Super\"\n\n\
+             [keybinds]\n\"Super+K\" = \"spawn a\"\n\n\
+             [keybinds.\"submap[resize],Mod+K\"]\naction = \"spawn b\"\n\n\
+             [keybinds.\"submap[other],Super+K\"]\naction = \"spawn c\"\n",
+        );
+        state.config.root = std::path::PathBuf::from("/tmp/vespera-keybind-layers.toml");
+
+        // Same normalized chord, different layer: neither is a peer.
+        assert_eq!(conflict_detail(&state, "Super+K").count, 0);
+        assert_eq!(conflict_detail(&state, "submap[resize],Mod+K").count, 0);
+        assert_eq!(conflict_detail(&state, "submap[other],Super+K").count, 0);
+    }
+
+    #[test]
+    fn keybind_conflicts_group_by_layer_not_the_table_transition() {
+        let mut state = keybind_state(
+            "[general]\nmod_key = \"Super\"\n\n\
+             [keybinds]\n\"submap[resize],Mod+K\" = \"spawn a\"\n\
+             \"submap[resize],Super+K\" = \"spawn b\"\n\
+             \"submap[other],Super+K\" = \"spawn c\"\n\
+             \"Super+K\" = \"spawn d\"\n",
+        );
+        state.config.root = std::path::PathBuf::from("/tmp/vespera-keybind-layer-peers.toml");
+
+        let rows = super::build_keybind_rows(&state);
+        let conflict_of = |chord: &str| {
+            rows.iter()
+                .find(|row| row.item.chord.as_str() == chord)
+                .expect("row exists")
+                .item
+                .conflict
+        };
+        assert!(conflict_of("submap[resize],Mod+K"));
+        assert!(conflict_of("submap[resize],Super+K"));
+        assert!(!conflict_of("submap[other],Super+K"));
+        assert!(!conflict_of("Super+K"));
+
+        let detail = conflict_detail(&state, "submap[resize],Mod+K");
+        assert_eq!(detail.count, 1);
+        assert_eq!(
+            detail.detail,
+            "submap[resize],Super+K · resize · /tmp/vespera-keybind-layer-peers.toml · spawn b"
+        );
+    }
+
+    #[test]
+    fn keybind_conflict_detail_follows_a_pending_rename() {
+        let mut state = keybind_state(
+            "[general]\nmod_key = \"Super\"\n\n\
+             [keybinds]\n\"Super+W\" = \"spawn old\"\n\"Mod+Shift+Q\" = \"spawn q\"\n",
+        );
+        state.config.root = std::path::PathBuf::from("/tmp/vespera-keybind-conflict.toml");
+        state.edits.set(
+            crate::config::keybind_rename_path("Super+W", "Super+Shift+Q"),
+            None,
+        );
+
+        let renamed = conflict_detail(&state, "Super+Shift+Q");
+        assert_eq!(renamed.count, 1);
+        assert_eq!(
+            renamed.detail,
+            "Mod+Shift+Q · - · /tmp/vespera-keybind-conflict.toml · spawn q"
+        );
+        // The old chord no longer exists, so nothing stale is reported for it.
+        assert_eq!(conflict_detail(&state, "Super+W").count, 0);
+    }
+
+    #[test]
+    fn keybind_conflict_detail_is_empty_without_a_conflict() {
+        let mut state = keybind_state(
+            "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n",
+        );
+        state.selected_keybind = Some("Super+Q".to_string());
+
+        let detail = conflict_detail(&state, "Super+Q");
+
+        assert_eq!(detail.count, 0);
+        assert!(detail.detail.is_empty());
+    }
+
+    #[test]
+    fn keybind_conflict_detail_orders_peers_by_chord_layer_then_source() {
+        let rows = vec![
+            synthetic_keybind_row("Super+2", "", "selected.toml", "spawn selected"),
+            synthetic_keybind_row("Super+2", "", "b.toml", "spawn b"),
+            synthetic_keybind_row("Super+2", "", "a.toml", "spawn a"),
+            synthetic_keybind_row("Logo+2", "", "c.toml", "spawn c"),
+        ];
+        let summary = super::keybind_detail_summary(&rows, Some("Super+2"));
+
+        let detail = super::keybind_conflict_details(&rows, &summary, "Super");
+
+        assert_eq!(detail.count, 3);
+        assert_eq!(
+            detail.detail.split('\n').collect::<Vec<_>>(),
+            vec![
+                "Logo+2 · - · c.toml · spawn c",
+                "Super+2 · - · a.toml · spawn a",
+                "Super+2 · - · b.toml · spawn b",
+            ]
+        );
+    }
+
+    #[test]
+    fn keybind_conflict_message_names_the_exact_duplicate_source_and_layer() {
+        let mut state = keybind_page_state();
+        state.config.root = std::path::PathBuf::from("/tmp/vespera-keybind-message.toml");
+        let chord = "submap[resize],Super+K";
+
+        let (message, blocked) = super::keybind_chord_conflict(&state, chord, None);
+        assert!(blocked);
+        assert_eq!(
+            message,
+            "submap[resize],Super+K is already bound to “output-focus-next” in \
+             /tmp/vespera-keybind-message.toml (submap “resize”). \
+             Select it in the list and use Change action."
+        );
+
+        let (message, blocked) = super::keybind_chord_conflict(&state, chord, Some("Super+W"));
+        assert!(blocked);
+        assert_eq!(
+            message,
+            "submap[resize],Super+K is already bound to “output-focus-next” in \
+             /tmp/vespera-keybind-message.toml (submap “resize”). \
+             Choose a different chord."
+        );
+
+        let (message, blocked) = super::keybind_chord_conflict(&state, "Super+L", None);
+        assert!(blocked);
+        assert_eq!(
+            message,
+            "Super+L is already bound to “spawn kitty” in \
+             /tmp/vespera-keybind-message.toml. Select it in the list and use Change action."
+        );
+    }
+
+    #[test]
+    fn keybind_conflict_message_calls_a_pending_peer_an_unsaved_change() {
+        let mut state = keybind_state(
+            "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        );
+        state.config.root = std::path::PathBuf::from("/tmp/vespera-keybind-message.toml");
+        let chord = "submap[resize],Super+A";
+        state.edits.set(
+            format!("{}{chord}", crate::config::KEYBIND_SET_PREFIX),
+            Some(toml::Value::String("spawn new".to_string())),
+        );
+
+        let (message, blocked) = super::keybind_chord_conflict(&state, chord, None);
+        assert!(blocked);
+        assert_eq!(
+            message,
+            "submap[resize],Super+A is already bound to “spawn new” in \
+             this unsaved change (submap “resize”). \
+             Select it in the list and use Change action."
+        );
     }
 
     #[test]
@@ -9559,7 +10917,7 @@ name = ""
         assert_eq!(summary.chord, "Super+X");
         assert_eq!(summary.action, "spawn foot");
         assert_eq!(summary.source, "pending");
-        assert!(summary.submap.is_empty());
+        assert!(summary.layer.is_empty());
     }
 
     #[test]

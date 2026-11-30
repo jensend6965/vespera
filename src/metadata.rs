@@ -654,7 +654,9 @@ fn full_description(path: &str) -> Option<&'static str> {
 
         "keybinds.<name>" => "Key chord and the action it runs.",
         "keybinds.<name>.action" => "Action to run.",
-        "keybinds.<name>.submap" => "Submap this binding belongs to.",
+        "keybinds.<name>.submap" => {
+            "Submap transition applied after this action (for example “reset”)."
+        }
         "keybinds.<name>.repeat" => "Allow the binding to repeat while held.",
         "keybinds.<name>.cooldown_ms" => "Minimum time between activations.",
         "keybinds.<name>.allow_when_locked" => "Allow this binding while the session is locked.",
@@ -674,13 +676,23 @@ fn rule_description(suffix: &str) -> Option<&'static str> {
         "match.title" => "Window title regex, or a list of regexes.",
         "match.xdg_tag" => "XDG tag regex, or a list of regexes.",
         "match.namespace" => "Layer namespace regex, or a list of regexes.",
-        "match.layout" => "Layout modes this rule applies to.",
+        "match.layout" => {
+            "The workspace layout: scrolling, dwindle, master, or stacking. A window without a \
+             workspace does not match."
+        }
         "match.content_type" => "Content type this rule applies to.",
         "match.layer" => "Layer-shell layer this rule applies to.",
+        "match.is_alone" => {
+            "Alone in its workspace's tiled layout: the only tiled window, or every window in the \
+             only occupied column of a scrolling workspace. Floating windows do not count."
+        }
         "match.is_floating" => "Match only floating windows.",
         "match.is_dialog" => "Match only dialogs.",
         "match.is_focused" => "Match only the focused window.",
-        "match.is_only_window" => "Match only when it is the only window in its workspace.",
+        "match.is_only_window" => {
+            "The only window on its workspace. Floating and minimized windows count; pinned \
+             and scratchpad windows do not."
+        }
         "match.is_pinned" => "Match only pinned windows.",
         "match.is_scratchpad" => "Match only scratchpad windows.",
         "match.is_maximized_to_edges" => "Match only windows maximized to the edges.",
@@ -924,6 +936,32 @@ mod tests {
         ];
         for (path, expected) in cases {
             let option = output_option(path, "string", &[]);
+            assert_eq!(description(path, &option), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn curated_window_rule_match_descriptions_state_the_implemented_behavior() {
+        let cases = [
+            (
+                "window_rule[].match.is_alone",
+                "Alone in its workspace's tiled layout: the only tiled window, or every \
+                 window in the only occupied column of a scrolling workspace. Floating \
+                 windows do not count.",
+            ),
+            (
+                "window_rule[].match.is_only_window",
+                "The only window on its workspace. Floating and minimized windows count; \
+                 pinned and scratchpad windows do not.",
+            ),
+            (
+                "window_rule[].match.layout",
+                "The workspace layout: scrolling, dwindle, master, or stacking. A window \
+                 without a workspace does not match.",
+            ),
+        ];
+        for (path, expected) in cases {
+            let option = output_option(path, "bool", &[]);
             assert_eq!(description(path, &option), expected, "{path}");
         }
     }

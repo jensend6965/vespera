@@ -512,6 +512,14 @@ impl TestApp {
         fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default()
     }
 
+    /// Replaces the fake `umbriel windows --json` and `workspaces --json`
+    /// payloads. Live rule matching reads both after `Refresh`, so seed them
+    /// together to keep workspace layouts and window membership in step.
+    pub fn seed_live_windows_and_workspaces(&self, windows: &str, workspaces: &str) {
+        fs::write(self.dir.join("windows.json"), windows).unwrap();
+        fs::write(self.dir.join("workspaces.json"), workspaces).unwrap();
+    }
+
     /// The `XDG_STATE_HOME` this App was built with.
     pub fn state_root(&self) -> &Path {
         &self._state.path

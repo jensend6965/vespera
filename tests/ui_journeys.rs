@@ -1433,6 +1433,574 @@ fn window_rule_live_match_count_covers_is_maximized() {
     );
 }
 
+const RULE_WORKSPACE_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "window_rule[].match.app_id", "type": "string_or_string_array", "default": ""},
+        {"path": "window_rule[].match.layout", "type": "string_or_string_array", "default": ""},
+        {"path": "window_rule[].match.output", "type": "string_or_string_array", "default": ""},
+        {"path": "window_rule[].match.is_alone", "type": "bool", "default": false},
+        {"path": "window_rule[].match.is_only_window", "type": "bool", "default": false},
+        {"path": "window_rule[].match.is_cast_target", "type": "bool", "default": false},
+        {"path": "window_rule[].match.at_startup", "type": "bool", "default": false}
+    ]
+}"#;
+
+/// Reseeds the fake live state and re-queries it before opening the rules page.
+fn refresh_live_rule_state(app: &TestApp, windows: &str, workspaces: &str) {
+    app.seed_live_windows_and_workspaces(windows, workspaces);
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+}
+
+/// The live match count covers the workspace selectors: `match.layout` reads the
+/// workspace's layout, `is_alone` counts only tiled peers, and `is_only_window`
+/// counts floating peers too.
+#[test]
+fn window_rule_live_match_count_covers_layout_and_alone_selectors() {
+    let app = TestApp::new(
+        "rule-match-workspace",
+        "[[window_rule]]\nmatch.layout = \"master\"\n\n\
+         [[window_rule]]\nmatch.layout = [\"dwindle\", \"scrolling\"]\n\n\
+         [[window_rule]]\nmatch.is_alone = true\n\n\
+         [[window_rule]]\nmatch.is_only_window = true\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-solo","app_id":"solo","workspace":"DP-1:1","floating":false},
+            {"id":"win-pair-a","app_id":"pair","workspace":"DP-1:2","floating":false},
+            {"id":"win-pair-b","app_id":"pair","workspace":"DP-1:2","floating":false},
+            {"id":"win-float","app_id":"float","workspace":"DP-1:2","floating":true},
+            {"id":"win-scroll","app_id":"scroll","workspace":"DP-1:3","floating":false}
+        ]"#,
+        r#"[
+            {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"master"},
+            {"id":"DP-1:2","name":"web","index":2,"active":false,"layout":"dwindle"},
+            {"id":"DP-1:3","name":"game","index":3,"active":false,"layout":"scrolling"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 4);
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "match.layout = \"master\" should match only the master workspace"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "4 windows",
+        "an array layout should match every window on dwindle or scrolling"
+    );
+    assert_eq!(
+        rules.row_data(2).unwrap().match_text.as_str(),
+        "2 windows",
+        "is_alone should match the two lone tiled windows only"
+    );
+    assert_eq!(
+        rules.row_data(3).unwrap().match_text.as_str(),
+        "2 windows",
+        "is_only_window should match the two single-window workspaces"
+    );
+
+    // The selected detail carries the same live count.
+    assert!(
+        app.ui.get_rule_selected_detail().contains("· 1 window"),
+        "unexpected selected detail: {}",
+        app.ui.get_rule_selected_detail()
+    );
+}
+
+/// A window without a workspace, or with one the live workspace list does not
+/// know, never matches a layout selector. An empty array selector places no
+/// constraint even for those windows.
+#[test]
+fn window_rule_live_match_count_skips_unknown_workspace_for_layout() {
+    let app = TestApp::new(
+        "rule-match-unknown-workspace",
+        "[[window_rule]]\nmatch.layout = \"master\"\n\n\
+         [[window_rule]]\nmatch.app_id = \"\"\n\n\
+         [[window_rule]]\nmatch.app_id = []\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-known","app_id":"known","workspace":"DP-1:1"},
+            {"id":"win-empty","app_id":"empty","workspace":""},
+            {"id":"win-unknown","app_id":"unknown","workspace":"DP-9:9"}
+        ]"#,
+        r#"[
+            {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"master"},
+            {"id":"DP-1:2","name":"web","index":2,"active":false,"layout":"dwindle"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 3);
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "only the window on the known master workspace should match"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "3 windows",
+        "the unconstrained rule should still see every live window"
+    );
+    assert_eq!(
+        rules.row_data(2).unwrap().match_text.as_str(),
+        "3 windows",
+        "an empty app_id array must not constrain the match"
+    );
+}
+
+/// In a scrolling layout every tiled window of the only occupied column is alone,
+/// even with peers in that column; a second occupied column ends that.
+#[test]
+fn window_rule_live_match_count_is_alone_in_a_scrolling_column() {
+    let app = TestApp::new(
+        "rule-match-alone-scrolling",
+        "[[window_rule]]\nmatch.is_alone = true\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    let workspaces = r#"[
+        {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"scrolling"}
+    ]"#;
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-a","app_id":"a","workspace":"DP-1:1","column":0},
+            {"id":"win-b","app_id":"b","workspace":"DP-1:1","column":0}
+        ]"#,
+        workspaces,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    assert_eq!(
+        app.ui.get_rules().row_data(0).unwrap().match_text.as_str(),
+        "2 windows",
+        "both windows of the sole scrolling column are alone together"
+    );
+    assert!(
+        app.ui.get_rule_selected_detail().contains("2 windows"),
+        "unexpected selected detail: {}",
+        app.ui.get_rule_selected_detail()
+    );
+
+    app.seed_live_windows_and_workspaces(
+        r#"[
+            {"id":"win-a","app_id":"a","workspace":"DP-1:1","column":0},
+            {"id":"win-b","app_id":"b","workspace":"DP-1:1","column":1}
+        ]"#,
+        workspaces,
+    );
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.ui.get_rules().row_data(0).unwrap().match_text.as_str(),
+        "0 windows",
+        "two occupied columns mean neither window is alone"
+    );
+}
+
+/// `is_only_window` ignores pinned peers, and a pinned window is never the only
+/// window of its workspace.
+#[test]
+fn window_rule_live_match_count_is_only_window_ignores_pinned_peers() {
+    let app = TestApp::new(
+        "rule-match-only-pinned",
+        "[[window_rule]]\nmatch.app_id = \"tiled\"\nmatch.is_only_window = true\n\n\
+         [[window_rule]]\nmatch.app_id = \"pinned\"\nmatch.is_only_window = true\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    let workspaces = r#"[
+        {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"dwindle"}
+    ]"#;
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-tiled","app_id":"tiled","workspace":"DP-1:1"},
+            {"id":"win-pinned","app_id":"pinned","workspace":"DP-1:1","pinned":true}
+        ]"#,
+        workspaces,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "the pinned peer does not stop the tiled window from being the only one"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "0 windows",
+        "a pinned window floats above the workspace and is not the only window"
+    );
+
+    app.seed_live_windows_and_workspaces(
+        r#"[
+            {"id":"win-pinned","app_id":"pinned","workspace":"DP-1:1","pinned":true}
+        ]"#,
+        workspaces,
+    );
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_data(0).unwrap().match_text.as_str(), "0 windows");
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "0 windows",
+        "a lone pinned window is still not the only window"
+    );
+}
+
+/// Minimized windows stay mapped and floating, so `is_only_window` counts them as
+/// company. A tiled window with a minimized peer is not alone, and a lone
+/// minimized float is the only window on its workspace.
+#[test]
+fn window_rule_live_match_count_is_only_window_counts_minimized_peers() {
+    let app = TestApp::new(
+        "rule-match-only-minimized",
+        "[[window_rule]]\nmatch.app_id = \"tiled\"\nmatch.is_only_window = true\n\n\
+         [[window_rule]]\nmatch.app_id = \"minimized\"\nmatch.is_only_window = true\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    let workspaces = r#"[
+        {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"dwindle"}
+    ]"#;
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-tiled","app_id":"tiled","workspace":"DP-1:1"},
+            {"id":"win-min","app_id":"minimized","workspace":"DP-1:1","floating":true,"minimized":true}
+        ]"#,
+        workspaces,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "0 windows",
+        "a minimized peer still shares the workspace, so the tiled window is not alone"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "0 windows",
+        "the minimized window has the tiled window as company"
+    );
+
+    app.seed_live_windows_and_workspaces(
+        r#"[
+            {"id":"win-min","app_id":"minimized","workspace":"DP-1:1","floating":true,"minimized":true}
+        ]"#,
+        workspaces,
+    );
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "0 windows",
+        "the absent tiled window cannot match"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "1 window",
+        "a lone minimized float is the only window on its workspace"
+    );
+}
+
+/// `match.output` searches the connector name; other outputs never match, and an
+/// empty array places no constraint.
+#[test]
+fn window_rule_live_match_count_honors_output_selector() {
+    let app = TestApp::new(
+        "rule-match-output",
+        "[[window_rule]]\nmatch.output = \"DP-2\"\n\n\
+         [[window_rule]]\nmatch.output = [\"DP-2\", \"DP-3\"]\n\n\
+         [[window_rule]]\nmatch.output = []\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-dp2","app_id":"dp2","output":"DP-2","workspace":"DP-2:1"},
+            {"id":"win-dp1","app_id":"dp1","output":"DP-1","workspace":"DP-1:1"},
+            {"id":"win-hdmi","app_id":"hdmi","output":"HDMI-A-1","workspace":"HDMI-A-1:1"},
+            {"id":"win-none","app_id":"none","output":"","workspace":"DP-2:1"}
+        ]"#,
+        r#"[
+            {"id":"DP-2:1","name":"main","index":1,"active":true,"layout":"dwindle"},
+            {"id":"DP-1:1","name":"one","index":1,"active":false,"layout":"dwindle"},
+            {"id":"HDMI-A-1:1","name":"tv","index":1,"active":false,"layout":"dwindle"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "only the DP-2 window should match the string selector"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "1 window",
+        "the array form should still exclude DP-1 and HDMI-A-1"
+    );
+    assert_eq!(
+        rules.row_data(2).unwrap().match_text.as_str(),
+        "4 windows",
+        "an empty output array must not constrain the match"
+    );
+}
+
+/// `match.output` searches the monitor descriptor as well as the connector, so a
+/// model or make selects an output without naming its connector. An array matches
+/// across both, and a display without EDID identity remains connector-only.
+#[test]
+fn window_rule_live_match_count_honors_output_descriptor() {
+    let app = TestApp::new(
+        "rule-match-output-descriptor",
+        "[[window_rule]]\nmatch.output = \"VG30VQL1A\"\n\n\
+         [[window_rule]]\nmatch.output = \"ASUSTek\"\n\n\
+         [[window_rule]]\nmatch.output = [\"VG30VQL1A\", \"HDMI-A-1\"]\n\n\
+         [[window_rule]]\nmatch.output = \"HDMI-A-1\"\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[
+            {"name":"DP-2","make":"ASUSTek COMPUTER INC","model":"VG30VQL1A","serial":"MBLMDW017927","config_name":"ASUSTek COMPUTER INC VG30VQL1A MBLMDW017927"},
+            {"name":"DP-1","make":"Dell Inc.","model":"DELL U2720Q","serial":"ABC123","config_name":"Dell Inc. DELL U2720Q ABC123"},
+            {"name":"HDMI-A-1"}
+        ]"#,
+    )
+    .unwrap();
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-dp2","app_id":"dp2","output":"DP-2","workspace":"DP-2:1"},
+            {"id":"win-dp1","app_id":"dp1","output":"DP-1","workspace":"DP-1:1"},
+            {"id":"win-hdmi","app_id":"hdmi","output":"HDMI-A-1","workspace":"HDMI-A-1:1"}
+        ]"#,
+        r#"[
+            {"id":"DP-2:1","name":"main","index":1,"active":true,"layout":"dwindle"},
+            {"id":"DP-1:1","name":"one","index":1,"active":false,"layout":"dwindle"},
+            {"id":"HDMI-A-1:1","name":"tv","index":1,"active":false,"layout":"dwindle"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "the model name should select the DP-2 window through its descriptor"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "1 window",
+        "the make name should select the DP-2 window through its descriptor"
+    );
+    assert_eq!(
+        rules.row_data(2).unwrap().match_text.as_str(),
+        "2 windows",
+        "the array should match the descriptor on DP-2 and the connector on HDMI-A-1"
+    );
+    assert_eq!(
+        rules.row_data(3).unwrap().match_text.as_str(),
+        "1 window",
+        "a display without EDID identity should still match by connector"
+    );
+}
+
+/// A display that reports only some EDID fields still yields a descriptor with
+/// the missing fields rendered as `Unknown`, so a make or the full descriptor
+/// selects it. A display with no identity field at all stays connector-only and
+/// never matches an `Unknown` descriptor.
+#[test]
+fn window_rule_live_match_count_uses_a_partial_edid_descriptor() {
+    let app = TestApp::new(
+        "rule-match-output-partial-edid",
+        "[[window_rule]]\nmatch.output = \"AU Optronics\"\n\n\
+         [[window_rule]]\nmatch.output = \"^AU Optronics 0x6693 Unknown$\"\n\n\
+         [[window_rule]]\nmatch.output = \"^Unknown Unknown Unknown$\"\n\n\
+         [[window_rule]]\nmatch.output = \"HDMI-A-1\"\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[
+            {"name":"DP-2","make":"AU Optronics","model":"0x6693","serial":"","config_name":"AU Optronics 0x6693 Unknown"},
+            {"name":"HDMI-A-1"}
+        ]"#,
+    )
+    .unwrap();
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-dp2","app_id":"dp2","output":"DP-2","workspace":"DP-2:1"},
+            {"id":"win-hdmi","app_id":"hdmi","output":"HDMI-A-1","workspace":"HDMI-A-1:1"}
+        ]"#,
+        r#"[
+            {"id":"DP-2:1","name":"main","index":1,"active":true,"layout":"dwindle"},
+            {"id":"HDMI-A-1:1","name":"tv","index":1,"active":false,"layout":"dwindle"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "the make alone should select the partially-identified DP-2 window"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "1 window",
+        "the descriptor should fill the empty serial with `Unknown`"
+    );
+    assert_eq!(
+        rules.row_data(2).unwrap().match_text.as_str(),
+        "0 windows",
+        "a no-identity display must not match an all-Unknown descriptor"
+    );
+    assert_eq!(
+        rules.row_data(3).unwrap().match_text.as_str(),
+        "1 window",
+        "a no-identity display should still match by connector"
+    );
+}
+
+/// `match.at_startup` has no Umbriel 0.1.0 data source, so a layer rule using it
+/// carries a not-evaluated note; other layer rules stay unflagged.
+#[test]
+fn layer_rule_startup_selector_is_flagged() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "layer_rule[].match.namespace", "type": "string", "default": ""},
+            {"path": "layer_rule[].match.at_startup", "type": "bool", "default": false}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "layer-rule-startup-note",
+        "[[layer_rule]]\nmatch.namespace = \"bar\"\n\n\
+         [[layer_rule]]\nmatch.namespace = \"panel\"\nmatch.at_startup = true\n",
+        schema,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("layers.json"),
+        r#"[
+            {"namespace":"bar","layer":"top","mapped":true},
+            {"namespace":"panel","layer":"top","mapped":true}
+        ]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    app.click_sidebar("Layer Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 2);
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 layer",
+        "a layer rule without at_startup must not be flagged"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "1 layer · startup selector is not evaluated",
+        "a layer rule using at_startup must name the unevaluated selector"
+    );
+
+    app.find_rule("bar").invoke_accessible_default_action();
+    settle(200);
+    assert!(
+        !app.ui.get_rule_selected_detail().contains("not evaluated"),
+        "the unflagged rule's detail gained a note: {}",
+        app.ui.get_rule_selected_detail()
+    );
+
+    app.find_rule("panel").invoke_accessible_default_action();
+    settle(200);
+    assert!(
+        app.ui
+            .get_rule_selected_detail()
+            .contains("startup selector is not evaluated"),
+        "the flagged rule's detail lost its note: {}",
+        app.ui.get_rule_selected_detail()
+    );
+}
+
+/// `match.is_cast_target` and `match.at_startup` cannot be evaluated from
+/// Umbriel 0.1.0 data, so the rule's match text flags them; rules without them
+/// stay unflagged.
+#[test]
+fn window_rule_unevaluated_selectors_are_flagged() {
+    let app = TestApp::new(
+        "rule-match-unevaluated",
+        "[[window_rule]]\nmatch.app_id = \"plain\"\n\n\
+         [[window_rule]]\nmatch.app_id = \"cast\"\nmatch.is_cast_target = true\n\n\
+         [[window_rule]]\nmatch.app_id = \"start\"\nmatch.at_startup = true\n\n\
+         [[window_rule]]\nmatch.app_id = \"both\"\nmatch.is_cast_target = true\nmatch.at_startup = false\n",
+        RULE_WORKSPACE_SCHEMA,
+    );
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-plain","app_id":"plain","workspace":"DP-1:1"},
+            {"id":"win-cast","app_id":"cast","workspace":"DP-1:1"},
+            {"id":"win-start","app_id":"start","workspace":"DP-1:1"},
+            {"id":"win-both","app_id":"both","workspace":"DP-1:1"}
+        ]"#,
+        r#"[
+            {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"master"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 4);
+    let texts: Vec<String> = (0..rules.row_count())
+        .map(|index| rules.row_data(index).unwrap().match_text.to_string())
+        .collect();
+    assert_eq!(texts[0], "1 window");
+    assert!(
+        !texts[0].contains("not evaluated"),
+        "a rule without the unevaluated selectors must not be flagged: {texts:?}"
+    );
+    assert_eq!(texts[1], "1 window · cast-target selector is not evaluated");
+    assert_eq!(texts[2], "1 window · startup selector is not evaluated");
+    assert_eq!(
+        texts[3],
+        "1 window · cast-target and startup selectors are not evaluated"
+    );
+}
+
 #[test]
 fn window_rule_draft_saves_match_and_position_as_one_rule() {
     let schema = r#"{
@@ -3402,7 +3970,10 @@ const KEYBIND_DETAIL_SCHEMA: &str = r#"{
 
 const KEYBIND_DETAIL_CONFIG: &str = "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Return\" = \"spawn kitty\"\n\"Super+Q\" = \"close-window\"\n";
 
-const KEYBIND_SEARCH_CONFIG: &str = "[general]\nmod_key = \"Super\"\n\n[include]\nfiles = [\"extra-keys.toml\"]\n\n[keybinds]\n\"Mod+Shift+Q\" = \"spawn kitty\"\n\"Super+X\" = \"close-window\"\n\n[keybinds.\"Super+R\"]\naction = \"focus-next\"\nsubmap = \"resize\"\n";
+/// The submap is the `submap[name],` chord prefix; the table `submap` field is
+/// a transition and is deliberately left as `reset` so a journey would catch a
+/// regression that reads the layer from it.
+const KEYBIND_SEARCH_CONFIG: &str = "[general]\nmod_key = \"Super\"\n\n[include]\nfiles = [\"extra-keys.toml\"]\n\n[keybinds]\n\"Mod+Shift+Q\" = \"spawn kitty\"\n\"Super+X\" = \"close-window\"\n\n[keybinds.\"submap[resize],Super+R\"]\naction = \"focus-next\"\nsubmap = \"reset\"\n";
 
 const KEYBIND_SEARCH_INCLUDE: &str = "[keybinds]\n\"Super+E\" = \"spawn editor\"\n";
 
@@ -4756,7 +5327,7 @@ fn keybind_search_matches_chord_action_source_and_submap_case_insensitively() {
     keybind_search(&app, "RESIZE");
     assert_eq!(app.ui.get_keybinds().row_count(), 1);
     let submap = app.ui.get_keybinds().row_data(0).unwrap();
-    assert_eq!(submap.chord.as_str(), "Super+R");
+    assert_eq!(submap.chord.as_str(), "submap[resize],Super+R");
     assert_eq!(submap.submap.as_str(), "resize");
 
     keybind_search(&app, "spawn");
@@ -4894,12 +5465,15 @@ fn keybind_detail_survives_filtering_and_back_shows_the_filtered_rows() {
     app.click_sidebar("Keybinds");
     settle(300);
 
-    open_keybind(&app, "Super+R");
+    open_keybind(&app, "submap[resize],Super+R");
     assert_eq!(
         app.ui.get_keybind_breadcrumb().as_str(),
-        "Keybinds / Super+R"
+        "Keybinds / submap[resize],Super+R"
     );
-    assert_eq!(app.ui.get_keybind_detail_chord().as_str(), "Super+R");
+    assert_eq!(
+        app.ui.get_keybind_detail_chord().as_str(),
+        "submap[resize],Super+R"
+    );
     assert_eq!(app.ui.get_keybind_detail_action().as_str(), "focus-next");
     assert!(
         app.ui.get_keybind_detail_source().contains("config.toml"),
@@ -4907,7 +5481,10 @@ fn keybind_detail_survives_filtering_and_back_shows_the_filtered_rows() {
         app.ui.get_keybind_detail_source()
     );
     assert_eq!(app.ui.get_keybind_detail_submap().as_str(), "resize");
-    assert!(app.find_button_opt("Delete Super+R").is_some());
+    assert!(
+        app.find_button_opt("Delete submap[resize],Super+R")
+            .is_some()
+    );
 
     set_keybind_query(&app, "kitty");
     assert!(
@@ -4916,10 +5493,10 @@ fn keybind_detail_survives_filtering_and_back_shows_the_filtered_rows() {
     );
     assert_eq!(
         app.ui.get_keybind_breadcrumb().as_str(),
-        "Keybinds / Super+R"
+        "Keybinds / submap[resize],Super+R"
     );
     assert!(
-        find_accessible_text(&app, "Super+R").is_some(),
+        find_accessible_text(&app, "submap[resize],Super+R").is_some(),
         "the detail page lost its chord"
     );
     assert!(
@@ -4954,7 +5531,7 @@ fn keybind_detail_survives_filtering_and_back_shows_the_filtered_rows() {
             .match_predicate(|element| {
                 element
                     .accessible_label()
-                    .is_some_and(|label| label.starts_with("Super+R · "))
+                    .is_some_and(|label| label.starts_with("submap[resize],Super+R · "))
             })
             .find_first()
             .is_none(),
@@ -5099,15 +5676,16 @@ fn keybind_detail_shows_breadcrumb_action_source_and_submap() {
     assert!(app.find_text_input_opt("Search keybinds").is_none());
 
     back_to_keybinds(&app);
-    open_keybind(&app, "Super+R");
+    open_keybind(&app, "submap[resize],Super+R");
     assert_eq!(
         app.ui.get_keybind_breadcrumb().as_str(),
-        "Keybinds / Super+R"
+        "Keybinds / submap[resize],Super+R"
     );
     assert!(
         find_accessible_text_containing(&app, "focus-next").is_some(),
         "the detail page should show the submap binding's action"
     );
+    assert_eq!(app.ui.get_keybind_detail_submap().as_str(), "resize");
     assert!(
         find_accessible_text_containing(&app, "Submap · resize").is_some(),
         "the detail page should show the submap line"
@@ -5310,6 +5888,601 @@ fn keybind_detail_page_stays_inside_the_window_at_minimum_sizes() {
         assert_keybind_page_widths(&app, width as f32);
         assert_keybind_browse_geometry(&app);
     }
+}
+
+/// Two bindings in the default submap whose chords normalize equally, one using
+/// the `Mod` alias and one the configured modifier name.
+const KEYBIND_CONFLICT_CONFIG: &str = "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Mod+2\" = \"spawn foot\"\n\"Super+2\" = \"spawn kitty\"\n";
+
+fn keybind_conflict_panel(app: &TestApp) -> Option<ElementHandle> {
+    ElementHandle::find_by_element_type_name(&app.ui, "KeybindConflictPanel").next()
+}
+
+/// The detail page lists the selected binding's normalized conflict peers, one
+/// `chord · submap · source · action` line each, and renders the panel.
+#[test]
+fn keybind_detail_lists_normalized_conflict_peers() {
+    let app = TestApp::new(
+        "keybind-conflict-peers",
+        KEYBIND_CONFLICT_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Mod+2");
+    let source = vespera::app::shorten_path(&app.config);
+    let expected = format!("Super+2 · - · {source} · spawn kitty");
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        1,
+        "Mod+2 and Super+2 are the same chord when mod_key = Super"
+    );
+    assert_eq!(app.ui.get_keybind_conflict_detail().as_str(), expected);
+    assert_eq!(app.ui.get_keybind_detail_chord().as_str(), "Mod+2");
+    assert_eq!(app.ui.get_keybind_detail_action().as_str(), "spawn foot");
+    let parts: Vec<&str> = expected.split(" · ").collect();
+    assert_eq!(
+        parts,
+        vec!["Super+2", "-", source.as_str(), "spawn kitty"],
+        "the detail line should be chord · submap · source · action: {expected:?}"
+    );
+
+    let panel = keybind_conflict_panel(&app).expect("the conflict panel should be mounted");
+    assert!(panel.size().width > 0.0 && panel.size().height > 0.0);
+    let header = find_accessible_text(
+        &app,
+        "1 conflict: these bindings use the same chord after normalization.",
+    )
+    .expect("the conflict header should be announced");
+    let body = find_accessible_text(
+        &app,
+        &format!(
+            "Conflicting bindings: {}",
+            app.ui.get_keybind_conflict_detail()
+        ),
+    )
+    .expect("the conflict lines should be announced");
+    let header_position = header.absolute_position();
+    let body_position = body.absolute_position();
+    assert!(
+        body_position.y >= header_position.y,
+        "the conflict lines should render below the header"
+    );
+}
+
+/// A binding without a peer reports no conflict and mounts no panel, so the
+/// detail page does not shift.
+#[test]
+fn keybind_conflict_panel_hides_without_a_conflict() {
+    let app = TestApp::new(
+        "keybind-conflict-none",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+Q\" = \"close-window\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Super+Q");
+    assert_eq!(app.ui.get_keybind_conflict_count(), 0);
+    assert!(app.ui.get_keybind_conflict_detail().is_empty());
+    assert!(
+        keybind_conflict_panel(&app).is_none(),
+        "the conflict panel must not be mounted at count 0"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "Conflicting bindings:").is_none(),
+        "no conflict lines should be announced without a conflict"
+    );
+}
+
+/// A pending rename into a conflicting chord updates the count and detail
+/// before save, and renaming back clears them.
+#[test]
+fn keybind_conflict_detail_follows_a_pending_rename() {
+    let app = TestApp::new(
+        "keybind-conflict-rename",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+W\" = \"spawn old\"\n\"Mod+Shift+Q\" = \"spawn q\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Super+W");
+    assert_eq!(app.ui.get_keybind_conflict_count(), 0);
+    assert!(keybind_conflict_panel(&app).is_none());
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+Shift+Q");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+Shift+Q"
+    );
+    let source = vespera::app::shorten_path(&app.config);
+    let expected = format!("Mod+Shift+Q · - · {source} · spawn q");
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        1,
+        "the pending rename should expose the normalized peer before save"
+    );
+    assert_eq!(app.ui.get_keybind_conflict_detail().as_str(), expected);
+    assert!(
+        keybind_conflict_panel(&app).is_some(),
+        "the panel should follow a pending rename"
+    );
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    app.type_into("Chord", "Super+W");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        app.ui.get_keybind_breadcrumb().as_str(),
+        "Keybinds / Super+W"
+    );
+    assert_eq!(app.ui.get_keybind_conflict_count(), 0);
+    assert!(app.ui.get_keybind_conflict_detail().is_empty());
+    assert!(keybind_conflict_panel(&app).is_none());
+}
+
+/// At the minimum window the conflict panel stays inside the detail page and
+/// window, and the action buttons remain reachable below it.
+#[test]
+fn keybind_conflict_panel_fits_at_the_minimum_window() {
+    let app = TestApp::new(
+        "keybind-conflict-geometry",
+        KEYBIND_CONFLICT_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Mod+2");
+    assert_eq!(app.ui.get_keybind_conflict_count(), 1);
+    let page = keybind_page_shell(&app);
+    let page_position = page.absolute_position();
+    let page_size = page.size();
+    let window_height = logical_window_size(&app).1;
+
+    let panel = keybind_conflict_panel(&app).expect("the conflict panel should be mounted");
+    let position = panel.absolute_position();
+    let size = panel.size();
+    assert!(
+        position.x >= page_position.x - 0.5 && position.y >= page_position.y - 0.5,
+        "the conflict panel starts outside the detail page: {position:?}"
+    );
+    assert!(
+        position.x + size.width <= page_position.x + page_size.width + 0.5,
+        "the conflict panel overflows the detail page: {}..{}",
+        position.x,
+        position.x + size.width
+    );
+    assert!(
+        position.y + size.height <= window_height + 0.5,
+        "the conflict panel extends below the window: {}",
+        position.y + size.height
+    );
+
+    for label in ["Change action", "Change chord", "Delete Mod+2"] {
+        let button = app
+            .find_button_opt(label)
+            .unwrap_or_else(|| panic!("action button {label:?} is missing"));
+        let button_position = button.absolute_position();
+        let button_size = button.size();
+        assert!(
+            button_position.y >= position.y + size.height - 0.5,
+            "action button {label:?} should sit below the conflict panel"
+        );
+        assert!(
+            button_position.y + button_size.height <= window_height + 0.5,
+            "action button {label:?} extends below the window: {}",
+            button_position.y + button_size.height
+        );
+    }
+}
+
+/// The conflict panel takes the detail column's width inside the keybind panel's
+/// padding, so a short peer list cannot clamp it and it lines up with the summary
+/// and hint above it at the minimum window.
+#[test]
+fn keybind_conflict_panel_spans_the_detail_column() {
+    let app = TestApp::new(
+        "keybind-conflict-column-width",
+        KEYBIND_CONFLICT_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Mod+2");
+    assert_eq!(app.ui.get_keybind_conflict_count(), 1);
+
+    let expected = content_column(920.0).1 - KEYBIND_PANEL_PADDING * 2.0;
+    assert!(
+        (expected - 591.0).abs() <= 0.5,
+        "the minimum detail column should be 591 px, got {expected}"
+    );
+
+    let panel = keybind_conflict_panel(&app).expect("the conflict panel should be mounted");
+    let panel_width = panel.size().width;
+    assert!(
+        (panel_width - expected).abs() <= 0.5,
+        "the conflict panel width {panel_width} != detail column {expected}"
+    );
+
+    let summary = ElementHandle::find_by_element_type_name(&app.ui, "KeybindDetailSummary")
+        .next()
+        .expect("the detail summary should be mounted");
+    let hint_text = app.ui.get_keybind_detail_hint();
+    assert!(
+        !hint_text.is_empty(),
+        "the detail hint should describe the binding"
+    );
+    let hint = find_accessible_text(&app, hint_text.as_str())
+        .expect("the detail hint should be announced");
+
+    for (label, neighbor) in [("summary", summary), ("hint", hint)] {
+        let width = neighbor.size().width;
+        assert!(
+            (width - panel_width).abs() <= 0.5,
+            "the conflict panel width {panel_width} != {label} width {width}"
+        );
+    }
+}
+
+/// The editor's duplicate message names the peer's source file and submap, so a
+/// conflict in a submap is actionable without searching the list. The submap is
+/// the chord prefix; the table's `submap` transition is not the layer.
+#[test]
+fn keybind_editor_duplicate_message_names_source_and_submap() {
+    let app = TestApp::new(
+        "keybind-conflict-message",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds.\"submap[resize],Super+K\"]\naction = \"output-focus-next\"\nsubmap = \"reset\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Action", "close-window");
+    app.type_into("Chord", "submap[resize],Super+K");
+
+    let source = vespera::app::shorten_path(&app.config);
+    let warning = app.ui.get_keybind_chord_warning();
+    assert!(
+        warning.contains("already bound"),
+        "unexpected warning: {warning}"
+    );
+    assert!(
+        warning.contains(&source),
+        "the warning should name the peer's source {source:?}: {warning}"
+    );
+    assert!(
+        warning.contains("submap “resize”"),
+        "the warning should name the peer's submap: {warning}"
+    );
+    assert_eq!(
+        warning,
+        format!(
+            "submap[resize],Super+K is already bound to “output-focus-next” in {source} \
+             (submap “resize”). Select it in the list and use Change action."
+        )
+    );
+    assert!(app.ui.get_keybind_chord_blocked());
+    assert!(!app.ui.get_keybind_editor_ready());
+}
+
+/// A bare chord and the same chord in a submap are different bindings: only the
+/// shared layer can conflict, so the bare binding reports no peers.
+#[test]
+fn keybind_conflicts_ignore_other_submaps() {
+    let app = TestApp::new(
+        "keybind-conflict-layers",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Mod+K\" = \"spawn root\"\n\n\
+         [keybinds.\"submap[resize],Mod+K\"]\naction = \"spawn resize\"\n\n\
+         [keybinds.\"submap[resize],Super+K\"]\naction = \"spawn resize two\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    assert_eq!(app.ui.get_keybinds().row_count(), 3);
+    let conflicts = |chord: &str| {
+        app.ui
+            .get_keybinds()
+            .iter()
+            .find(|row| row.chord.as_str() == chord)
+            .unwrap_or_else(|| panic!("missing row {chord:?}"))
+            .conflict
+    };
+    assert!(
+        !conflicts("Mod+K"),
+        "a bare chord must not conflict with a submap binding"
+    );
+    assert!(conflicts("submap[resize],Mod+K"));
+    assert!(conflicts("submap[resize],Super+K"));
+
+    open_keybind(&app, "Mod+K");
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        0,
+        "the bare binding has no peer in its own layer"
+    );
+    assert!(app.ui.get_keybind_conflict_detail().is_empty());
+    assert!(keybind_conflict_panel(&app).is_none());
+
+    back_to_keybinds(&app);
+    open_keybind(&app, "submap[resize],Mod+K");
+    let source = vespera::app::shorten_path(&app.config);
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        1,
+        "only the peer in the same resize layer conflicts"
+    );
+    assert_eq!(
+        app.ui.get_keybind_conflict_detail().as_str(),
+        format!("submap[resize],Super+K · resize · {source} · spawn resize two")
+    );
+    let detail = app.ui.get_keybind_conflict_detail();
+    assert!(
+        !detail.contains("Mod+K · "),
+        "the bare binding leaked into the resize layer's peers: {detail}"
+    );
+}
+
+/// Only a strict `submap[NAME]` prefix is a layer. A malformed prefix such as
+/// `submap [resize],K` stays part of a default-layer chord, so it never conflicts
+/// with the real `submap[resize],K` binding.
+#[test]
+fn keybind_conflicts_require_a_strict_submap_prefix() {
+    let app = TestApp::new(
+        "keybind-conflict-strict-submap",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"submap[resize],K\" = \"spawn resize\"\n\"submap [resize],K\" = \"spawn default\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    assert_eq!(app.ui.get_keybinds().row_count(), 2);
+    let conflicts = |chord: &str| {
+        app.ui
+            .get_keybinds()
+            .iter()
+            .find(|row| row.chord.as_str() == chord)
+            .unwrap_or_else(|| panic!("missing row {chord:?}"))
+            .conflict
+    };
+    assert!(
+        !conflicts("submap[resize],K"),
+        "the strict prefix binding has no peer"
+    );
+    assert!(
+        !conflicts("submap [resize],K"),
+        "a malformed prefix must not be treated as the resize layer"
+    );
+
+    open_keybind(&app, "submap[resize],K");
+    assert_eq!(app.ui.get_keybind_detail_submap().as_str(), "resize");
+    assert_eq!(app.ui.get_keybind_conflict_count(), 0);
+    assert!(keybind_conflict_panel(&app).is_none());
+
+    back_to_keybinds(&app);
+    open_keybind(&app, "submap [resize],K");
+    assert_eq!(
+        app.ui.get_keybind_detail_submap().as_str(),
+        "",
+        "a malformed prefix is part of the default-layer chord"
+    );
+    assert_eq!(app.ui.get_keybind_conflict_count(), 0);
+    assert!(keybind_conflict_panel(&app).is_none());
+}
+
+/// Umbriel parses keysyms case-insensitively and stores the lowered keysym, so
+/// `Super+K` and `Super+k` are one binding; modifier names and order still fold,
+/// so two spellings of the shifted K conflict.
+#[test]
+fn keybind_conflicts_lowercase_keysyms_and_normalize_modifiers() {
+    let app = TestApp::new(
+        "keybind-conflict-keysym-case",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+K\" = \"spawn upper\"\n\"Super+k\" = \"spawn lower\"\n\"Super+Shift+K\" = \"spawn shifted\"\n\"SHIFT+super+K\" = \"spawn shifted alias\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    assert_eq!(app.ui.get_keybinds().row_count(), 4);
+    let conflicts = |chord: &str| {
+        app.ui
+            .get_keybinds()
+            .iter()
+            .find(|row| row.chord.as_str() == chord)
+            .unwrap_or_else(|| panic!("missing row {chord:?}"))
+            .conflict
+    };
+    assert!(conflicts("Super+K"), "K and k are the same lowered keysym");
+    assert!(conflicts("Super+k"), "K and k are the same lowered keysym");
+    assert!(
+        conflicts("Super+Shift+K"),
+        "modifier names and order are normalized"
+    );
+    assert!(
+        conflicts("SHIFT+super+K"),
+        "modifier names and order are normalized"
+    );
+
+    let source = vespera::app::shorten_path(&app.config);
+    open_keybind(&app, "Super+k");
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        1,
+        "the lowercase keysym should conflict with the uppercase spelling"
+    );
+    assert_eq!(
+        app.ui.get_keybind_conflict_detail().as_str(),
+        format!("Super+K · - · {source} · spawn upper")
+    );
+    assert!(
+        keybind_conflict_panel(&app).is_some(),
+        "the conflict panel should be mounted for a keysym-case peer"
+    );
+
+    back_to_keybinds(&app);
+    open_keybind(&app, "Super+Shift+K");
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        1,
+        "the other shifted spelling should conflict after modifier normalization"
+    );
+    assert_eq!(
+        app.ui.get_keybind_conflict_detail().as_str(),
+        format!("SHIFT+super+K · - · {source} · spawn shifted alias")
+    );
+    let detail = app.ui.get_keybind_conflict_detail();
+    assert!(
+        !detail.contains("Super+k · ") && !detail.contains("Super+K · "),
+        "an unshifted or lowercase binding leaked into the shifted peers: {detail}"
+    );
+}
+
+/// A long conflict list scrolls inside a capped body, so the detail page's
+/// actions stay reachable at the minimum window.
+#[test]
+fn keybind_conflict_panel_handles_many_peers_at_minimum_window() {
+    // Four distinct raw keys (TOML keys are case-sensitive) all normalize to
+    // `super+2` in the default layer.
+    let app = TestApp::new(
+        "keybind-conflict-many",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Mod+2\" = \"spawn alpha\"\n\"Super+2\" = \"spawn bravo\"\n\"super+2\" = \"spawn charlie\"\n\"MOD+2\" = \"spawn delta\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Mod+2");
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        3,
+        "the other three raw keys normalize to the selected chord"
+    );
+    let detail = app.ui.get_keybind_conflict_detail().to_string();
+    assert_eq!(detail.lines().count(), 3, "one line per peer: {detail:?}");
+    for chord in ["Super+2", "super+2", "MOD+2"] {
+        assert!(
+            detail.contains(&format!("{chord} · - · ")),
+            "missing peer {chord:?} in {detail:?}"
+        );
+    }
+    let header = find_accessible_text(
+        &app,
+        "3 conflicts: these bindings use the same chord after normalization.",
+    )
+    .expect("the conflict header should be announced");
+
+    let panel = keybind_conflict_panel(&app).expect("the conflict panel should be mounted");
+    let panel_position = panel.absolute_position();
+    let panel_size = panel.size();
+    let window_height = logical_window_size(&app).1;
+
+    let body = find_accessible_text(&app, &format!("Conflicting bindings: {detail}"))
+        .expect("the conflict lines should be announced");
+    let scroll = panel
+        .query_descendants()
+        .match_type_name("FlatScrollView")
+        .find_first()
+        .expect("the peer list should live in a scroll view");
+    assert!(
+        header.absolute_position().y < body.absolute_position().y,
+        "the header should render above the peer lines"
+    );
+
+    // 72 px of peer lines plus the header, padding, and border never exceed a
+    // small constant; the exact chrome is derived from the theme tokens.
+    assert!(
+        panel_size.height <= 72.0 + 64.0,
+        "the panel body should stay within the 72 px cap plus chrome: {}",
+        panel_size.height
+    );
+    assert!(
+        scroll.size().height <= 72.5,
+        "the peer list viewport should be capped at 72 px: {}",
+        scroll.size().height
+    );
+    assert!(
+        body.size().height > scroll.size().height,
+        "the peer list should overflow and scroll: body {} <= scroll {}",
+        body.size().height,
+        scroll.size().height
+    );
+    assert!(
+        panel_position.y + panel_size.height <= window_height + 0.5,
+        "the conflict panel extends below the window: {}",
+        panel_position.y + panel_size.height
+    );
+
+    for label in ["Change action", "Change chord", "Delete Mod+2"] {
+        let button = app
+            .find_button_opt(label)
+            .unwrap_or_else(|| panic!("action button {label:?} is missing"));
+        let position = button.absolute_position();
+        let size = button.size();
+        assert!(
+            position.y >= panel_position.y + panel_size.height - 0.5,
+            "action button {label:?} should sit below the conflict panel"
+        );
+        assert!(
+            position.y + size.height <= window_height + 0.5,
+            "action button {label:?} extends below the window: {}",
+            position.y + size.height
+        );
+    }
+}
+
+/// Closing the detail page drops the conflict model, so a stale panel cannot
+/// affect the list page.
+#[test]
+fn keybind_conflict_detail_clears_when_the_detail_closes() {
+    let app = TestApp::new(
+        "keybind-conflict-close",
+        KEYBIND_CONFLICT_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    open_keybind(&app, "Mod+2");
+    assert!(app.ui.get_keybind_conflict_count() > 0);
+    assert!(!app.ui.get_keybind_conflict_detail().is_empty());
+    assert!(keybind_conflict_panel(&app).is_some());
+
+    back_to_keybinds(&app);
+    assert_eq!(
+        app.ui.get_keybind_conflict_count(),
+        0,
+        "the conflict count should clear with the detail page"
+    );
+    assert!(
+        app.ui.get_keybind_conflict_detail().is_empty(),
+        "the conflict detail should clear with the detail page"
+    );
+    assert!(keybind_conflict_panel(&app).is_none());
 }
 
 #[test]

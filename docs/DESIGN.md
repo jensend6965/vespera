@@ -53,8 +53,12 @@ own padding.
 - **Tabs and workspaces** — tabs are wrapping `ToolButton` chips at `page-gutter` forming
   an accordion (one open, first initially). Rules use a two-pane split at
   `rules-list-width` 320 px, Match first. Keybinds use a searchable list plus a detail page
-  (Back, breadcrumb, chord, action, source, submap, Change action/chord, Delete, advanced
-  fields); **New keybind** opens the only new-binding editor.
+  (Back, breadcrumb, full chord, action, source, a `Submap` layer, a conditional conflict
+  panel, Change action/chord, Delete, advanced fields); **New keybind** opens the only
+  new-binding editor. The detail page's `Submap` line is the strict `submap[name]` chord
+  prefix: the key must start with `submap[` (no leading whitespace), the name runs to the
+  first `]`, and one comma may follow; the table's `submap = "…"` key is a post-action
+  transition and a separate field.
 - **Window and status** — preferred 1180 × 780, minimum 920 × 600; `window-max-width`
   100000 px prevents winit capping at 920 px. No footer; the Dashboard shows version,
   option count, config path, and diagnostics. File Routing uses `file-route-label-width`
@@ -155,7 +159,8 @@ Widths: `window-max-width` 100000; `field-width` 220; `field-width-lg` 340;
 `action-arg-label-width` 120; `rule-index-width` 22; `raw-list-width` 250;
 `raw-gutter-width` 48; `file-route-label-width` 190; `config-path-width` 190;
 `value-chip-min-width`/`max-width` 52/240; `picker-detail-width` 170; `list-height` 216;
-`dialog` 620 × 520; `watch-interval` 1000 ms; `enum-menu-rows` 8. Composer body:
+`keybind-conflict-max-height` 72; `dialog` 620 × 520; `watch-interval` 1000 ms;
+`enum-menu-rows` 8. Composer body:
 `min(preferred, max(action-composer-max-height` 48 px`, window height ×
 action-composer-height-share` 0.15)))`.
 
@@ -201,6 +206,24 @@ Only the fold animates layout (`height`, `ease-in-out`).
 - **Other rows and cards** — keybind/rule `row-height-sm`, chord at `keybind-column-width`;
   action `row-height-md`; raw file `row-height-xs`; diagnostic `diagnostic-height`; stat
   `stat-card-height`; page panel `radius-xl`; empty state `surface-container`, `space-xl`.
+  The selected rule's detail appends `· cast-target selector is not evaluated` (or
+  startup, or both) when the rule uses a selector the live tester cannot evaluate.
+- **Keybind conflict panel** — mounted only above count 0, between the detail summary/hint
+  and the action buttons, so a conflict-free page does not shift. `surface-container` panel
+  at `radius-lg`, `stroke-thin` `error` border, `panel-padding`, `gap-controls`; header
+  `1 conflict`/`N conflicts` in `error` `font-body` 600 and fixed; the peer list below it
+  scrolls inside `keybind-conflict-max-height` 72 px, so a long list cannot displace the
+  action row. Body `font-caption` `font-mono`, `word-wrap`, one
+  `chord · layer · source · action` line each, the chord being the full TOML key and `-`
+  marking an empty layer. Peers are grouped by layer plus normalized chord, so a bare key
+  and a `submap[NAME],` binding never appear together; normalization folds modifier names,
+  order, and keysym case, so `Super+K` and `Super+k` conflict; `super`, `logo`, and `win`
+  mean Super, `meta` is not an alias, and a spaced `Super + K` never normalizes. The panel
+  width is fixed at `content-inner-width - panel-padding * 2` (591 px at the 920 px
+  minimum) rather than stretched, because a nested `VerticalLayout` would otherwise clamp
+  it to a short peer list. The header announces "…these bindings use the same chord after
+  normalization" and the body "Conflicting bindings: …";
+  the panel must leave Change action/Change chord/Delete reachable at the minimum window.
 - **Raw editor** — inset well at `radius-lg`, mono `font-caption`; `raw-gutter-width` gutter
   beside a `FlatScrollView` + `TextInput` (`single-line: false`); numbers at
   `raw-line-height-factor`, `accessible-role: none`; caret-line band; PageUp/PageDown via

@@ -43,8 +43,21 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Main config plus required and optional includes, with per-leaf provenance.
 - Per-section file routing and discovery of unloaded `.toml` files.
 - Window, layer, workspace, scratchpad, and security-context rules; window and layer rules
-  show live match counts.
+  show live match counts. Window selectors are evaluated live except cast-target and
+  startup, which are flagged as not evaluated, and the workspace selectors on scratchpad
+  windows, which `umbriel windows` reports without a workspace: `match.layout` is an exact
+  enum, `match.is_alone` follows Umbriel's scrolling columns, `match.is_only_window` counts
+  floating and minimized peers but not pinned or scratchpad ones, never matches such a
+  window itself, and `match.output` matches the connector or the monitor descriptor
+  (`make model serial`; used when any EDID field exists, with missing fields rendered
+  `Unknown`; connector-only when none do). Layer rules match namespace and layer, with the
+  startup note.
 - Keybind list, chord recorder, action catalog, argument composer, and duplicate detection.
+  A layer is the strict `submap[name]` chord prefix, so whitespace before it or a malformed
+  bracket is part of the chord; peers are compared after normalizing modifier names, order,
+  and keysym case (`Super+K` and `Super+k` conflict). `super`, `logo`, and `win` all mean
+  Super, `meta` is not an alias, and a spaced `Super + K` never matches. The detail page
+  lists each peer's full chord, layer, and source file in a capped scrolling panel.
 - Output and workspace editors, including dynamic, fixed-count, and named workspace models.
 - Raw TOML fallback with exact-text saves and display-only syntax highlighting.
 - Palette import from the system theme files, plus an About page with license and credits.
@@ -94,7 +107,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-549 tests: 284 unit, 3 metadata-description integration, and 262 headless UI journeys.
+600 tests: 314 unit, 3 metadata-description integration, and 283 headless UI journeys.
 The journeys need no display. CI runs formatting, clippy, build, and tests on pushes to
 `main` and on pull requests.
 
@@ -105,8 +118,8 @@ Known gaps include:
 
 - No config creation when `~/.config/umbriel/config.toml` is missing; map and numeric-array
   options are read-only.
-- Cross-file rule reordering is refused, and rule matching is a live-count check, not a
-  full selector evaluator.
+- Cross-file rule reordering is refused; cast-target (window rules) and startup (window and
+  layer rules) selectors are reported but not evaluated.
 - Raw highlighting stops above 400 lines and treats tab or non-ASCII lines as plain text.
 - Accessibility is basic: keyboard navigation and screen-reader coverage are partial.
 

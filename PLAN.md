@@ -16,10 +16,12 @@ evening star. Noctalia and Umbriel logos, wordmarks, and app icons are never use
 ## Implementation summary
 
 M0–M3 first pass landed: schema browser and merge, safe editing with
-preview/backup/rollback, rules and keybinds, routing and discovery, raw TOML with
-display-only syntax highlighting, option prerequisites, and generated metadata for
-Umbriel 0.1.0 revision `360edb827c2d` (301 descriptions of 484 leaves, 62%). M4
-(packaging, theme preview canvas, accessibility pass) is open.
+preview/backup/rollback, rules with live match evaluation (exact layout, scrolling-column
+alone, pinned-aware only-window with minimized peers, descriptor-aware output selectors;
+cast-target/startup flagged as not evaluated), layer-scoped keybind conflict details,
+routing and discovery, raw TOML with display-only syntax highlighting, option prerequisites,
+and generated metadata for Umbriel 0.1.0 revision `360edb827c2d` (301 descriptions of 484
+leaves, 62%). M4 (packaging, theme preview canvas, accessibility pass) is open.
 Distribution is a public GitHub repository with a user-local installer and no distro
 packaging; issues are welcome, but pull requests are not accepted for now.
 
@@ -364,15 +366,58 @@ badges for affected keys are planned.
 
 ## 10. Live system integration
 
-Current live data comes from one-shot CLI queries: outputs, windows, layers,
-workspaces, effects, and `msg --help` for the action catalog. No IPC socket is required.
+Current live data comes from one-shot CLI queries: outputs, windows, layers, workspaces
+(layout included), effects, and `msg --help` for the action catalog. Counts refresh on
+reload or Refresh, not on a push stream. No IPC socket is required.
+
+Window rules are evaluated against the last live window and workspace lists: app ID,
+title, XDG tag, output, content type, floating/focused/pinned/dialog/scratchpad state,
+maximized and maximized-to-edges flags, `match.layout`, `match.is_alone`, and
+`match.is_only_window`. `match.layout` is an exact enum (`scrolling`, `dwindle`, `master`,
+`stacking`) as a string or array. `match.is_alone` mirrors Umbriel's scrolling-column rule:
+only tiled windows count, a scrolling workspace matches every window of its only occupied
+column together, and any other layout needs exactly one tiled window.
+`match.is_only_window` counts every window that shares the workspace: floating and
+minimized peers count, pinned and scratchpad ones do not, and a pinned or scratchpad window
+itself never matches, so a lone minimized float does. `match.output` matches the window's
+connector or its monitor descriptor (`make model serial`, preferring Umbriel's
+`config_name`) by regex or substring, any one array element sufficing. Umbriel uses the
+descriptor whenever any EDID identity field is present and renders missing fields as
+`Unknown`, so a partial identity such as `AU Optronics 0x6693 Unknown` still matches; only
+a display with no EDID field at all answers to its connector alone. Empty arrays are
+unconstrained for `app_id`, `title`, `xdg_tag`, and `output` as well. A window with no
+workspace never matches `layout`, `is_alone`, or `is_only_window`; when the live workspace
+list does not know the workspace, `layout` and `is_alone` cannot be judged, while
+`is_only_window` still counts by workspace id. Scratchpad windows report an empty workspace
+in `umbriel windows`, so Vespera cannot evaluate those selectors for them even though
+Umbriel judges the rule against the scratchpad workspace. A window with no output never
+matches a configured `output`.
+`match.is_cast_target` (window rules) and `match.at_startup` (window and layer rules) have
+no data source in Umbriel 0.1.0, so a rule using them appends `cast-target selector is not
+evaluated`, `startup selector is not evaluated`, or both to its match text. Layer rules
+match namespace and layer only, plus that startup note.
+
+Keybind conflicts are computed from the config alone. A key's layer is the strict
+`submap[name]` chord prefix: the key must start with `submap[`, the name runs to the first
+`]`, and one comma may follow, so leading whitespace, an empty name, or a missing `]` is
+part of the chord rather than a layer. The table's `submap = "…"` field is a transition
+applied after the action, never layer membership. Peers are grouped by layer plus
+normalized chord; normalization folds modifier names, order, and keysym case, so `Super+K`
+and `Super+k` are the same chord, while a bare `K` and a `submap[resize],K` never conflict.
+`super`, `logo`, and `win` all normalize to Super; `meta` is not an alias and stays part of
+the key. Umbriel splits on `+` without trimming, so a spaced chord such as `Super + K` is
+invalid and never normalizes equal to a valid one. The detail page lists peers as the full
+TOML chord, layer, source file, and action. That list scrolls inside
+`keybind-conflict-max-height` (72 px) under a fixed `1 conflict`/`N conflicts` header,
+inside a panel bound to `content-inner-width - panel-padding * 2` (591 px at the 920 px
+minimum), so Change action, Change chord, and Delete stay reachable at the minimum window.
 
 Planned push integration: `$UMBRIEL_SOCKET` (fallback
 `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`, JSONL) for updates instead of
 re-querying. Targets: Dashboard revision/outputs/workspaces/effects; output cards with
-mode/scale/VRR/HDR and confirm-before-blank; window/layer match counts; keybind chord
-conflicts; effects states (`compiled`, `failed`, `inert`) and apply; a theme-driven
-preview canvas.
+mode/scale/VRR/HDR and confirm-before-blank; refreshed rule counts and keybind conflicts
+without a manual reload; effects states (`compiled`, `failed`, `inert`) and apply; a
+theme-driven preview canvas.
 
 ## 11. UX requirements
 

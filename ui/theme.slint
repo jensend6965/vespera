@@ -129,6 +129,10 @@ export global Theme {
     in-out property <length> action-arg-label-width: 120px;
     in-out property <length> action-composer-max-height: 48px;
     in-out property <float> action-composer-height-share: 0.15;
+    // Cap for the keybind conflict panel's scrolling peer list. The panel header and
+    // padding sit outside it, so a long conflict list still leaves the detail page's
+    // Change action / Change chord / Delete row visible at the minimum window.
+    in-out property <length> keybind-conflict-max-height: 72px;
     in-out property <int> enum-menu-rows: 8;
 
     // ------------------------------------------------------------------ icons

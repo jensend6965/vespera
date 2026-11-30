@@ -345,6 +345,78 @@ component KeybindDetailSummary inherits Rectangle {
     }
 }
 
+// Conflict details for the selected keybind. Rust supplies the count and the formatted
+// lines; the header plural only follows the count, so the two cannot drift. The caller
+// instantiates it conditionally, so nothing is laid out or announced at count 0.
+component KeybindConflictPanel inherits Rectangle {
+    in property <int> count: 0;
+    in property <string> detail;
+
+    private property <string> heading: root.count == 1
+        ? "1 conflict"
+        : root.count + " conflicts";
+
+    // The header stays fixed; only the peer lines scroll, so their count cannot push the
+    // detail page's action row out of the minimum window. `body.preferred-height` therefore
+    // already includes at most `keybind-conflict-max-height` of lines.
+    height: body.preferred-height;
+    border-radius: Theme.radius-lg;
+    background: Theme.surface-container;
+    border-width: Theme.stroke-thin;
+    border-color: Theme.error;
+
+    body := VerticalLayout {
+        width: 100%;
+        padding: Theme.panel-padding;
+        spacing: Theme.gap-controls;
+
+        Text {
+            text: root.heading;
+            color: Theme.error;
+            font-family: Theme.font-family;
+            font-size: Theme.font-body;
+            font-weight: 600;
+            width: 100%;
+            overflow: elide;
+            // The visible text is only the count; the context lives in the label.
+            accessible-label: root.heading
+                + ": these bindings use the same chord after normalization.";
+        }
+
+        if root.detail != "" : Rectangle {
+            width: 100%;
+            height: Math.min(
+                detail_body.preferred-height,
+                Theme.keybind-conflict-max-height
+            );
+            clip: true;
+
+            FlatScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+
+                VerticalLayout {
+                    width: 100%;
+                    // Keep the wrapped lines clear of the scrollbar handle.
+                    padding-right: Theme.space-sm;
+
+                    detail_body := Text {
+                        text: root.detail;
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-caption;
+                        width: 100%;
+                        wrap: word-wrap;
+                        // Context for the raw "·" lines, which are otherwise unlabeled text.
+                        accessible-label: "Conflicting bindings: " + root.detail;
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Vespera";
     preferred-width: Theme.window-width;
@@ -407,6 +479,11 @@ export component AppWindow inherits Window {
     in property <string> keybind_detail_source: "";
     in property <string> keybind_detail_submap: "";
     in property <string> keybind_detail_hint;
+    // Conflicts for the selected binding. `detail` is zero or more Rust-formatted lines
+    // separated by "\n", each `chord · layer · source · action` (layer is "-" when
+    // absent). The panel only renders it; Rust owns the count and the text.
+    in property <int> keybind_conflict_count: 0;
+    in property <string> keybind_conflict_detail: "";
     in property <bool> keybind_editor_open;
     in property <bool> keybind_editor_is_new;
     in property <bool> keybind_editor_is_rename;
@@ -1371,6 +1448,25 @@ export component AppWindow inherits Window {
                                         wrap: word-wrap;
                                         width: 100%;
                                     }
+                                }
+
+                                // Sits between the summary/hint and the actions: the
+                                // conflict text explains the chord before the buttons act
+                                // on it. A conditional, not `visible`, so at count 0 it is
+                                // absent from the layout and the page does not shift.
+                                if root.keybind_conflict_count > 0 : KeybindConflictPanel {
+                                    // Fixed width, not stretch: the panel wraps a nested
+                                    // VerticalLayout, whose layout maximum is its content
+                                    // width, so horizontal-stretch cannot absorb the spare
+                                    // space and a short peer list would clamp it. The
+                                    // enclosing keybind panel pads both sides by
+                                    // panel-padding, so take that inset off the column.
+                                    width: Math.max(
+                                        0px,
+                                        root.content-inner-width - Theme.panel-padding * 2
+                                    );
+                                    count: root.keybind_conflict_count;
+                                    detail: root.keybind_conflict_detail;
                                 }
 
                                 HorizontalLayout {
