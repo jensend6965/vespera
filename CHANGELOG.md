@@ -6,10 +6,34 @@ interface.
 
 > Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.
 
+## [Unreleased]
+
+### Added
+
+- Downloadable x86_64 packages: an AppImage, a Debian `.deb`, and an RPM `.rpm`, built by
+  a tag-triggered GitHub Actions workflow, verified, and attached to the matching GitHub
+  Release with a `SHA256SUMS` file.
+- The `.deb` and `.rpm` install the desktop entry, SVG icon, license/copyright, README,
+  changelog, `CREDITS.md`, and both third-party MIT notices, and declare their runtime
+  dependencies (fontconfig, libgcc, and glibc 2.35 or newer). The AppImage carries the
+  binary, desktop entry, icon, license, `CREDITS.md`, and the MIT notices.
+- `tools/install-local.sh` remains the build-and-install-from-source path.
+
+### Notes
+
+- The artifacts are unsigned, and there is no package repository or auto-update. They are
+  x86_64 and target glibc 2.35 or newer.
+- The packages do not bundle Umbriel; `umbriel` must be on `PATH`, and a Wayland session is
+  required.
+- The AppImage needs FUSE; install `libfuse2` where available or run with
+  `--appimage-extract-and-run`.
+- Flatpak is deferred: the sandbox cannot execute the host `umbriel` binary without
+  `flatpak-spawn --host`, and full config editing would require `--filesystem=home`.
+
 ## [0.1.0] — 2026-11-30
 
-First public preview, licensed GPL-3.0-or-later. No distro packaging, Flatpak, or prebuilt
-binaries; install with `tools/install-local.sh`.
+First public preview, licensed GPL-3.0-or-later. The 0.1.0 tag was source-only; install
+with `tools/install-local.sh`.
 
 ### Added
 

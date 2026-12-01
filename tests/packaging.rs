@@ -1,0 +1,1057 @@
+//! Packaging consistency checks for the Debian, RPM, and AppImage artifacts.
+//!
+//! These read the repository metadata, packaging scripts, release workflow, and
+//! shipped files only: no network, no process spawning, and no installed
+//! packaging tools. The artifacts themselves are checked by
+//! `tools/verify-packages.sh`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+
+use toml::Value;
+
+const BINARY_SOURCE: &str = "target/release/vespera";
+const BINARY_DEST: &str = "usr/bin/vespera";
+const DESKTOP_NAME: &str = "dev.vespera.Vespera.desktop";
+const ICON_NAME: &str = "dev.vespera.Vespera.svg";
+
+/// Pinned AppImage tooling downloads; the release workflow checks both against
+/// the digests in its own `SHA256SUMS` heredoc before building anything.
+const APPIMAGETOOL_URL: &str =
+    "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage";
+const RUNTIME_URL: &str =
+    "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64";
+
+/// Marker that the version read is scoped to `[package]` rather than matching
+/// the first `version =` anywhere in the manifest.
+const PACKAGE_SCOPE_MARKER: &str = "^\\[package\\]$";
+
+const NOTICE_NOCTALIA: &str = "LICENSES/Noctalia-MIT.txt";
+const NOTICE_UMBRIEL: &str = "LICENSES/Umbriel-MIT.txt";
+
+/// Third-party notices each artifact must install beside its credits. The MIT
+/// notices cover the design language and the descriptions compiled into the
+/// binary from `assets/metadata.generated.json`, so dropping them is a licence
+/// regression, not a documentation tidy-up.
+const DEB_NOTICES: [&str; 3] = [
+    "usr/share/doc/vespera/CREDITS.md",
+    "usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt",
+    "usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt",
+];
+const RPM_NOTICES: [&str; 3] = [
+    "usr/share/licenses/vespera/CREDITS.md",
+    "usr/share/licenses/vespera/LICENSES/Noctalia-MIT.txt",
+    "usr/share/licenses/vespera/LICENSES/Umbriel-MIT.txt",
+];
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn cargo_manifest() -> Value {
+    let path = manifest_dir().join("Cargo.toml");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    toml::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
+}
+
+fn text(relative: &str) -> String {
+    let path = manifest_dir().join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
+
+fn table<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value
+        .get(key)
+        .unwrap_or_else(|| panic!("missing table `{key}`"))
+}
+
+fn as_str<'a>(value: &'a Value, key: &str) -> &'a str {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("missing string field `{key}`"))
+}
+
+fn assets(value: &Value) -> Vec<Asset> {
+    value
+        .get("assets")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("metadata has no `assets` array"))
+        .iter()
+        .map(Asset::from_entry)
+        .collect()
+}
+
+struct Asset {
+    source: String,
+    dest: String,
+    mode: String,
+}
+
+impl Asset {
+    fn from_entry(entry: &Value) -> Self {
+        if let Some(fields) = entry.as_array() {
+            assert_eq!(
+                fields.len(),
+                3,
+                "deb asset must be [source, dest, mode]: {entry}"
+            );
+            return Self {
+                source: fields[0]
+                    .as_str()
+                    .expect("deb asset source is a string")
+                    .to_owned(),
+                dest: fields[1]
+                    .as_str()
+                    .expect("deb asset dest is a string")
+                    .to_owned(),
+                mode: fields[2]
+                    .as_str()
+                    .expect("deb asset mode is a string")
+                    .to_owned(),
+            };
+        }
+        Self {
+            source: as_str(entry, "source").to_owned(),
+            dest: as_str(entry, "dest").to_owned(),
+            mode: as_str(entry, "mode").to_owned(),
+        }
+    }
+
+    /// The path the asset ends up at inside the package. Debian metadata may
+    /// name a directory, in which case the source file's name is appended.
+    fn installed_path(&self) -> String {
+        let installed = if self.dest.ends_with('/') {
+            let name = Path::new(&self.source)
+                .file_name()
+                .unwrap_or_else(|| panic!("asset source has no file name: {}", self.source))
+                .to_string_lossy();
+            format!("{}/{}", self.dest.trim_end_matches('/'), name)
+        } else {
+            self.dest.clone()
+        };
+        format!("/{}", installed.trim_start_matches('/'))
+    }
+}
+
+fn assert_install_path(dest: &str) {
+    assert!(
+        !dest.contains(".."),
+        "destination {dest} contains a parent component"
+    );
+    let path = dest.strip_prefix('/').unwrap_or(dest);
+    assert!(
+        path.starts_with("usr/"),
+        "destination {dest} is not under usr/"
+    );
+    let trimmed = path.trim_end_matches('/');
+    assert!(!trimmed.is_empty(), "destination {dest} is empty");
+    assert!(
+        !trimmed.split('/').any(str::is_empty),
+        "destination {dest} has an empty component"
+    );
+}
+
+/// A shell function body from its `name() {` line through its closing `}`.
+/// Functions in the packaging scripts are top-level, so an unindented `}` ends
+/// the body and nothing nested can be mistaken for it.
+fn shell_function<'a>(body: &'a str, name: &str) -> &'a str {
+    let header = format!("{name}()");
+    let opening = format!("{header} {{");
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| {
+            let trimmed = line.trim_end();
+            trimmed == header.as_str() || trimmed.starts_with(opening.as_str())
+        })
+        .unwrap_or_else(|| panic!("no shell function `{name}`"));
+    let closing = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_end() == "}")
+        .map(|offset| start + 1 + offset)
+        .unwrap_or_else(|| panic!("shell function `{name}` is not closed"));
+
+    let start_offset: usize = lines[..start].iter().map(|line| line.len()).sum();
+    let end_offset = start_offset
+        + lines[start..=closing]
+            .iter()
+            .map(|line| line.len())
+            .sum::<usize>();
+    &body[start_offset..end_offset]
+}
+
+/// The body of a here-document whose opening line mentions `marker`, plus the
+/// index of the terminator line. Used to read the release workflow's pinned
+/// `SHA256SUMS` without matching digests elsewhere in the file.
+fn heredoc<'a>(body: &'a str, marker: &str) -> (Vec<&'a str>, usize) {
+    let lines: Vec<&'a str> = body.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if !line.contains(marker) || !line.contains("<<") {
+            continue;
+        }
+        let delimiter = line
+            .split_once("<<")
+            .map(|(_, rest)| rest)
+            .expect("heredoc start line contains `<<`");
+        let delimiter = delimiter
+            .trim()
+            .trim_start_matches('-')
+            .trim_matches(|character| character == '\'' || character == '"');
+        assert!(
+            !delimiter.is_empty(),
+            "heredoc after {marker} has an empty delimiter"
+        );
+
+        let mut content = Vec::new();
+        for (offset, cursor) in lines[index + 1..].iter().enumerate() {
+            if cursor.trim() == delimiter {
+                return (content, index + 1 + offset);
+            }
+            content.push(*cursor);
+        }
+        panic!("heredoc after {marker} is not closed by `{delimiter}`");
+    }
+    panic!("no heredoc after {marker}");
+}
+
+/// Whitespace- and quoting-insensitive shell words: splits a command line on
+/// whitespace, operators, and quotes so a bare command name can be compared
+/// without matching substrings such as `licence` or `.ssh`.
+fn shell_words(line: &str) -> Vec<&str> {
+    line.split(|character: char| {
+        character.is_whitespace()
+            || matches!(
+                character,
+                ';' | '|' | '&' | '(' | ')' | '`' | '<' | '>' | '"' | '\''
+            )
+    })
+    .filter(|word| !word.is_empty())
+    .collect()
+}
+
+/// Command names invoked by a script, with paths reduced to their basename and
+/// full-line comments ignored.
+fn script_commands(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(shell_words)
+        .map(|word| word.rsplit('/').next().unwrap_or(word))
+        .collect()
+}
+
+/// Whether `body` spells an artifact as `<prefix><variable><suffix>`, so a
+/// shell-variable form is accepted without pinning the variable's name.
+fn names_artifact(body: &str, prefix: &str, suffix: &str, variable: &str) -> bool {
+    body.contains(&format!("{prefix}{variable}{suffix}"))
+}
+
+/// Text of the command lines in `section` that mention `needle`, including
+/// backslash continuations. Comments and `failed` diagnostics are ignored so a
+/// word in an error message cannot stand in for an actual invocation.
+fn shell_command_text(section: &str, needle: &str) -> String {
+    let mut command = String::new();
+    let mut collecting = false;
+    for line in section.lines() {
+        let trimmed = line.trim_end();
+        if collecting {
+            command.push(' ');
+            command.push_str(trimmed.trim_end_matches('\\'));
+            collecting = trimmed.ends_with('\\');
+            continue;
+        }
+        let start = line.trim_start();
+        if start.starts_with('#') || start.starts_with("failed ") || !line.contains(needle) {
+            continue;
+        }
+        command.push(' ');
+        command.push_str(trimmed.trim_end_matches('\\'));
+        collecting = trimmed.ends_with('\\');
+    }
+    command
+}
+
+/// A named step from the release workflow, from its `- name:` line to the next
+/// step. Used to check that the copy and checksum steps agree on basenames.
+fn workflow_step<'a>(workflow: &'a str, name: &str) -> &'a str {
+    let marker = format!("- name: {name}");
+    let lines: Vec<&str> = workflow.split_inclusive('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with(&marker))
+        .unwrap_or_else(|| panic!("release.yml has no step named `{name}`"));
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with("- name:"))
+        .map(|offset| start + 1 + offset)
+        .unwrap_or(lines.len());
+
+    let start_offset: usize = lines[..start].iter().map(|line| line.len()).sum();
+    let end_offset = start_offset
+        + lines[start..end]
+            .iter()
+            .map(|line| line.len())
+            .sum::<usize>();
+    &workflow[start_offset..end_offset]
+}
+
+/// `case` arms whose pattern and `;;` sit on one line, which is the shape of
+/// the payload allowlist in `tools/verify-packages.sh`.
+fn case_arm_patterns(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter_map(|line| {
+            let arm = line.trim().strip_suffix(";;")?.trim();
+            let (pattern, _) = arm.rsplit_once(')')?;
+            Some(pattern.trim())
+        })
+        .collect()
+}
+
+/// The payload allowlist must name each shipped path; a wildcard arm would let
+/// an unexpected file through verification.
+fn assert_no_wildcard_payload_allowlist(body: &str) {
+    let patterns = case_arm_patterns(body);
+    assert!(
+        !patterns.is_empty(),
+        "tools/verify-packages.sh has no single-line `case` arms to inspect"
+    );
+    for pattern in patterns {
+        for alternative in pattern.split('|') {
+            let alternative = alternative.trim();
+            let Some((kind, path)) = alternative.split_once(':') else {
+                continue;
+            };
+            if !matches!(kind, "*" | "deb" | "rpm" | "appimage") {
+                continue;
+            }
+            assert!(
+                !path
+                    .chars()
+                    .any(|character| matches!(character, '*' | '?' | '[')),
+                "tools/verify-packages.sh payload allowlist arm `{alternative}` accepts a wildcard; every shipped path must be named explicitly"
+            );
+        }
+    }
+}
+
+#[test]
+fn package_identity_matches_the_project() {
+    let manifest = cargo_manifest();
+    let package = table(&manifest, "package");
+
+    assert_eq!(as_str(package, "name"), "vespera");
+    assert_eq!(as_str(package, "license"), "GPL-3.0-or-later");
+    assert_eq!(
+        as_str(package, "repository"),
+        "https://github.com/jensend6965/vespera"
+    );
+
+    let version = as_str(package, "version");
+    assert_eq!(
+        version.split('.').count(),
+        3,
+        "version {version} does not have three parts"
+    );
+    assert!(
+        version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
+        "version {version} does not have three numeric parts"
+    );
+}
+
+#[test]
+fn deb_metadata_declares_admin_section_dependencies_and_disclaimer() {
+    let manifest = cargo_manifest();
+    let deb = table(table(&manifest, "package"), "metadata");
+    let deb = table(deb, "deb");
+
+    assert_eq!(
+        as_str(deb, "maintainer"),
+        "Vespera contributors <83905737+jensend6965@users.noreply.github.com>"
+    );
+    assert_eq!(as_str(deb, "section"), "admin");
+    assert_eq!(as_str(deb, "priority"), "optional");
+
+    // The artifacts target the glibc 2.35 baseline the release workflow builds
+    // on (ubuntu-22.04); a bare `libc6` would let an older host install a
+    // binary it cannot run.
+    let depends = as_str(deb, "depends");
+    for dependency in ["libc6 (>= 2.35)", "libfontconfig1", "libgcc-s1"] {
+        assert!(
+            depends.split(',').any(|entry| entry.trim() == dependency),
+            "deb depends lacks `{dependency}`: {depends}"
+        );
+    }
+
+    let description = as_str(deb, "extended-description");
+    assert!(
+        description.contains("Unofficial"),
+        "deb extended description does not say Unofficial: {description}"
+    );
+    assert!(
+        description.contains("Not affiliated with or endorsed by the Noctalia or Umbriel projects"),
+        "deb extended description lost the no-affiliation disclaimer: {description}"
+    );
+}
+
+#[test]
+fn deb_metadata_omits_the_debian_revision_so_the_package_basename_is_stable() {
+    // cargo-deb appends `-<revision>` to the emitted .deb name when a revision
+    // is set, so a non-empty revision would emit `vespera_<version>-1_amd64.deb`
+    // while the workflow distributes and verify-packages.sh expects
+    // `vespera_<version>_amd64.deb`. Keeping the field empty is what makes the
+    // published basename equal the emitted one.
+    let manifest = cargo_manifest();
+    let deb = table(table(&manifest, "package"), "metadata");
+    let deb = table(deb, "deb");
+
+    assert_eq!(
+        as_str(deb, "name"),
+        "vespera",
+        "the .deb name must stay the package name so the basename is `vespera_<version>_amd64.deb`"
+    );
+    assert_eq!(
+        as_str(deb, "revision"),
+        "",
+        "a non-empty `revision` makes cargo-deb emit `vespera_<version>-<revision>_amd64.deb`, drifting from the distributed name"
+    );
+}
+
+#[test]
+fn rpm_metadata_pins_runtime_libraries_and_disables_automatic_requires() {
+    let manifest = cargo_manifest();
+    let rpm = table(table(&manifest, "package"), "metadata");
+    let rpm = table(rpm, "generate-rpm");
+
+    assert_eq!(as_str(rpm, "license"), "GPL-3.0-or-later");
+    assert!(
+        as_str(rpm, "summary").contains("Unofficial"),
+        "rpm summary does not say Unofficial: {}",
+        as_str(rpm, "summary")
+    );
+    assert_eq!(
+        as_str(rpm, "auto-req"),
+        "no",
+        "auto-req must stay disabled so host library versions do not leak into the package"
+    );
+
+    // The glibc floor matches the ubuntu-22.04 build host and the .deb pin.
+    let requires = table(rpm, "requires");
+    assert_eq!(
+        requires.get("glibc").and_then(Value::as_str),
+        Some(">= 2.35"),
+        "rpm requires glibc must pin the 2.35 baseline"
+    );
+    for dependency in ["fontconfig", "libgcc"] {
+        assert_eq!(
+            requires.get(dependency).and_then(Value::as_str),
+            Some("*"),
+            "rpm requires {dependency} without a version wildcard"
+        );
+    }
+}
+
+#[test]
+fn packaged_assets_are_repository_files_installed_inside_the_package() {
+    let manifest = cargo_manifest();
+    let metadata = table(&manifest, "package");
+    let metadata = table(metadata, "metadata");
+    let mut packaged = assets(table(metadata, "deb"));
+    packaged.extend(assets(table(metadata, "generate-rpm")));
+    assert!(!packaged.is_empty(), "no packaging assets are declared");
+
+    let root = manifest_dir();
+    let canonical_root = root
+        .canonicalize()
+        .unwrap_or_else(|error| panic!("canonicalize {}: {error}", root.display()));
+    for asset in &packaged {
+        assert_install_path(&asset.dest);
+        assert!(
+            asset.mode.len() == 3 && asset.mode.bytes().all(|byte| (b'0'..=b'7').contains(&byte)),
+            "asset mode {} is not three octal digits for {}",
+            asset.mode,
+            asset.source
+        );
+
+        let source = Path::new(&asset.source);
+        assert!(
+            source.is_relative(),
+            "asset source {} must be relative to the repository",
+            asset.source
+        );
+        assert!(
+            source
+                .components()
+                .all(|component| !matches!(component, Component::ParentDir)),
+            "asset source {} escapes the repository",
+            asset.source
+        );
+        for forbidden in ["src", "tests", ".github", ".git"] {
+            assert!(
+                !source.starts_with(forbidden),
+                "asset source {} comes from {forbidden}/",
+                asset.source
+            );
+        }
+        assert_ne!(
+            source,
+            Path::new("assets/metadata.generated.json"),
+            "generated metadata must not be packaged as a user-facing asset"
+        );
+
+        if source == Path::new(BINARY_SOURCE) {
+            // cargo produces the release binary after the test target runs, so it
+            // may not exist on a clean checkout; every other source is checked now.
+            let binary = root.join(source);
+            if binary.exists() {
+                assert!(
+                    fs::metadata(&binary)
+                        .unwrap_or_else(|error| panic!("stat {}: {error}", binary.display()))
+                        .is_file(),
+                    "asset source {} is not a regular file",
+                    asset.source
+                );
+            }
+            continue;
+        }
+
+        let path = root.join(source);
+        let metadata = fs::metadata(&path)
+            .unwrap_or_else(|error| panic!("asset source {} is missing: {error}", asset.source));
+        assert!(
+            metadata.is_file(),
+            "asset source {} is not a regular file",
+            asset.source
+        );
+        let canonical = path
+            .canonicalize()
+            .unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()));
+        assert!(
+            canonical.starts_with(&canonical_root),
+            "asset source {} resolves outside the repository",
+            asset.source
+        );
+    }
+}
+
+#[test]
+fn desktop_entry_and_icon_identify_the_application() {
+    let desktop = text(&format!("data/{DESKTOP_NAME}"));
+    let fields: BTreeMap<&str, &str> = desktop
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect();
+
+    assert_eq!(fields.get("Exec").copied(), Some("vespera"));
+    assert_eq!(fields.get("Icon").copied(), Some("dev.vespera.Vespera"));
+    assert_eq!(
+        fields.get("StartupWMClass").copied(),
+        Some("dev.vespera.Vespera")
+    );
+    assert_eq!(fields.get("Terminal").copied(), Some("false"));
+    let categories = fields.get("Categories").copied().unwrap_or_else(|| {
+        panic!("desktop entry has no Categories");
+    });
+    assert!(!categories.is_empty(), "desktop entry has empty Categories");
+    assert!(
+        categories.ends_with(';'),
+        "desktop entry Categories must be semicolon-terminated: {categories}"
+    );
+
+    let icon_path = manifest_dir().join(format!("data/{ICON_NAME}"));
+    let metadata = fs::metadata(&icon_path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", icon_path.display()));
+    assert!(metadata.len() > 0, "icon {} is empty", icon_path.display());
+    let icon = text(&format!("data/{ICON_NAME}"));
+    assert!(
+        icon.trim_start().starts_with("<svg"),
+        "icon {} is not SVG",
+        icon_path.display()
+    );
+}
+
+#[test]
+fn license_and_readme_state_the_gpl_terms_and_independence() {
+    let license = text("LICENSE");
+    assert!(
+        license.contains("GNU GENERAL PUBLIC LICENSE"),
+        "LICENSE is not the GNU General Public License"
+    );
+    assert!(
+        license.contains("Version 3"),
+        "LICENSE is not version 3 of the GNU General Public License"
+    );
+
+    let readme = text("README.md").to_lowercase();
+    assert!(
+        readme.contains("unofficial"),
+        "README disclaimer no longer calls Vespera unofficial"
+    );
+    // The disclaimer reads "It is not part of, affiliated with, or endorsed by
+    // the Noctalia or Umbriel projects."; accept the compact "not affiliated"
+    // form too so rewording the sentence does not weaken the check.
+    assert!(
+        readme.contains("not affiliated") || readme.contains("not part of, affiliated with"),
+        "README disclaimer no longer denies affiliation"
+    );
+}
+
+#[test]
+fn third_party_mit_notices_carry_the_upstream_permission_grant() {
+    for notice in [NOTICE_NOCTALIA, NOTICE_UMBRIEL] {
+        let path = manifest_dir().join(notice);
+        let metadata = fs::metadata(&path).unwrap_or_else(|error| panic!("read {notice}: {error}"));
+        assert!(metadata.is_file(), "{notice} is not a regular file");
+        assert!(
+            metadata.len() > 0,
+            "{notice} is empty; a placeholder must not pass"
+        );
+
+        let body = text(notice);
+        for clause in [
+            "MIT License",
+            "Permission is hereby granted",
+            "THE SOFTWARE IS PROVIDED \"AS IS\"",
+        ] {
+            assert!(
+                body.contains(clause),
+                "{notice} lost `{clause}`; the packaged MIT notice must be the upstream grant, not a placeholder"
+            );
+        }
+    }
+}
+
+#[test]
+fn credits_reference_the_packaged_mit_notices_and_appimage_runtime() {
+    let credits = text("CREDITS.md");
+    for notice in [NOTICE_NOCTALIA, NOTICE_UMBRIEL] {
+        assert!(
+            credits.contains(notice),
+            "CREDITS.md no longer references {notice}; the packaged copy would be unreferenced"
+        );
+    }
+    assert!(
+        credits.contains("AppImage type-2 runtime"),
+        "CREDITS.md no longer carries the AppImage type-2 runtime notice"
+    );
+    assert!(
+        credits.contains("https://github.com/AppImage/type2-runtime"),
+        "CREDITS.md no longer names the AppImage type-2 runtime source"
+    );
+}
+
+#[test]
+fn packaging_scripts_are_executable_and_offline() {
+    let scripts = [
+        "tools/package-appimage.sh",
+        "tools/package-local.sh",
+        "tools/verify-packages.sh",
+    ];
+    for script in scripts {
+        let path = manifest_dir().join(script);
+        let metadata = fs::metadata(&path).unwrap_or_else(|error| panic!("read {script}: {error}"));
+        assert!(metadata.is_file(), "{script} is not a regular file");
+        let mode = metadata.permissions().mode();
+        assert_ne!(
+            mode & 0o111,
+            0o000,
+            "{script} is not executable (mode {:o})",
+            mode & 0o777
+        );
+    }
+
+    for script in scripts {
+        let body = text(script);
+        let commands = script_commands(&body);
+        // `git log` is fine for SOURCE_DATE_EPOCH; no other external command may
+        // reach the network, another host, or a privilege boundary.
+        for forbidden in ["sudo", "curl", "wget", "ssh", "scp", "rsync", "nc"] {
+            assert!(
+                !commands.contains(&forbidden),
+                "{script} invokes `{forbidden}`; packaging stays offline and unprivileged"
+            );
+        }
+    }
+}
+
+#[test]
+fn packages_install_the_binary_desktop_licence_and_notices() {
+    let manifest = cargo_manifest();
+    let metadata = table(&manifest, "package");
+    let metadata = table(metadata, "metadata");
+    let deb: Vec<String> = assets(table(metadata, "deb"))
+        .iter()
+        .map(Asset::installed_path)
+        .collect();
+    let rpm: Vec<String> = assets(table(metadata, "generate-rpm"))
+        .iter()
+        .map(Asset::installed_path)
+        .collect();
+
+    let binary = format!("/{BINARY_DEST}");
+    let desktop = format!("/usr/share/applications/{DESKTOP_NAME}");
+    let icon = format!("/usr/share/icons/hicolor/scalable/apps/{ICON_NAME}");
+    let expected = [
+        binary.as_str(),
+        desktop.as_str(),
+        icon.as_str(),
+        "/usr/share/doc/vespera/README.md",
+        "/usr/share/doc/vespera/CHANGELOG.md",
+    ];
+    for (label, installed) in [("deb", &deb), ("rpm", &rpm)] {
+        for path in expected {
+            assert!(
+                installed.iter().any(|installed| installed == path),
+                "{label} does not install {path}: {installed:?}"
+            );
+        }
+    }
+    assert!(
+        deb.iter()
+            .any(|path| path == "/usr/share/doc/vespera/copyright"),
+        "deb does not install the licence as /usr/share/doc/vespera/copyright: {deb:?}"
+    );
+    assert!(
+        rpm.iter()
+            .any(|path| path == "/usr/share/licenses/vespera/LICENSE"),
+        "rpm does not install the licence under /usr/share/licenses: {rpm:?}"
+    );
+
+    // `CREDITS.md` references `LICENSES/*.txt` relative to itself, so each
+    // artifact must install the credits and both notices under the same root.
+    // These are the exact paths `tools/verify-packages.sh` expects to find.
+    for (label, installed, notices) in [("deb", &deb, DEB_NOTICES), ("rpm", &rpm, RPM_NOTICES)] {
+        for notice in notices {
+            let path = format!("/{notice}");
+            assert!(
+                installed.iter().any(|installed| installed == &path),
+                "{label} does not install the third-party notice {path}: {installed:?}"
+            );
+        }
+        let root = notices[0]
+            .rsplit_once('/')
+            .map(|(root, _)| root)
+            .unwrap_or_else(|| panic!("notice {} has no directory", notices[0]));
+        for reference in [NOTICE_NOCTALIA, NOTICE_UMBRIEL] {
+            let resolved = format!("/{root}/{reference}");
+            assert!(
+                installed.iter().any(|installed| installed == &resolved),
+                "{label} does not install {resolved}, so CREDITS.md's reference to {reference} dangles"
+            );
+        }
+    }
+}
+
+#[test]
+fn appimage_script_installs_the_licence_credits_and_mit_notices() {
+    let body = text("tools/package-appimage.sh");
+    let installs = [
+        ("$root/LICENSE", "usr/share/licenses/vespera/LICENSE"),
+        ("$root/CREDITS.md", "usr/share/doc/vespera/CREDITS.md"),
+        (
+            "$root/LICENSES/Noctalia-MIT.txt",
+            "usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt",
+        ),
+        (
+            "$root/LICENSES/Umbriel-MIT.txt",
+            "usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt",
+        ),
+    ];
+    for (source, target) in installs {
+        let destination = format!("\"$appdir/{target}\"");
+        assert!(
+            body.lines().any(|line| {
+                let line = line.trim_start();
+                line.starts_with("install ")
+                    && line.contains(&format!("\"{source}\""))
+                    && line.contains(&destination)
+            }),
+            "tools/package-appimage.sh does not install `{source}` to `{destination}` in the AppDir"
+        );
+    }
+    assert!(
+        body.contains("\"$appdir/usr/share/doc/vespera/LICENSES\""),
+        "tools/package-appimage.sh does not create the LICENSES directory the notices need"
+    );
+}
+
+#[test]
+fn verify_script_requires_the_documentation_and_notice_paths_per_artifact() {
+    let body = text("tools/verify-packages.sh");
+    for (function, notices) in [
+        ("verify_deb", DEB_NOTICES),
+        ("verify_rpm", RPM_NOTICES),
+        ("verify_appimage", DEB_NOTICES),
+    ] {
+        let section = shell_function(&body, function);
+        for notice in notices {
+            assert!(
+                section.lines().any(|line| {
+                    let mut words = line.split_whitespace();
+                    let command = words.next();
+                    let _archive = words.next();
+                    let path = words.next();
+                    command == Some("expect_path") && path == Some(notice)
+                }),
+                "tools/verify-packages.sh::{function} does not require {notice} with `expect_path`"
+            );
+        }
+    }
+
+    // The payload allowlist must name the notices rather than accept a wildcard
+    // documentation branch.
+    for (kind, notices) in [
+        ("deb", DEB_NOTICES),
+        ("rpm", RPM_NOTICES),
+        ("appimage", DEB_NOTICES),
+    ] {
+        for notice in notices {
+            let arm = format!("{kind}:{notice}");
+            assert!(
+                body.contains(&arm),
+                "tools/verify-packages.sh payload allowlist has no `{arm}` arm, so the notice would fail verification"
+            );
+        }
+    }
+    assert_no_wildcard_payload_allowlist(&body);
+}
+
+#[test]
+fn verify_script_checks_package_identity_and_requires() {
+    let body = text("tools/verify-packages.sh");
+
+    let deb = shell_function(&body, "verify_deb");
+    let deb_command = shell_command_text(deb, "dpkg-deb -f");
+    assert!(
+        !deb_command.trim().is_empty(),
+        "tools/verify-packages.sh no longer reads .deb control metadata with dpkg-deb -f"
+    );
+    let deb_words = shell_words(&deb_command);
+    for field in ["Package", "Version", "Depends"] {
+        assert!(
+            deb_words.contains(&field),
+            "tools/verify-packages.sh no longer asks dpkg-deb -f for {field}: {deb_command}"
+        );
+    }
+    // Keep the script's floor in step with the manifest pins above.
+    assert!(
+        deb.contains("libc6 (>= 2.35)"),
+        "tools/verify-packages.sh no longer checks the libc6 2.35 dependency"
+    );
+
+    let rpm = shell_function(&body, "verify_rpm");
+    let rpm_identity = shell_command_text(rpm, "rpm -qp --qf");
+    assert!(
+        !rpm_identity.trim().is_empty(),
+        "tools/verify-packages.sh no longer queries .rpm name/version with rpm -qp --qf"
+    );
+    for marker in ["%{NAME}", "%{VERSION}"] {
+        assert!(
+            rpm_identity.contains(marker),
+            "tools/verify-packages.sh no longer checks `{marker}` for the .rpm: {rpm_identity}"
+        );
+    }
+    assert!(
+        !shell_command_text(rpm, "rpm -qp --requires")
+            .trim()
+            .is_empty(),
+        "tools/verify-packages.sh no longer checks .rpm requires with rpm -qp --requires"
+    );
+    assert!(
+        rpm.contains("glibc >= 2.35"),
+        "tools/verify-packages.sh no longer checks the glibc 2.35 requirement"
+    );
+    for requirement in ["fontconfig", "libgcc"] {
+        assert!(
+            rpm.contains(requirement),
+            "tools/verify-packages.sh no longer checks the {requirement} requirement"
+        );
+    }
+    assert!(
+        body.contains("command -v rpm2cpio"),
+        "tools/verify-packages.sh no longer fails when rpm2cpio is missing"
+    );
+}
+
+#[test]
+fn release_workflow_downloads_pinned_appimage_tooling_and_verifies_digests() {
+    let workflow = text(".github/workflows/release.yml");
+    for (label, url) in [
+        ("appimagetool 1.9.1", APPIMAGETOOL_URL),
+        ("type2 runtime 20251108", RUNTIME_URL),
+    ] {
+        assert!(
+            workflow.contains(url),
+            "release.yml does not download the pinned {label} from {url}"
+        );
+    }
+
+    let (checks, end) = heredoc(&workflow, "SHA256SUMS");
+    let mut names: Vec<&str> = Vec::new();
+    for line in checks {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(
+            fields.len(),
+            2,
+            "SHA256SUMS line is not `<digest> <file>`: `{line}`"
+        );
+        let digest = fields[0];
+        assert_eq!(
+            digest.len(),
+            64,
+            "SHA256SUMS digest is not 64 characters: `{line}`"
+        );
+        assert!(
+            digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "SHA256SUMS digest is not lowercase hex: `{line}`"
+        );
+        assert!(
+            digest.bytes().any(|byte| byte != b'0'),
+            "SHA256SUMS digest is all zeroes: `{line}`"
+        );
+        names.push(fields[1]);
+    }
+    assert_eq!(
+        names.len(),
+        2,
+        "SHA256SUMS must hold exactly two digests, got {names:?}"
+    );
+    for expected in ["appimagetool", "runtime-x86_64"] {
+        assert_eq!(
+            names.iter().filter(|name| **name == expected).count(),
+            1,
+            "SHA256SUMS does not checksum `{expected}` exactly once: {names:?}"
+        );
+    }
+
+    assert!(
+        workflow
+            .lines()
+            .skip(end + 1)
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| line.contains("sha256sum -c") && line.contains("SHA256SUMS")),
+        "release.yml no longer verifies the AppImage tooling with `sha256sum -c SHA256SUMS`"
+    );
+}
+
+#[test]
+fn release_workflow_installs_rpm2cpio_for_rpm_payload_checks() {
+    let workflow = text(".github/workflows/release.yml");
+    let mut packages = Vec::new();
+    let mut installing = false;
+    for line in workflow.lines() {
+        if installing {
+            packages.extend(
+                line.trim_end_matches('\\')
+                    .split_whitespace()
+                    .map(str::to_owned),
+            );
+            installing = line.trim_end().ends_with('\\');
+            continue;
+        }
+        if line.contains("apt-get install") {
+            packages.extend(
+                line.trim_end_matches('\\')
+                    .split_whitespace()
+                    .map(str::to_owned),
+            );
+            installing = line.trim_end().ends_with('\\');
+        }
+    }
+
+    // Ubuntu 22.04 ships rpm2cpio as its own binary package; without it
+    // tools/verify-packages.sh hard-fails every .rpm check.
+    for package in ["rpm", "rpm2cpio", "cpio"] {
+        assert!(
+            packages
+                .iter()
+                .any(|installed| installed.as_str() == package),
+            "release.yml does not install `{package}`: {packages:?}"
+        );
+    }
+}
+
+#[test]
+fn artifact_basenames_match_between_the_packaging_script_and_the_workflow() {
+    let local = text("tools/package-local.sh");
+    let workflow = text(".github/workflows/release.yml");
+    let verify = text("tools/verify-packages.sh");
+    let copy_step = workflow_step(&workflow, "Collect artifacts");
+    let checksum_step = workflow_step(&workflow, "Write checksums");
+    let verify_one = shell_function(&verify, "verify_one");
+
+    for (label, prefix, suffix) in [
+        ("deb", "vespera_", "_amd64.deb"),
+        ("rpm", "vespera-", "-1.x86_64.rpm"),
+        ("appimage", "vespera-", "-x86_64.AppImage"),
+    ] {
+        // `package-local.sh` and `verify-packages.sh` define `version`, so they
+        // must spell the artifact with that variable; the workflow re-exports it
+        // as VESPERA_VERSION, so the checksum step uses that name.
+        let output = format!("$outdir/{prefix}${{version}}{suffix}");
+        assert!(
+            local.lines().any(|line| line.contains(&output)),
+            "tools/package-local.sh does not publish the {label} artifact as `{output}`"
+        );
+        assert!(
+            names_artifact(verify_one, prefix, suffix, "${version}"),
+            "tools/verify-packages.sh::verify_one does not expect the {label} artifact as `{prefix}${{version}}{suffix}`"
+        );
+        assert!(
+            names_artifact(copy_step, prefix, suffix, "${version}"),
+            "the release workflow's `Collect artifacts` step does not copy the {label} artifact as `{prefix}${{version}}{suffix}`"
+        );
+        assert!(
+            names_artifact(checksum_step, prefix, suffix, "${VESPERA_VERSION}"),
+            "the release workflow's `Write checksums` step does not hash the {label} artifact as `{prefix}${{VESPERA_VERSION}}{suffix}`"
+        );
+    }
+}
+
+#[test]
+fn packaging_scripts_require_x86_64_and_a_package_scoped_version() {
+    for script in ["tools/package-appimage.sh", "tools/package-local.sh"] {
+        let body = text(script);
+        assert!(
+            body.contains("$(uname -m)"),
+            "{script} no longer invokes `uname -m` to check the host architecture"
+        );
+        assert!(
+            body.contains("!= x86_64") || body.contains("!= \"x86_64\""),
+            "{script} no longer refuses a non-x86_64 host; the artifact basenames are x86_64-only"
+        );
+        assert!(
+            body.contains(PACKAGE_SCOPE_MARKER),
+            "{script} no longer scopes the version read to `[package]`, so a dependency version could be picked up"
+        );
+        let words = shell_words(&body);
+        assert!(
+            words
+                .windows(2)
+                .any(|pair| pair[0] == "in_package" && pair[1].starts_with("/^version")),
+            "{script} parses `version` without the `in_package &&` scope guard"
+        );
+        assert!(
+            body.contains("Cargo.toml"),
+            "{script} no longer reads the version from Cargo.toml"
+        );
+    }
+
+    let workflow = text(".github/workflows/release.yml");
+    assert!(
+        workflow.contains(PACKAGE_SCOPE_MARKER),
+        "release.yml no longer scopes the version read to `[package]`"
+    );
+}

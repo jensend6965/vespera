@@ -1,0 +1,180 @@
+name: Release
+
+# Tag pushes build, verify, and publish x86_64 packages. Manual dispatches build
+# and upload the same artifacts but never create or update a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build and verify packages
+    # Ubuntu 22.04 supplies the glibc 2.35 baseline advertised for the artifacts.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # Slint's femtovg renderer resolves fontconfig through pkg-config at build
+      # time (yeslogic-fontconfig-sys), and fontconfig requires freetype2.
+      # Wayland, xkbcommon, and EGL/GL are loaded at runtime, not linked, so they
+      # need no -dev packages here. squashfs-tools and desktop-file-utils handle
+      # the AppImage, while rpm, rpm2cpio (a separate package on jammy), and cpio
+      # inspect the RPM payload.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            squashfs-tools \
+            desktop-file-utils \
+            rpm \
+            rpm2cpio \
+            cpio
+
+      # Keep the channel, profile, and components below in step with
+      # rust-toolchain.toml (currently stable, minimal, rustfmt + clippy).
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          cargo --version
+
+      # Release tags must name the version in Cargo.toml. A manual dispatch has
+      # no release tag and skips this check, even if dispatched from a tag.
+      - name: Check tag matches Cargo.toml
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          version="$(
+            sed -n '/^\[package\]$/,/^\[/p' Cargo.toml |
+              sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*$/\1/p' |
+              head -n 1
+          )"
+          if [ -z "$version" ]; then
+            echo "Could not read the package version from Cargo.toml." >&2
+            exit 1
+          fi
+          expected="v$version"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version (expected $expected)." >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Install packaging tools
+        run: |
+          cargo install --locked --version 3.8.0 cargo-deb
+          cargo install --locked --version 0.21.1 cargo-generate-rpm
+
+      # appimagetool 1.9.1: https://github.com/AppImage/appimagetool/releases/tag/1.9.1
+      # type-2 runtime 20251108: https://github.com/AppImage/type2-runtime/releases/tag/20251108
+      # The runtime is embedded into every AppImage. Both downloads are checked
+      # against the published SHA-256 digests; a mismatch fails the job.
+      - name: Download AppImage tooling
+        run: |
+          tools_dir="$RUNNER_TEMP/appimage"
+          mkdir -p "$tools_dir"
+          curl --fail --location --silent --show-error \
+            --output "$tools_dir/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          curl --fail --location --silent --show-error \
+            --output "$tools_dir/runtime-x86_64" \
+            "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+          cat > "$tools_dir/SHA256SUMS" <<'EOF'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
+          EOF
+          (cd "$tools_dir" && sha256sum -c SHA256SUMS)
+          chmod +x "$tools_dir/appimagetool"
+          {
+            echo "APPIMAGE_EXTRACT_AND_RUN=1"
+            echo "APPIMAGETOOL=$tools_dir/appimagetool"
+            echo "APPIMAGE_RUNTIME=$tools_dir/runtime-x86_64"
+          } >> "$GITHUB_ENV"
+
+      - name: Build packages
+        run: tools/package-local.sh --no-build
+
+      # Copy the exact expected basenames so a stale or ambiguous file in
+      # target/package cannot ride along; verify-packages.sh asserts the names.
+      - name: Collect artifacts
+        run: |
+          version="$(
+            sed -n '/^\[package\]$/,/^\[/p' Cargo.toml |
+              sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*$/\1/p' |
+              head -n 1
+          )"
+          if [ -z "$version" ]; then
+            echo "Could not read the package version from Cargo.toml." >&2
+            exit 1
+          fi
+          echo "VESPERA_VERSION=$version" >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp "target/package/vespera-${version}-x86_64.AppImage" dist/
+          cp "target/package/vespera_${version}_amd64.deb" dist/
+          cp "target/package/vespera-${version}-1.x86_64.rpm" dist/
+
+      - name: Verify packages
+        run: tools/verify-packages.sh dist
+
+      - name: Write checksums
+        run: |
+          cd dist
+          sha256sum \
+            "vespera-${VESPERA_VERSION}-x86_64.AppImage" \
+            "vespera_${VESPERA_VERSION}_amd64.deb" \
+            "vespera-${VESPERA_VERSION}-1.x86_64.rpm" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vespera-x86_64
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: package
+    # Only a tag push publishes; a manual dispatch never creates a release,
+    # even when it is started from a tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download packaged artifacts
+        run: |
+          mkdir -p dist
+          gh run download "$GITHUB_RUN_ID" --name vespera-x86_64 --dir dist
+
+      - name: Publish release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Vespera $TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber

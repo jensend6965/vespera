@@ -1,5 +1,7 @@
 # Credits and third-party notices
 
+> Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.
+
 Vespera's code is GPL-3.0-or-later. The projects below are used or referenced under
 their own licenses.
 
@@ -56,3 +58,62 @@ uses it to encode the README screenshots. It is not linked into the application.
 
 Screenshots in `docs/` show only Vespera's own window and contain no Noctalia or
 Umbriel logos or application artwork.
+
+## Packaging
+
+- **AppImage type-2 runtime** (AppImageKit/type2-runtime), MIT. The release workflow
+  embeds the pinned 20251108 x86_64 runtime into every released AppImage;
+  `tools/package-appimage.sh` accepts it through `APPIMAGE_RUNTIME`.
+  - Project: https://github.com/AppImage/type2-runtime
+  - License: MIT; the upstream notice is reproduced below.
+  - The runtime statically links musl libc, libfuse, squashfuse, libzstd, and zlib under
+    their own licenses, as listed in that notice.
+- `cargo-deb` 3.8.0, `cargo-generate-rpm` 0.21.1, and `appimagetool` 1.9.1 are build-time
+  tools run by `tools/package-local.sh` and `.github/workflows/release.yml`. No code from
+  them is copied into Vespera, and each remains under its own license.
+- Every artifact carries `CREDITS.md` and both MIT notices. The `.deb` installs them
+  under `/usr/share/doc/vespera/` with the licence as `copyright`; the RPM installs them
+  under `/usr/share/licenses/vespera/`; the AppImage keeps `CREDITS.md` and the notices
+  under `usr/share/doc/vespera/` and the licence at `usr/share/licenses/vespera/LICENSE`.
+- No Noctalia, Umbriel, or AppImage logos or wordmarks are used in the packaging.
+
+Upstream runtime notice:
+
+```
+MIT License
+
+Copyright (c) 2004-23 probonopd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The AppImage runtime executable contains statically linked code from
+the following third party libraries, which are licensed under
+the following terms:
+
+* musl libc, licensed under the terms of
+  https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
+* libfuse, licensed under the terms of
+  https://github.com/libfuse/libfuse/blob/master/LGPL2.txt
+* squashfuse, licensed under the terms of
+  https://github.com/vasi/squashfuse/blob/master/LICENSE
+* libzstd, licensed under the terms of
+  https://github.com/facebook/zstd/blob/dev/LICENSE
+* zlib, licensed under the terms of
+  https://zlib.net/zlib_license.html
+```

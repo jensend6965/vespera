@@ -1,7 +1,8 @@
 # Vespera — a native settings app for Umbriel
 
-Status: M0–M3 first pass implemented. This file owns architecture, decisions,
-milestones, and the implementation summary.
+Status: M0–M3 first pass implemented; M4 packaging (prebuilt AppImage, Debian `.deb`,
+RPM `.rpm`) landed. This file owns architecture, decisions, milestones, and the
+implementation summary.
 
 Vespera is a Rust GUI for configuring [Umbriel](https://github.com/noctalia-dev/umbriel)
 without hand-editing TOML. It borrows the visual language of Noctalia v5's settings
@@ -24,9 +25,11 @@ descriptor-aware output selectors; cast-target/startup flagged as not evaluated)
 layer-scoped keybind conflict details, routing and discovery, raw TOML with display-only
 syntax highlighting, option prerequisites, first-run creation of a missing user config,
 and generated metadata for Umbriel 0.1.0 revision `2ccaa789a1fd` (301 descriptions of 484
-leaves, 62%). M4 (packaging, theme preview canvas, accessibility pass) is open.
-Distribution is a public GitHub repository with a user-local installer and no distro
-packaging; issues are welcome, but pull requests are not accepted for now.
+leaves, 62%). M4 is in progress: tag-triggered releases publish prebuilt x86_64 AppImage,
+Debian `.deb`, and RPM `.rpm` artifacts with SHA-256 checksums, while the theme preview
+canvas, accessibility pass, AUR/Nix, and Flatpak remain open. Distribution is a public
+GitHub repository with downloadable releases and a source installer; issues are welcome,
+but pull requests are not accepted for now.
 
 ## 1. What Umbriel exposes
 
@@ -110,6 +113,8 @@ without explicit maintainer approval.
 - Output cards from live output queries; window/layer match testers against live lists.
 - Effects preset/pool browser; keybind recorder, action catalog, conflict detection.
 - Noctalia palette import; own visual identity, desktop file, icon, About page.
+- Prebuilt x86_64 AppImage, `.deb`, and `.rpm` artifacts from tag-triggered releases,
+  with SHA-256 checksums.
 
 ### Later
 
@@ -117,7 +122,11 @@ without explicit maintainer approval.
 - Profiles/presets, diff view, config snapshots.
 - Visual preview canvas for layout/blur/shadow/animation curves.
 - Import/export from dotfiles, migration helpers.
-- Flatpak with a `flatpak-spawn` host bridge; translation/localization.
+- AUR and Nix packages.
+- Flatpak: the sandbox cannot execute the host `umbriel` binary without
+  `flatpak-spawn --host`, and full config editing needs broad home filesystem access
+  (`--filesystem=home`); deferred to a separate milestone. Translation/localization are
+  also later.
 
 ### Explicit non-goals
 
@@ -180,9 +189,12 @@ src/
   watch.rs         one-second content watcher
 ui/
   app.slint  theme.slint  components.slint  icons/
-tests/  ui_journeys.rs  metadata_descriptions.rs  support/
+tests/  ui_journeys.rs  metadata_descriptions.rs  packaging.rs  support/
 assets/ metadata.generated.json
 tools/  gen_metadata.py  install-local.sh  check-window-max-size.sh
+        package-appimage.sh  package-local.sh  verify-packages.sh
+Cargo.toml       package metadata for the .deb and .rpm
+.github/workflows/  ci.yml  release.yml
 ```
 
 Indicative dependencies: `slint` 1.19 (winit/femtovg/accessibility), `serde`/`serde_json`,
@@ -494,8 +506,10 @@ Target behavior, not a description of current state.
   gate, undo/redo, live preview with restore.
 - **M3 — Real-world pages (done, first pass).** Input, Outputs, Keybinds, Window/Layer
   Rules, Workspaces, Effects, routing, discovery, raw editor, prerequisites.
-- **M4 — Polish and distribution (open).** Theme preview canvas, conflict handling,
-  accessibility pass, AUR/Nix packages, release build.
+- **M4 — Polish and distribution (in progress).** Prebuilt x86_64 AppImage, `.deb`, and
+  `.rpm` artifacts from tag-triggered releases landed, each shipping the project licence,
+  `CREDITS.md`, and the third-party MIT notices. Theme preview canvas, conflict handling,
+  accessibility pass, AUR/Nix, and Flatpak remain open.
 
 The v1 acceptance sentence is in [Product scope](#4-product-scope).
 
@@ -509,7 +523,9 @@ The v1 acceptance sentence is in [Product scope](#4-product-scope).
 | Slint license forces GPLv3 | Decided up front; iced/GTK4 are permissive fallbacks |
 | Slint a11y gaps | Keyboard-first UI; GTK4 fallback if accessibility becomes required |
 | Noctalia palette not exactly exportable | Custom palettes exact; others approximated; propose upstream IPC |
-| Flatpak cannot run host `umbriel` | Distro/Nix first; Flatpak later via `flatpak-spawn --host` |
+| AppImage needs FUSE at runtime | Document `libfuse2` and the `--appimage-extract-and-run` fallback; `.deb` and `.rpm` avoid FUSE |
+| Unsigned artifacts, no repository | Publish `SHA256SUMS` with every release; package signing, a repository, and auto-update are planned |
+| Flatpak cannot run host `umbriel` | Deferred: needs a `flatpak-spawn --host` bridge and broad home access (`--filesystem=home`) (§4) |
 | Restart-required changes confuse users | Metadata flag, explicit banner, never auto-restart |
 | Regex/keybind semantics drift | Validate through Umbriel; test against live IPC data |
 | Stale generated metadata | Pinned revision/counts, regression tests, manual upstream check |
@@ -525,7 +541,9 @@ All five questions raised before M0 are settled; the sections above are authorit
    behind a schema sidecar (§4).
 3. **Storage default**: edit the user's files in place, preserving comments and
    formatting, with backups and rollback. No managed override file (§9).
-4. **Distribution**: source with the user-local installer first, then AUR/Nix; Flatpak
-   waits on a `flatpak-spawn` host bridge (§4, §13).
+4. **Distribution**: tag-triggered GitHub Releases with prebuilt x86_64 AppImage, `.deb`,
+   and `.rpm` artifacts plus SHA-256 checksums are the primary install; the user-local
+   installer remains the source option. AUR/Nix are later work, and Flatpak waits on a
+   `flatpak-spawn --host` bridge and broad home access (§4, §13).
 5. **Branding**: keep the name Vespera and the original star mark, with no Noctalia or
    Umbriel logos, wordmarks, or icons (§3).
