@@ -161,7 +161,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-678 tests: 354 unit, 3 metadata-description integration, 18 packaging consistency, and 303
+681 tests: 354 unit, 3 metadata-description integration, 21 packaging consistency, and 303
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on pushes to `main` and on pull requests; the release workflow re-runs the tests
 before packaging.

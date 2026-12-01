@@ -76,5 +76,9 @@ remains the source install.
   `--appimage-extract-and-run`.
 - Flatpak is deferred: the sandbox cannot execute the host `umbriel` binary without
   `flatpak-spawn --host`, and full config editing would require `--filesystem=home`.
+- RPM packages are built with cargo-generate-rpm 0.21.1, which omits a payload-size
+  header, so `rpm2cpio` 4.14–4.18 (Ubuntu 22.04/24.04, Debian 12) exits 1 with empty
+  stderr after writing the complete payload; unpack with `rpm2archive` or `bsdtar`
+  instead. Installing with `dnf` or `rpm` is unaffected.
 
 See [README.md](README.md) for the current gaps and [PLAN.md](PLAN.md) for milestones.

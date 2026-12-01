@@ -7,7 +7,7 @@
 # removed on exit; the artifacts, the network, and the system package database
 # are never touched.
 #
-# Tools: dpkg-deb for .deb, rpm + rpm2cpio + cpio for .rpm, and the artifact
+# Tools: dpkg-deb for .deb, rpm + rpm2archive + tar for .rpm, and the artifact
 # itself for AppImage extraction (no FUSE needed). A missing tool fails that
 # artifact; it never silently passes.
 set -eu
@@ -270,12 +270,8 @@ verify_rpm() {
         failed "$label" "rpm is required for .rpm checks; install it with: apt-get install rpm"
         return
     fi
-    if ! command -v rpm2cpio >/dev/null 2>&1; then
-        failed "$label" "rpm2cpio is required for .rpm checks; install it with: apt-get install rpm2cpio"
-        return
-    fi
-    if ! command -v cpio >/dev/null 2>&1; then
-        failed "$label" "cpio is required for .rpm checks; install it with: apt-get install cpio"
+    if ! command -v rpm2archive >/dev/null 2>&1; then
+        failed "$label" "rpm2archive is required for .rpm checks; install it with: apt-get install rpm2cpio"
         return
     fi
     if ! identity=$(rpm -qp --qf '%{NAME} %{VERSION}\n' "$artifact" 2> "$work/rpm-identity.err"); then
@@ -297,15 +293,33 @@ verify_rpm() {
         fi
     done
     extract=$(mktemp -d "$work/rpm.XXXXXX")
-    payload=$work/rpm-payload.cpio
-    if ! rpm2cpio "$artifact" > "$payload" 2> "$work/rpm.err"; then
-        failed "$label" "rpm2cpio failed; not a readable RPM package"
-        sed -e 's/^/  /' "$work/rpm.err" >&2
+    payload=$work/rpm-payload.tar.gz
+    # The `-` is not optional: given a path, rpm2archive writes <path>.tgz beside
+    # the artifact, exits 0, and leaves stdout empty. That would both pass
+    # vacuously and drop a stray .tgz into the directory that `gh release
+    # upload dist/*` later publishes. rpm2cpio computes the expected size from
+    # RPMTAG_LONGARCHIVESIZE, which cargo-generate-rpm 0.21.1 omits, so it also
+    # exits 1 with valid, complete payload bytes and no stderr. Report the exit
+    # status and stdout size instead of failing silently.
+    status=0
+    rpm2archive - < "$artifact" > "$payload" 2> "$work/rpm.err" || status=$?
+    if [ "$status" -ne 0 ]; then
+        bytes=$(wc -c < "$payload" | tr -d ' ')
+        failed "$label" "rpm2archive failed with status $status after writing $bytes payload bytes; not a readable RPM package"
+        if [ -s "$work/rpm.err" ]; then
+            sed -e 's/^/  /' "$work/rpm.err" >&2
+        else
+            printf '  (rpm2archive wrote %s bytes to stdout and no stderr)\n' "$bytes" >&2
+        fi
+        return
+    fi
+    if [ ! -s "$payload" ]; then
+        failed "$label" "rpm2archive wrote no payload"
         return
     fi
     listing=$work/rpm-listing
-    if ! cpio -it --quiet < "$payload" > "$listing.raw" 2> "$work/rpm-list.err"; then
-        failed "$label" "cpio could not list the RPM payload"
+    if ! tar -tf "$payload" > "$listing.raw" 2> "$work/rpm-list.err"; then
+        failed "$label" "tar could not list the RPM payload"
         sed -e 's/^/  /' "$work/rpm-list.err" >&2
         return
     fi
@@ -317,8 +331,8 @@ verify_rpm() {
     expect_path "$listing" usr/share/licenses/vespera/CREDITS.md "$label"
     expect_path "$listing" usr/share/licenses/vespera/LICENSES/Noctalia-MIT.txt "$label"
     expect_path "$listing" usr/share/licenses/vespera/LICENSES/Umbriel-MIT.txt "$label"
-    if ! (CDPATH='' cd -- "$extract" && cpio -idm --quiet < "$payload" 2> "$work/rpm-extract.err"); then
-        failed "$label" "cpio could not extract the RPM payload"
+    if ! tar -xf "$payload" -C "$extract" 2> "$work/rpm-extract.err"; then
+        failed "$label" "tar could not extract the RPM payload"
         sed -e 's/^/  /' "$work/rpm-extract.err" >&2
         return
     fi

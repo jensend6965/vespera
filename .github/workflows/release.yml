@@ -31,8 +31,8 @@ jobs:
       # time (yeslogic-fontconfig-sys), and fontconfig requires freetype2.
       # Wayland, xkbcommon, and EGL/GL are loaded at runtime, not linked, so they
       # need no -dev packages here. squashfs-tools and desktop-file-utils handle
-      # the AppImage, while rpm, rpm2cpio (a separate package on jammy), and cpio
-      # inspect the RPM payload.
+      # the AppImage, while rpm and rpm2cpio (a separate package on jammy, which
+      # provides rpm2archive) inspect the RPM payload.
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -43,8 +43,7 @@ jobs:
             squashfs-tools \
             desktop-file-utils \
             rpm \
-            rpm2cpio \
-            cpio
+            rpm2cpio
 
       # Keep the channel, profile, and components below in step with
       # rust-toolchain.toml (currently stable, minimal, rustfmt + clippy).

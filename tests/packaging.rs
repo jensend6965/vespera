@@ -874,8 +874,96 @@ fn verify_script_checks_package_identity_and_requires() {
         );
     }
     assert!(
-        body.contains("command -v rpm2cpio"),
-        "tools/verify-packages.sh no longer fails when rpm2cpio is missing"
+        body.contains("command -v rpm2archive"),
+        "tools/verify-packages.sh no longer fails when rpm2archive is missing"
+    );
+    assert!(
+        body.contains("apt-get install rpm2cpio"),
+        "tools/verify-packages.sh no longer names the package that provides rpm2archive"
+    );
+
+    // The payload is read as the `rpm2archive` tar stream; identity and requires
+    // above must keep coming from `rpm -qp`.
+    assert!(
+        rpm.contains("tar -tf \"$payload\""),
+        "tools/verify-packages.sh no longer lists the rpm2archive stream with `tar -tf \"$payload\"`"
+    );
+    assert!(
+        rpm.contains("tar -xf \"$payload\" -C \"$extract\""),
+        "tools/verify-packages.sh no longer extracts the rpm2archive stream with `tar -xf \"$payload\" -C \"$extract\"`"
+    );
+}
+
+#[test]
+fn verify_script_streams_the_rpm_payload_through_rpm2archive() {
+    let body = text("tools/verify-packages.sh");
+    let rpm = shell_function(&body, "verify_rpm");
+
+    // The `-` is mandatory: with a path argument rpm2archive writes
+    // `<artifact>.tgz` beside the artifact, exits 0, and leaves stdout empty.
+    assert!(
+        rpm.contains("rpm2archive - < \"$artifact\""),
+        "tools/verify-packages.sh no longer streams the .rpm into rpm2archive on stdin"
+    );
+    // The old path is what failed on packages that omit RPMTAG_LONGARCHIVESIZE:
+    // rpm2cpio exits 1 with empty stderr while writing a complete payload.
+    for forbidden in ["rpm2cpio \"$artifact\"", "cpio -it"] {
+        assert!(
+            !body.contains(forbidden),
+            "tools/verify-packages.sh still uses `{forbidden}` for the RPM payload"
+        );
+    }
+}
+
+#[test]
+fn verify_script_rejects_an_empty_rpm2archive_payload() {
+    let body = text("tools/verify-packages.sh");
+    let rpm = shell_function(&body, "verify_rpm");
+
+    // A zero-status run that wrote nothing must fail before tar can treat the
+    // empty stream as an empty archive.
+    assert!(
+        rpm.contains("! -s \"$payload\""),
+        "tools/verify-packages.sh no longer checks that rpm2archive wrote a payload"
+    );
+    assert!(
+        rpm.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("failed ") && line.contains("rpm2archive wrote no payload")
+        }),
+        "tools/verify-packages.sh no longer fails an empty payload with `rpm2archive wrote no payload`"
+    );
+}
+
+#[test]
+fn verify_script_reports_rpm2archive_status_and_payload_bytes() {
+    let body = text("tools/verify-packages.sh");
+    let rpm = shell_function(&body, "verify_rpm");
+
+    // rpm2cpio/rpm2archive 4.14-4.18 can exit non-zero with empty stderr, so the
+    // diagnostic carries the status and stdout size instead of trusting stderr.
+    assert!(
+        rpm.contains("|| status=$?"),
+        "tools/verify-packages.sh no longer captures rpm2archive's exit status"
+    );
+    assert!(
+        rpm.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("failed ") && line.contains("rpm2archive failed with status")
+        }),
+        "tools/verify-packages.sh no longer reports the rpm2archive exit status"
+    );
+    assert!(
+        rpm.contains("$bytes payload bytes"),
+        "tools/verify-packages.sh no longer reports how many payload bytes rpm2archive wrote"
+    );
+    assert!(
+        rpm.contains("[ -s \"$work/rpm.err\" ]"),
+        "tools/verify-packages.sh no longer distinguishes empty stderr from a useful one"
+    );
+    assert!(
+        rpm.contains("stdout and no stderr"),
+        "tools/verify-packages.sh no longer explains an empty-stderr failure"
     );
 }
 
@@ -971,14 +1059,45 @@ fn release_workflow_installs_rpm2cpio_for_rpm_payload_checks() {
         }
     }
 
-    // Ubuntu 22.04 ships rpm2cpio as its own binary package; without it
-    // tools/verify-packages.sh hard-fails every .rpm check.
-    for package in ["rpm", "rpm2cpio", "cpio"] {
+    // Ubuntu 22.04 (jammy) ships `rpm2cpio` as its own binary package, and that
+    // package provides `rpm2archive`, which tools/verify-packages.sh requires to
+    // stream the RPM payload into tar. `rpm2cpio` itself is never invoked: it
+    // exits 1 with empty stderr on packages that omit RPMTAG_LONGARCHIVESIZE,
+    // and the payload is unpacked with `tar` now, so the separate `cpio` package
+    // must not be installed.
+    for package in ["rpm", "rpm2cpio"] {
         assert!(
             packages
                 .iter()
                 .any(|installed| installed.as_str() == package),
             "release.yml does not install `{package}`: {packages:?}"
+        );
+    }
+    assert!(
+        !packages.iter().any(|installed| installed == "cpio"),
+        "release.yml installs `cpio`, but the RPM payload is unpacked with tar: {packages:?}"
+    );
+
+    // The dependency change must leave the pinned downloads, checksum manifest,
+    // and collected artifact names alone.
+    for url in [APPIMAGETOOL_URL, RUNTIME_URL] {
+        assert!(
+            workflow.contains(url),
+            "release.yml no longer downloads the pinned tool from {url}"
+        );
+    }
+    assert!(
+        workflow.contains("sha256sum -c SHA256SUMS"),
+        "release.yml no longer verifies the pinned AppImage tooling with sha256sum -c"
+    );
+    for artifact in [
+        "vespera-${version}-x86_64.AppImage",
+        "vespera_${version}_amd64.deb",
+        "vespera-${version}-1.x86_64.rpm",
+    ] {
+        assert!(
+            workflow.contains(artifact),
+            "release.yml no longer collects `{artifact}`"
         );
     }
 }
