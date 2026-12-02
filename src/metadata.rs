@@ -179,6 +179,11 @@ pub fn label(path: &str) -> String {
     if path == "output.<name>" {
         return "Output".into();
     }
+    // The display mode and the workspace layout mode sit next to each other in
+    // an output card, so `layout.mode` cannot share the plain "Mode" label.
+    if path == "output.<name>.layout.mode" {
+        return "Layout mode".into();
+    }
     if path == "effects.pool.<name>" {
         return "Pool".into();
     }
@@ -230,7 +235,8 @@ pub fn label(path: &str) -> String {
         "spawn_when_empty" => "Spawn when empty".into(),
         "proportional_size" => "Proportional size".into(),
         "workspace_axis" => "Workspace axis".into(),
-        "screen_cast_effect" | "screen_effect" => "Screen effect".into(),
+        "screen_effect" => "Screen effect".into(),
+        "screen_cast_effect" => "Screen cast effect".into(),
         "scroll_factor_horizontal" => "Horizontal scroll factor".into(),
         "scroll_factor_vertical" => "Vertical scroll factor".into(),
         "scroll_factor" => "Scroll factor".into(),
@@ -853,7 +859,7 @@ pub fn humanize(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{description, section_group};
+    use super::{description, label, section_group};
     use crate::schema::OptionDef;
 
     fn output_option(path: &str, type_name: &str, values: &[&str]) -> OptionDef {
@@ -1033,5 +1039,35 @@ mod tests {
         }
         assert_eq!(section_group("raw"), "Advanced");
         assert_eq!(section_group("unknown_section"), "Other");
+    }
+
+    #[test]
+    fn output_output_mode_labels_are_distinct() {
+        // The display mode, the workspace layout mode, and the placement sit
+        // next to each other in one output card.
+        assert_eq!(label("output.<name>.layout.mode"), "Layout mode");
+        assert_eq!(label("output.<name>.mode"), "Mode");
+        assert_eq!(label("output.<name>.position"), "Position");
+    }
+
+    #[test]
+    fn screen_and_screencast_effects_have_distinct_labels() {
+        let screen = label("output.<name>.screen_effect");
+        let cast = label("output.<name>.screen_cast_effect");
+        assert_ne!(
+            screen, cast,
+            "screen effect and screen cast effect share one label: {screen}"
+        );
+        assert!(!screen.is_empty(), "screen effect label is empty");
+        assert!(!cast.is_empty(), "screen cast effect label is empty");
+        assert_eq!(screen, "Screen effect");
+        assert_eq!(cast, "Screen cast effect");
+    }
+
+    #[test]
+    fn workspace_layout_mode_label_stays_mode() {
+        // Journeys locate the workspace row by "Mode"; the output-scoped
+        // rename must not leak into the workspace section.
+        assert_eq!(label("workspace[<n>].layout.mode"), "Mode");
     }
 }
