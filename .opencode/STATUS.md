@@ -9,23 +9,22 @@ headless UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releas
 
 ## Checkpoint
 
-Tree at `3464ed8` (2026-12-03), level with `origin/main`: nothing ahead or behind, and
-`3464ed8` refreshes `docs/screenshot-hero.png` only. The pushed commits are `57599ad`
-(system UI font and `DetailRow` dividers), `812ac52` (CI on every branch push with a
-push-only package job), `82cbbed` (distinct Outputs row labels), `72077e1` (README hero,
-Outputs gallery image, and palette section), and `3464ed8` (hero refresh). GitHub
-repository is `vespera-umbriel-gui-settings`; `origin` uses that slug, and the
-release-check endpoint built from it returns HTTP 200.
+Checkpoint at `083905a` (2026-12-03): the work commit, with a clean working tree. It is
+ahead of `origin/main`, which was at `3464ed8`. The pushed commits are `57599ad` (system
+UI font and `DetailRow` dividers), `812ac52` (CI on every branch push with a push-only
+package job), `82cbbed` (distinct Outputs row labels), `72077e1` (README hero, Outputs
+gallery image, and palette section), `3464ed8` (hero refresh), and `083905a` (README
+palette captures, the rolling `continuous` prerelease and its hardening, and the tracked
+agent configuration and handoff files). GitHub repository is
+`vespera-umbriel-gui-settings`; `origin` uses that slug, and the release-check endpoint
+built from it returns HTTP 200.
 
-The current work is uncommitted: the rolling `continuous` prerelease in CI and its
-hardening, the README screenshot gallery refresh, its documentation, and the tracked
-agent configuration and handoff files.
+Gate at `083905a`: 765 tests (404 unit, 3 metadata-description, 24 packaging consistency,
+334 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
+`cargo clippy --all-targets -- -D warnings` clean. Commit `3464ed8` carried 763 tests
+(404 unit, 3 metadata-description, 22 packaging consistency, 334 headless journeys).
 
-Gate for this uncommitted worktree (`3464ed8` plus the changes above): 765 tests (404
-unit, 3 metadata-description, 24 packaging consistency, 334 headless journeys), 0 failed,
-0 ignored; `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
-Commit `3464ed8` itself carried 763 tests (404 unit, 3 metadata-description, 22 packaging
-consistency, 334 headless journeys).
+The checkpoint commit that follows `083905a` only updates this file.
 
 CI ran on the `72077e1` push (run `46947805652`, 13m46s) and passed end to end: both
 `check` and `package` succeeded. The push-only `package` job uploaded the
