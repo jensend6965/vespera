@@ -9,13 +9,13 @@ headless UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releas
 
 ## Checkpoint
 
-Checkpoint at `083905a` (2026-12-03): the work commit, with a clean working tree. It is
-ahead of `origin/main`, which was at `3464ed8`. The pushed commits are `57599ad` (system
-UI font and `DetailRow` dividers), `812ac52` (CI on every branch push with a push-only
-package job), `82cbbed` (distinct Outputs row labels), `72077e1` (README hero, Outputs
-gallery image, and palette section), `3464ed8` (hero refresh), and `083905a` (README
-palette captures, the rolling `continuous` prerelease and its hardening, and the tracked
-agent configuration and handoff files). GitHub repository is
+Checkpoint at `25b3f7b` (2026-12-03): HEAD with a clean working tree, level with
+`origin/main`. Both `083905a` (README palette captures, the rolling `continuous` prerelease
+and its hardening, and the tracked agent configuration and handoff files) and `25b3f7b`
+(this checkpoint) are pushed. Earlier pushed commits are `57599ad` (system UI font and
+`DetailRow` dividers), `812ac52` (CI on every branch push with a push-only package job),
+`82cbbed` (distinct Outputs row labels), `72077e1` (README hero, Outputs gallery image, and
+palette section), and `3464ed8` (hero refresh). GitHub repository is
 `vespera-umbriel-gui-settings`; `origin` uses that slug, and the release-check endpoint
 built from it returns HTTP 200.
 
@@ -24,14 +24,16 @@ Gate at `083905a`: 765 tests (404 unit, 3 metadata-description, 24 packaging con
 `cargo clippy --all-targets -- -D warnings` clean. Commit `3464ed8` carried 763 tests
 (404 unit, 3 metadata-description, 22 packaging consistency, 334 headless journeys).
 
-The checkpoint commit that follows `083905a` only updates this file.
+CI run `46984264784` on `25b3f7b` passed: the `fmt, clippy, build, test` job took 7m16s,
+then `Build packages` verified, uploaded, and published. Publish created the `continuous`
+prerelease, a prerelease rather than Latest, with four assets: `SHA256SUMS` (279 B),
+`vespera-0.1.0-x86_64.AppImage` (14,076,408 B), `vespera_0.1.0_amd64.deb` (9,811,048 B),
+and `vespera-0.1.0-1.x86_64.rpm` (11,150,290 B). Its body reads "Automated unsigned build
+of main at 25b3f7bd1358562012046f65079884fe057a36b3. Verify SHA256SUMS before use. Stable
+releases use version tags." `v0.1.0` remains Latest and untouched.
 
-CI ran on the `72077e1` push (run `46947805652`, 13m46s) and passed end to end: both
-`check` and `package` succeeded. The push-only `package` job uploaded the
-`vespera-x86_64` artifact (34,564,013 B, expires 2026-12-05 on three-day retention). That
-run predates the `continuous` prerelease: main pushes now refresh it, branch pushes only
-build, verify, and upload the workflow artifact, and stable releases still need a
-`v<Cargo version>` tag.
+The earlier `72077e1` run (`46947805652`, 13m46s) passed both jobs and predates the
+`continuous` prerelease.
 
 | Artifact | SHA-256 | Bytes |
 | --- | --- | --- |
