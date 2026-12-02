@@ -1,8 +1,8 @@
 //! Packaging consistency checks for the Debian, RPM, and AppImage artifacts.
 //!
-//! These read the repository metadata, packaging scripts, release workflow, and
-//! shipped files only: no network, no process spawning, and no installed
-//! packaging tools. The artifacts themselves are checked by
+//! These read the repository metadata, packaging scripts, release and CI
+//! workflows, and shipped files only: no network, no process spawning, and no
+//! installed packaging tools. The artifacts themselves are checked by
 //! `tools/verify-packages.sh`.
 
 use std::collections::BTreeMap;
@@ -336,6 +336,148 @@ fn workflow_step<'a>(workflow: &'a str, name: &str) -> &'a str {
             .map(|line| line.len())
             .sum::<usize>();
     &workflow[start_offset..end_offset]
+}
+
+/// Leading spaces of a YAML line; the workflows indent with spaces only.
+fn indent_width(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// A mapping entry `key:` at exactly `indent`, from its header line through the
+/// last more-indented line before the next entry. Returns `None` when the key is
+/// absent, so a trigger filter can be asserted absent instead of grepped.
+fn yaml_entry<'a>(block: &[&'a str], indent: usize, key: &str) -> Option<Vec<&'a str>> {
+    let header = format!("{key}:");
+    let start = block.iter().position(|line| {
+        indent_width(line) == indent && {
+            let trimmed = line.trim_start();
+            trimmed == header || trimmed.starts_with(&format!("{header} "))
+        }
+    })?;
+    let mut end = start + 1;
+    while end < block.len() && (block[end].trim().is_empty() || indent_width(block[end]) > indent) {
+        end += 1;
+    }
+    Some(block[start..end].to_vec())
+}
+
+/// Every mapping entry at exactly `indent`, so a job can be found by what it
+/// runs rather than by a fixed name.
+fn yaml_entries<'a>(block: &[&'a str], indent: usize) -> Vec<(String, Vec<&'a str>)> {
+    let mut entries = Vec::new();
+    let mut index = 0;
+    while index < block.len() {
+        let line = block[index];
+        let trimmed = line.trim_start();
+        if line.trim().is_empty() || indent_width(line) != indent || trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        let Some((key, _)) = trimmed.split_once(':') else {
+            index += 1;
+            continue;
+        };
+        let mut end = index + 1;
+        while end < block.len()
+            && (block[end].trim().is_empty() || indent_width(block[end]) > indent)
+        {
+            end += 1;
+        }
+        entries.push((key.trim().to_owned(), block[index..end].to_vec()));
+        index = end;
+    }
+    entries
+}
+
+/// The scalar after the `key:` in an entry header, with surrounding quotes
+/// removed.
+fn yaml_scalar(entry: &[&str]) -> String {
+    let header = entry.first().unwrap_or_else(|| panic!("empty YAML entry"));
+    let (_, value) = header
+        .trim_start()
+        .split_once(':')
+        .unwrap_or_else(|| panic!("YAML header has no `:`: {header}"));
+    value
+        .trim()
+        .trim_start_matches(['\'', '"'])
+        .trim_end_matches(['\'', '"'])
+        .trim()
+        .to_owned()
+}
+
+/// Values of a scalar list entry, inline (`needs: [check]`) or block (`- check`).
+fn yaml_list(entry: &[&str]) -> Vec<String> {
+    let mut values = Vec::new();
+    let header = entry
+        .first()
+        .unwrap_or_else(|| panic!("empty YAML list entry"));
+    if let Some((_, inline)) = header.trim_start().split_once(':') {
+        values.extend(
+            inline
+                .split(|character: char| {
+                    character.is_whitespace() || matches!(character, ',' | '[' | ']' | '\'' | '"')
+                })
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    for line in &entry[1..] {
+        if let Some(item) = line.trim_start().strip_prefix("- ") {
+            values.push(item.trim().trim_matches(['\'', '"']).to_owned());
+        }
+    }
+    values
+}
+
+/// Shell text of every `run:` step in a workflow block, including block-scalar
+/// bodies, so a job's commands can be asserted against what it actually runs.
+fn run_scripts(block: &[&str]) -> String {
+    let mut scripts = String::new();
+    let mut index = 0;
+    while index < block.len() {
+        let line = block[index];
+        let trimmed = line.trim_start();
+        let trimmed = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+        let Some(rest) = trimmed.strip_prefix("run:") else {
+            index += 1;
+            continue;
+        };
+        let indent = indent_width(line);
+        scripts.push_str(rest.trim().trim_start_matches('|').trim());
+        scripts.push('\n');
+        index += 1;
+        while index < block.len()
+            && (block[index].trim().is_empty() || indent_width(block[index]) > indent)
+        {
+            if indent_width(block[index]) > indent {
+                scripts.push_str(block[index].trim_start());
+                scripts.push('\n');
+            }
+            index += 1;
+        }
+    }
+    scripts
+}
+
+/// Package names from every `apt-get install` command in a workflow, following
+/// backslash continuations and dropping flags, so lists compare as names.
+fn apt_packages(body: &str) -> Vec<String> {
+    let mut packages = Vec::new();
+    let mut installing = false;
+    for line in body.lines() {
+        let active = installing || line.contains("apt-get install");
+        if active {
+            packages.extend(
+                line.trim_end_matches('\\')
+                    .split_whitespace()
+                    .filter(|word| !word.starts_with('-'))
+                    .filter(|word| !matches!(*word, "sudo" | "apt-get" | "install"))
+                    .map(str::to_owned),
+            );
+        }
+        installing = active && line.trim_end().ends_with('\\');
+    }
+    packages
 }
 
 /// `case` arms whose pattern and `;;` sit on one line, which is the shape of
@@ -1121,27 +1263,7 @@ fn release_workflow_downloads_pinned_appimage_tooling_and_verifies_digests() {
 #[test]
 fn release_workflow_installs_rpm2cpio_for_rpm_payload_checks() {
     let workflow = text(".github/workflows/release.yml");
-    let mut packages = Vec::new();
-    let mut installing = false;
-    for line in workflow.lines() {
-        if installing {
-            packages.extend(
-                line.trim_end_matches('\\')
-                    .split_whitespace()
-                    .map(str::to_owned),
-            );
-            installing = line.trim_end().ends_with('\\');
-            continue;
-        }
-        if line.contains("apt-get install") {
-            packages.extend(
-                line.trim_end_matches('\\')
-                    .split_whitespace()
-                    .map(str::to_owned),
-            );
-            installing = line.trim_end().ends_with('\\');
-        }
-    }
+    let packages = apt_packages(&workflow);
 
     // Ubuntu 22.04 (jammy) ships `rpm2cpio` as its own binary package, and that
     // package provides `rpm2archive`, which tools/verify-packages.sh requires to
@@ -1184,6 +1306,237 @@ fn release_workflow_installs_rpm2cpio_for_rpm_payload_checks() {
             "release.yml no longer collects `{artifact}`"
         );
     }
+}
+
+#[test]
+fn ci_workflow_tests_every_branch_and_builds_packages_on_push() {
+    let ci = text(".github/workflows/ci.yml");
+    let release = text(".github/workflows/release.yml");
+    let lines: Vec<&str> = ci.lines().collect();
+
+    // Parse the `on:` block itself: grepping the whole file would let the
+    // `pull_request` trigger or a job name answer for the `push` trigger.
+    let on = yaml_entry(&lines, 0, "on").expect("ci.yml has no top-level `on:` section");
+    let push = yaml_entry(&on, 2, "push")
+        .expect("ci.yml has no `push:` trigger, so pushes would not run the tests");
+    for filter in ["branches", "branches-ignore"] {
+        assert!(
+            yaml_entry(&push, 4, filter).is_none(),
+            "ci.yml `on.push` still has a `{filter}:` filter; every branch push must run the tests"
+        );
+    }
+    assert!(
+        yaml_entry(&on, 2, "pull_request").is_some(),
+        "ci.yml `on` no longer lists `pull_request`, so pull requests would not run the tests"
+    );
+
+    let jobs = yaml_entry(&lines, 0, "jobs").expect("ci.yml has no `jobs:` section");
+    let jobs = yaml_entries(&jobs, 2);
+    assert!(
+        jobs.iter().any(|(name, _)| name == "check"),
+        "ci.yml has no `check` job: {:?}",
+        jobs.iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+    );
+    let (package_name, package) = jobs
+        .iter()
+        .find(|(_, job)| run_scripts(job).contains("tools/package-local.sh"))
+        .unwrap_or_else(|| {
+            panic!("ci.yml has no job that builds packages with tools/package-local.sh")
+        });
+
+    let scripts = run_scripts(package);
+    assert!(
+        scripts.contains("tools/package-local.sh --no-build"),
+        "ci.yml job `{package_name}` does not build the packages with `tools/package-local.sh --no-build`: {scripts}"
+    );
+    assert!(
+        scripts
+            .lines()
+            .any(|line| line.trim_start().starts_with("tools/verify-packages.sh")),
+        "ci.yml job `{package_name}` does not verify the packages with `tools/verify-packages.sh`: {scripts}"
+    );
+
+    let needs = yaml_entry(package, 4, "needs").unwrap_or_else(|| {
+        panic!("ci.yml job `{package_name}` has no `needs:`, so it could build packages before the tests pass")
+    });
+    assert!(
+        yaml_list(&needs).iter().any(|need| need == "check"),
+        "ci.yml job `{package_name}` does not `need: check`: {:?}",
+        yaml_list(&needs)
+    );
+
+    let runs_on = yaml_entry(package, 4, "runs-on")
+        .unwrap_or_else(|| panic!("ci.yml job `{package_name}` has no `runs-on:`"));
+    assert_eq!(
+        yaml_scalar(&runs_on),
+        "ubuntu-22.04",
+        "ci.yml job `{package_name}` must run on ubuntu-22.04, the glibc 2.35 baseline the artifacts advertise"
+    );
+
+    // Pull-request runs may test but must not spend time on packages.
+    let gate = yaml_entry(package, 4, "if").unwrap_or_else(|| {
+        panic!(
+            "ci.yml job `{package_name}` has no `if:`, so pull requests would also build packages"
+        )
+    });
+    let gate: String = yaml_scalar(&gate)
+        .chars()
+        .filter(|character| !character.is_whitespace() && !matches!(character, '\'' | '"'))
+        .collect();
+    assert!(
+        gate.contains("github.event_name==push")
+            || gate.contains("github.event_name!=pull_request"),
+        "ci.yml job `{package_name}` must gate on pushes and not pull requests; its `if:` normalizes to `{gate}`"
+    );
+
+    let uses = package
+        .iter()
+        .position(|line| {
+            let trimmed = line.trim_start();
+            trimmed
+                .strip_prefix("- ")
+                .unwrap_or(trimmed)
+                .starts_with("uses: actions/upload-artifact")
+        })
+        .unwrap_or_else(|| {
+            panic!("ci.yml job `{package_name}` does not upload the packages with actions/upload-artifact")
+        });
+    let field_indent = if package[uses].trim_start().starts_with("- ") {
+        indent_width(package[uses]) + 2
+    } else {
+        indent_width(package[uses])
+    };
+    let mut end = uses + 1;
+    while end < package.len()
+        && (package[end].trim().is_empty() || indent_width(package[end]) >= field_indent)
+    {
+        end += 1;
+    }
+    let upload = &package[uses..end];
+    let with = yaml_entry(upload, field_indent, "with")
+        .unwrap_or_else(|| panic!("ci.yml `actions/upload-artifact` step has no `with:` block"));
+    let artifact = yaml_entry(&with, field_indent + 2, "name")
+        .unwrap_or_else(|| panic!("ci.yml artifact upload has no `name:`"));
+    assert_eq!(
+        yaml_scalar(&artifact),
+        "vespera-x86_64",
+        "ci.yml artifact must be named `vespera-x86_64` so it matches the release workflow"
+    );
+    let retention = yaml_entry(&with, field_indent + 2, "retention-days").unwrap_or_else(|| {
+        panic!("ci.yml artifact upload has no `retention-days:`, so push artifacts would be kept for the default of 90 days")
+    });
+    let value = yaml_scalar(&retention);
+    let days: u32 = value.parse().unwrap_or_else(|_| {
+        panic!("ci.yml artifact `retention-days` is not an integer: `{value}`")
+    });
+    assert_eq!(
+        days, 3,
+        "ci.yml artifact retention is {days} days; push artifacts must be kept 3 days to limit storage"
+    );
+
+    // The pinned AppImage tooling must match release.yml exactly: read the
+    // digests from release.yml's manifest instead of restating new literals.
+    let (checks, _) = heredoc(&release, "SHA256SUMS");
+    let mut digests: BTreeMap<&str, &str> = BTreeMap::new();
+    for line in checks {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(
+            fields.len(),
+            2,
+            "release.yml SHA256SUMS line is not `<digest> <file>`: `{line}`"
+        );
+        digests.insert(fields[1], fields[0]);
+    }
+    let appimagetool_digest = digests
+        .get("appimagetool")
+        .unwrap_or_else(|| panic!("release.yml SHA256SUMS has no appimagetool digest"));
+    let runtime_digest = digests
+        .get("runtime-x86_64")
+        .unwrap_or_else(|| panic!("release.yml SHA256SUMS has no runtime-x86_64 digest"));
+
+    let package_text = package.join("\n");
+    for (label, url) in [
+        ("appimagetool 1.9.1", APPIMAGETOOL_URL),
+        ("type2 runtime 20251108", RUNTIME_URL),
+    ] {
+        assert!(
+            release.contains(url),
+            "release.yml no longer downloads the pinned {label} from {url}; update the shared constant and both workflows together"
+        );
+        assert!(
+            package_text.contains(url),
+            "ci.yml packaging job does not download the pinned {label} from {url}"
+        );
+    }
+    for (label, digest) in [
+        ("appimagetool", *appimagetool_digest),
+        ("type2 runtime", *runtime_digest),
+    ] {
+        assert!(
+            package_text.contains(digest),
+            "ci.yml packaging job does not verify the {label} SHA-256 {digest} pinned by release.yml"
+        );
+    }
+
+    // Same system packages as release.yml: this job builds the binary and then
+    // runs the same packaging and verification scripts.
+    let release_packages = apt_packages(&release);
+    let ci_packages = apt_packages(&package_text);
+    assert!(
+        !release_packages.is_empty(),
+        "release.yml installs no system packages; the comparison would pass vacuously"
+    );
+    for needed in &release_packages {
+        assert!(
+            ci_packages.contains(needed),
+            "ci.yml packaging job does not install `{needed}`, which release.yml installs to build and verify the artifacts: {ci_packages:?}"
+        );
+    }
+
+    // release.yml keeps a publishing gate: a tag push publishes, a manual
+    // dispatch and a branch push do not.
+    let release_lines: Vec<&str> = release.lines().collect();
+    let release_on =
+        yaml_entry(&release_lines, 0, "on").expect("release.yml has no top-level `on:` section");
+    assert!(
+        yaml_entry(&release_on, 2, "workflow_dispatch").is_some(),
+        "release.yml no longer lists `workflow_dispatch`, so a manual build without publishing is impossible"
+    );
+    let release_push =
+        yaml_entry(&release_on, 2, "push").expect("release.yml no longer triggers on a tag push");
+    let tags = yaml_entry(&release_push, 4, "tags").unwrap_or_else(|| {
+        panic!(
+            "release.yml `on.push` has no `tags:` filter, so a branch push could publish a release"
+        )
+    });
+    assert!(
+        yaml_scalar(&tags).contains("v*"),
+        "release.yml `on.push.tags` no longer selects `v*` tags: {}",
+        yaml_scalar(&tags)
+    );
+
+    let release_jobs =
+        yaml_entry(&release_lines, 0, "jobs").expect("release.yml has no `jobs:` section");
+    let publish = yaml_entries(&release_jobs, 2)
+        .into_iter()
+        .find(|(name, _)| name == "publish")
+        .unwrap_or_else(|| panic!("release.yml has no `publish` job"));
+    let publish_gate = yaml_entry(&publish.1, 4, "if").unwrap_or_else(|| {
+        panic!(
+            "release.yml's `publish` job has no `if:`, so a manual dispatch could publish a release"
+        )
+    });
+    let publish_gate: String = yaml_scalar(&publish_gate)
+        .chars()
+        .filter(|character| !character.is_whitespace() && !matches!(character, '\'' | '"'))
+        .collect();
+    assert!(
+        publish_gate.contains("github.event_name==push")
+            && publish_gate.contains("github.ref_type==tag"),
+        "release.yml's `publish` job must publish only for a tag push, never a dispatch; its `if:` normalizes to `{publish_gate}`"
+    );
 }
 
 #[test]
