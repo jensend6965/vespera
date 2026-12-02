@@ -54,6 +54,27 @@ pub fn pick_export_folder(start: &Path) -> Result<Option<PathBuf>> {
     })
 }
 
+pub fn open_uri(uri: &str) -> Result<()> {
+    let scheme = url::Url::parse(uri)
+        .context("The release URL is invalid.")?
+        .scheme()
+        .to_string();
+    if scheme != "https" {
+        bail!("Refusing to open a non-https link.");
+    }
+    let uri = ashpd::Uri::parse(uri).context("The release URL is invalid.")?;
+    futures::executor::block_on(async {
+        let proxy = OpenURIProxy::new()
+            .await
+            .context("The desktop portal is unavailable.")?;
+        proxy
+            .open_uri(None, &uri, Default::default())
+            .await
+            .context("The portal could not open the page.")?;
+        Ok(())
+    })
+}
+
 pub fn open_directory(path: &Path) -> Result<()> {
     futures::executor::block_on(async {
         let proxy = OpenURIProxy::new()

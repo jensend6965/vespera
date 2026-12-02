@@ -89,6 +89,28 @@ fn sidebar_section_count(app: &TestApp) -> usize {
         .count()
 }
 
+/// The Diagnostics sidebar row's accessible name, which carries the badge
+/// count while diagnostics exist. Mirrors `diagnostics_accessible_label` in
+/// `ui/app.slint`, derived from the counts so the journey tracks the badge.
+fn diagnostics_sidebar_label(app: &TestApp) -> String {
+    let badge = app.ui.get_diagnostics_badge();
+    if badge <= 0 {
+        return "Diagnostics".to_owned();
+    }
+    let blocking = app.ui.get_blocking_count();
+    if blocking > 0 {
+        let plural = if blocking == 1 { "issue" } else { "issues" };
+        return format!("Diagnostics, {blocking} blocking {plural}");
+    }
+    let warnings = app.ui.get_warning_count();
+    if warnings > 0 {
+        let plural = if warnings == 1 { "warning" } else { "warnings" };
+        return format!("Diagnostics, {warnings} {plural}");
+    }
+    let plural = if badge == 1 { "issue" } else { "issues" };
+    format!("Diagnostics, {badge} {plural}")
+}
+
 /// Asserts a sidebar row is fully inside the sidebar viewport and returns its
 /// top edge. A fully clipped row cannot be found at all: the accessibility
 /// traversal skips items whose clip rectangle does not intersect the viewport.
@@ -154,6 +176,25 @@ fn about_page_shell(app: &TestApp) -> ElementHandle {
         .expect("about page shell")
 }
 
+/// The Dashboard page shell: the overview page's scroll view, which holds the
+/// Configuration, Compositor, and Config files cards.
+fn dashboard_page_shell(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
+        .find(|element| {
+            (element.absolute_position().x - KEYBIND_SHELL_INSET).abs() <= 1.0
+                && element.absolute_position().y >= 40.0
+        })
+        .expect("dashboard page shell")
+}
+
+/// Scrolls the Dashboard to its end, where the Config files inventory sits. The
+/// Configuration and Compositor cards put it below the first viewport, so its
+/// rows enter the accessibility tree only after this scroll.
+fn scroll_dashboard_to_inventory(app: &TestApp) {
+    dashboard_page_shell(app).scroll(0.0, -100_000.0);
+    settle(300);
+}
+
 /// The rules editor pane, inside the editor card on the right of the list.
 fn rule_editor_scroll(app: &TestApp) -> ElementHandle {
     ElementHandle::find_by_element_id(&app.ui, "AppWindow::rule-scroll")
@@ -208,6 +249,30 @@ fn keybind_list_scroll(app: &TestApp) -> ElementHandle {
 
 fn keybind_detail_scroll(app: &TestApp) -> Option<ElementHandle> {
     ElementHandle::find_by_element_id(&app.ui, "AppWindow::keybind-group-scroll").next()
+}
+
+/// The keybind editor's own scroll view: the one holding the recorder button.
+/// The browse list's scroll view holds `KeybindRow`s instead.
+fn keybind_editor_scroll(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
+        .find(|element| {
+            element
+                .query_descendants()
+                .match_accessible_label("Record")
+                .find_first()
+                .is_some()
+        })
+        .expect("keybind editor scroll view")
+}
+
+/// The recorder's wheel-capture overlay, enabled only while recording.
+fn recorder_wheel_area(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_id(&app.ui, "AppWindow::record_wheel_area")
+        .next()
+        .expect(
+            "the recorder wheel area is missing: expose `record_wheel_area` on AppWindow with \
+             this element id",
+        )
 }
 
 fn keybind_row(app: &TestApp, chord: &str) -> ElementHandle {
@@ -873,6 +938,290 @@ fn about_page_shows_version_license_and_disclaimer() {
     assert!(!launched.ui.get_advanced());
     assert_eq!(launched.ui.get_page_title().as_str(), "About");
     assert!(find_accessible_text(&launched, "About Vespera").is_some());
+}
+
+/// The journey harness attaches `vespera::update::attach_update_check` with a
+/// fake fetcher, so this journey exercises the production startup lines and
+/// settings write offline: the version and initial latest lines, the settings
+/// write behind the toggle, and the card's policy guard. The switch's own state
+/// flip is covered by `update_toggle_updates_its_own_state`.
+#[test]
+fn update_card_shows_its_initial_state_and_persists_the_toggle() {
+    // Discovery installs a temporary XDG_CONFIG_HOME, so the setting lands next
+    // to a fixture config and never in the real user configuration.
+    let app = TestApp::new_discovered(
+        "update-card",
+        Some("[appearance]\nrounded_corners = false\ncorner_radius = 8\n"),
+        None,
+        SCHEMA,
+        false,
+    );
+    set_window_size(&app, 920, 1400);
+
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .expect("the discovery harness must install XDG_CONFIG_HOME");
+    let settings_path = vespera::update::settings_path()
+        .expect("a temporary XDG_CONFIG_HOME must resolve the settings path");
+    assert_eq!(
+        settings_path,
+        config_home.join("vespera").join("settings.toml"),
+        "the update setting must live at $XDG_CONFIG_HOME/vespera/settings.toml"
+    );
+    assert!(
+        !settings_path.exists(),
+        "the journey must start without an update setting: {}",
+        settings_path.display()
+    );
+
+    // The harness wiring fills the startup lines with the fake fetcher, so the
+    // card contract is exercised offline without a local mirror.
+    settle(100);
+
+    assert_eq!(
+        app.ui.get_update_version_line().as_str(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(app.ui.get_update_latest_line().as_str(), "Not checked yet");
+    assert_eq!(app.ui.get_update_url().as_str(), "");
+    assert!(!app.ui.get_update_available());
+    assert!(app.ui.get_check_for_updates());
+    assert!(!app.ui.get_checking_updates());
+
+    // The production callback persists the preference and sets the property;
+    // only the file is asserted here, because the switch state has its own
+    // journey below.
+    app.ui.invoke_set_check_for_updates(false);
+    settle(100);
+    assert!(
+        settings_path.exists(),
+        "toggling the check off must write {}",
+        settings_path.display()
+    );
+    assert!(
+        !vespera::update::Settings::load(&settings_path).check_for_updates,
+        "false must round-trip through the settings file"
+    );
+
+    app.ui.invoke_set_check_for_updates(true);
+    settle(100);
+    assert!(
+        vespera::update::Settings::load(&settings_path).check_for_updates,
+        "true must round-trip through the settings file"
+    );
+
+    // Policy guard: the card offers only Check now and Release page. No control
+    // in the rendered tree may carry an install or download action.
+    let forbidden: Vec<String> = ElementQuery::from_root(&app.ui)
+        .match_predicate(|element| {
+            let control = matches!(
+                element.accessible_role(),
+                Some(
+                    AccessibleRole::Button
+                        | AccessibleRole::Checkbox
+                        | AccessibleRole::Combobox
+                        | AccessibleRole::RadioButton
+                        | AccessibleRole::Slider
+                        | AccessibleRole::Spinbox
+                        | AccessibleRole::Switch
+                        | AccessibleRole::Tab
+                        | AccessibleRole::TextInput
+                )
+            );
+            control
+                && element.accessible_label().is_some_and(|label| {
+                    let label = label.to_lowercase();
+                    label.contains("install") || label.contains("download")
+                })
+        })
+        .find_all()
+        .into_iter()
+        .filter_map(|element| {
+            let label = element.accessible_label()?;
+            Some(format!("{:?} {label:?}", element.type_name()))
+        })
+        .collect();
+    assert!(
+        forbidden.is_empty(),
+        "the update card must not offer an install or download control: {forbidden:?}"
+    );
+
+    // The visible "Release page" button is reachable as this accessible label
+    // and stays disabled until a release URL arrives.
+    let release = app.find_button("Open the latest release page in a browser");
+    assert_eq!(release.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(
+        release.accessible_enabled(),
+        Some(false),
+        "the release action must be disabled while update_url is empty"
+    );
+}
+
+/// Drives the real switch in the accessibility tree, not the UI property. The
+/// harness attaches the production `set_check_for_updates` callback, which
+/// saves the preference and then sets `check_for_updates`; this journey fails
+/// if that callback stops setting the property, because the rendered switch
+/// would stay inert.
+#[test]
+fn update_toggle_updates_its_own_state() {
+    let app = TestApp::new_discovered(
+        "update-toggle",
+        Some("[appearance]\nrounded_corners = false\ncorner_radius = 8\n"),
+        None,
+        SCHEMA,
+        false,
+    );
+    set_window_size(&app, 920, 1400);
+
+    let settings_path = vespera::update::settings_path()
+        .expect("a temporary XDG_CONFIG_HOME must resolve the settings path");
+    settle(100);
+
+    let toggle = app.find_switch("Check for updates on startup");
+    assert_eq!(
+        toggle.accessible_checked(),
+        Some(true),
+        "the check starts on: no settings file exists yet"
+    );
+    toggle.invoke_accessible_default_action();
+    settle(100);
+
+    assert!(
+        !app.ui.get_check_for_updates(),
+        "invoking the switch must flip check_for_updates; the toggle reads that property"
+    );
+    assert_eq!(
+        app.find_switch("Check for updates on startup")
+            .accessible_checked(),
+        Some(false),
+        "the rendered switch must show the new state"
+    );
+    assert!(
+        !vespera::update::Settings::load(&settings_path).check_for_updates,
+        "turning the check off must persist false to {}",
+        settings_path.display()
+    );
+
+    app.find_switch("Check for updates on startup")
+        .invoke_accessible_default_action();
+    settle(100);
+
+    assert!(
+        app.ui.get_check_for_updates(),
+        "invoking the switch again must re-enable the check without a restart"
+    );
+    assert_eq!(
+        app.find_switch("Check for updates on startup")
+            .accessible_checked(),
+        Some(true),
+        "the rendered switch must show the restored state"
+    );
+    assert!(
+        vespera::update::Settings::load(&settings_path).check_for_updates,
+        "turning the check on must persist true to {}",
+        settings_path.display()
+    );
+}
+
+/// `PLAN.md` and `SECURITY.md` promise that opting out means no outbound
+/// request at all, so the manual check must follow the setting: enabled only
+/// while the check is on and no request is in flight.
+#[test]
+fn check_now_is_disabled_when_the_check_is_off() {
+    let app = TestApp::new_discovered(
+        "update-check-now",
+        Some("[appearance]\nrounded_corners = false\ncorner_radius = 8\n"),
+        None,
+        SCHEMA,
+        false,
+    );
+    set_window_size(&app, 920, 1400);
+
+    assert!(app.ui.get_check_for_updates());
+    assert!(!app.ui.get_checking_updates());
+    assert_eq!(
+        app.find_button("Check for updates now")
+            .accessible_enabled(),
+        Some(true),
+        "with the check on and no request in flight, Check now must be usable"
+    );
+
+    // Set the property directly: this journey pins the gate on the setting, not
+    // the switch, whose save-and-flip path is pinned above.
+    app.ui.set_check_for_updates(false);
+    settle(100);
+
+    assert!(!app.ui.get_check_for_updates());
+    assert!(!app.ui.get_checking_updates());
+    assert_eq!(
+        app.find_button("Check for updates now")
+            .accessible_enabled(),
+        Some(false),
+        "with the check opted out, Check now must stay disabled: no request at all"
+    );
+}
+
+/// A `ToolButton` must join the tab order and activate on Return, like
+/// `PrimaryButton`. The testing backend exposes no focused-element query, so this
+/// journey proves keyboard reach by behaviour: with the search field focused, one
+/// Tab must move focus to the first `ToolButton` after it in item order (the
+/// Dashboard header's "Advanced" toggle) and Return must flip `advanced`. Before
+/// the fix no element after the search box is a `FocusScope`, so Tab clears the
+/// focus and Return is inert.
+///
+/// The update check is turned off first: the "Check now" `PrimaryButton` is the
+/// only other focusable element on the Dashboard, and a stray Return must not
+/// start an outbound request.
+#[test]
+fn tool_button_joins_the_tab_order_and_activates_with_return() {
+    // Discovery installs a temporary XDG_CONFIG_HOME, so the persisted setting
+    // never reaches the real user configuration.
+    let app = TestApp::new_discovered(
+        "tool-button-tab",
+        Some("[appearance]\ncorner_radius = 8\n"),
+        None,
+        SCHEMA,
+        false,
+    );
+    set_window_size(&app, 920, 1400);
+    app.ui.invoke_set_check_for_updates(false);
+    settle(100);
+    app.click_sidebar("Dashboard");
+    settle(200);
+    assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
+    assert!(!app.ui.get_advanced());
+
+    // Positive control: a typed key reaches the focused text input. Without it a
+    // red assertion below could just mean key dispatch is broken in the harness.
+    app.find_text_input("Search settings")
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(50);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "z".into() });
+    settle(50);
+    assert_eq!(
+        app.ui.get_query().as_str(),
+        "z",
+        "the clicked search field must be focused and receive key events"
+    );
+    // Reset through the accessibility value, so the pointer focus stays put and
+    // the Dashboard returns without rebuilding the header.
+    app.type_into("Search settings", "");
+    settle(200);
+    assert_eq!(app.ui.get_query().as_str(), "");
+
+    dispatch_tab(&app);
+    settle(50);
+    dispatch_enter(&app);
+    settle(100);
+
+    assert!(
+        app.ui.get_advanced(),
+        "Tab from the focused search field must focus the header's Advanced ToolButton, \
+         and Return must activate it; a ToolButton that is not a FocusScope never joins \
+         the tab order"
+    );
 }
 
 #[test]
@@ -2736,7 +3085,8 @@ fn file_route_controls_disable_for_a_dirty_raw_buffer() {
 
     app.click_sidebar("Raw TOML");
     settle(250);
-    app.find_button("Reload").invoke_accessible_default_action();
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
     settle(250);
     assert!(!app.ui.get_raw_dirty());
     assert!(
@@ -2789,7 +3139,8 @@ fn route_and_raw_drafts_show_the_combined_hint() {
 
     app.click_sidebar("Raw TOML");
     settle(250);
-    app.find_button("Reload").invoke_accessible_default_action();
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
     settle(250);
     assert!(!app.ui.get_raw_dirty());
     assert!(app.ui.get_route_dirty(), "Reload dropped the route draft");
@@ -3064,7 +3415,7 @@ fn non_main_route_before_a_later_rule_still_refuses() {
 }
 
 #[test]
-fn main_config_route_survives_refresh_and_undo() {
+fn main_config_route_survives_refresh_and_a_successful_save_clears_history() {
     let app = main_route_app("route-main-refresh", Some("config.toml"), true);
     app.click_sidebar("Window Rules");
     app.find_button("Add").invoke_accessible_default_action();
@@ -3527,8 +3878,12 @@ fn startup_rule_discovery_can_ignore_backup_and_load_without_moving_originals() 
     app.find_button("Back up ignored files")
         .invoke_accessible_default_action();
     let status = app.ui.get_status_left().to_string();
-    let saved = status.strip_prefix("Copied rule files to ").unwrap();
-    let saved = saved.strip_suffix('.').unwrap();
+    let saved = status
+        .strip_prefix("Copied rule files to ")
+        .unwrap_or_else(|| panic!("backup status must name the destination: {status:?}"))
+        .strip_suffix('.')
+        .unwrap_or_else(|| panic!("backup status must end with a period: {status:?}"));
+    assert!(!saved.is_empty(), "backup status has no path: {status:?}");
     assert_eq!(
         std::fs::read_to_string(std::path::Path::new(saved).join("rules/workspace-rules.toml"))
             .unwrap(),
@@ -3768,36 +4123,50 @@ fn state_isolation_survives_an_unrelated_test_app() {
 }
 
 #[test]
-fn a_leftover_preview_journal_does_not_leak_into_the_next_app() {
+fn a_preview_journal_left_by_a_crash_is_recovered_on_the_next_start() {
     let schema = r#"{
         "version": "test",
         "options": [
             {"path": "appearance.rounded_corners", "type": "bool", "default": false}
         ]
     }"#;
-    let state = TestApp::reserve_state("preview-journal-leak");
-    let reserved = state.path().to_path_buf();
-    let state_dir = reserved.join("vespera");
-    std::fs::create_dir_all(&state_dir).unwrap();
-    std::fs::write(
-        state_dir.join("preview-journal.json"),
-        r#"{"appearance.rounded_corners":{"value":false,"had_override":false}}"#,
-    )
-    .unwrap();
-
-    let app = TestApp::with_reserved_state(
+    let state = TestApp::reserve_state("preview-journal-recovery");
+    let app = TestApp::with_seeded_state(
         state,
         "[appearance]\nrounded_corners = false\n",
         schema,
+        r#"{"valid":true,"diagnostics":[]}"#,
         &[],
+        |state_root, _config| {
+            // A forced kill leaves this behind; the next start must put the
+            // compositor back rather than treat the file as stale state.
+            let dir = state_root.join("vespera");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("preview-journal.json"),
+                r#"{"appearance.rounded_corners":{"value":false,"had_override":false}}"#,
+            )
+            .unwrap();
+        },
     );
-    assert_eq!(app.state_root(), reserved);
+
     assert!(
-        app.preview_calls().is_empty(),
-        "a fresh App replayed another App's preview journal: {}",
+        app.preview_calls()
+            .contains("unset appearance.rounded_corners"),
+        "startup must replay the leftover journal: {}",
         app.preview_calls()
     );
-    assert!(!app.ui.get_status_left().contains("Recovered"));
+    assert!(
+        app.ui
+            .get_status_left()
+            .starts_with("Recovered 1 preview override"),
+        "startup must report the recovered override: {:?}",
+        app.ui.get_status_left()
+    );
+    assert!(
+        !preview_journal_path(&app).exists(),
+        "a successful recovery must clear the journal"
+    );
 }
 
 #[test]
@@ -3830,6 +4199,42 @@ fn stale_ignore_state_from_a_previous_run_is_not_read() {
     );
     assert!(app.ui.get_discovery_open());
     assert_eq!(app.ui.get_discovered_rules().row_count(), 1);
+}
+
+#[test]
+fn stale_shared_state_roots_are_swept_but_a_fresh_one_is_kept() {
+    use std::time::{Duration, SystemTime};
+
+    // The shared roots that persist between Apps are keyed by pid and nonce, so
+    // a later run can never reuse them. The suite sweeps old ones at start.
+    // Resolve the real cache root under `SERIAL`, never another test's
+    // temporary `HOME`.
+    let base = support::real_test_root()
+        .parent()
+        .expect("the fixture root sits under the cache root")
+        .join(format!("vespera-ui-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let stale = base.join("stale-run");
+    let fresh = base.join("fresh-run");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::create_dir_all(&fresh).unwrap();
+    let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::open(&stale)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(two_days_ago))
+        .unwrap();
+
+    support::sweep_stale_state_roots(&base, Duration::from_secs(24 * 60 * 60), SystemTime::now());
+
+    assert!(
+        !stale.exists(),
+        "a shared state root left by an older run must be swept"
+    );
+    assert!(
+        fresh.exists(),
+        "a fresh shared state root, including another run's, must be kept"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// The FNV-1a hash of a file's text, as the discovery ignore manifest stores it.
@@ -6454,6 +6859,90 @@ fn keybind_conflict_panel_handles_many_peers_at_minimum_window() {
     }
 }
 
+/// Regression: the keybind row's `Conflict` badge must not reserve width while
+/// it is hidden, so a non-conflicting row leaves its eliding action text
+/// strictly more room than a conflicting one. Slint keeps a hidden `visible:`
+/// badge's width inside a horizontal layout; rendering it with `if` is what
+/// frees the space.
+#[test]
+fn keybind_conflict_badge_does_not_reserve_width() {
+    let app = TestApp::new(
+        "keybind-badge",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Mod+K\" = \"spawn alpha\"\n\"Mod+J\" = \"spawn bravo\"\n",
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 1180, 780);
+    app.click_sidebar("Keybinds");
+    settle(300);
+
+    let conflict_of = |chord: &str| {
+        app.ui
+            .get_keybinds()
+            .iter()
+            .find(|row| row.chord.as_str() == chord)
+            .unwrap_or_else(|| panic!("missing keybind row {chord:?}"))
+            .conflict
+    };
+    let action_width = |chord: &str, action: &str| {
+        keybind_row(&app, chord)
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label(action)
+            .find_first()
+            .unwrap_or_else(|| panic!("the {chord:?} action text {action:?} is not exposed"))
+            .size()
+            .width
+    };
+    let badge_count = |app: &TestApp| {
+        ElementQuery::from_root(&app.ui)
+            .match_accessible_role(AccessibleRole::Text)
+            .match_accessible_label("Conflict")
+            .find_all()
+            .len()
+    };
+
+    assert!(
+        !conflict_of("Mod+K"),
+        "the fixture binding conflicts already"
+    );
+    assert!(
+        !conflict_of("Mod+J"),
+        "the fixture binding conflicts already"
+    );
+    assert_eq!(badge_count(&app), 0, "no row should show a Conflict badge");
+    let clean_width = action_width("Mod+K", "spawn alpha");
+
+    // Giving two same-layer bindings the same normalized chord is the smallest
+    // conflict seed: `Mod+J` becomes `Super+K`, which matches `Mod+K`.
+    open_keybind(&app, "Mod+J");
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    settle(200);
+    app.type_into("Chord", "Super+K");
+    app.find_button("Rename binding")
+        .invoke_accessible_default_action();
+    settle(400);
+    back_to_keybinds(&app);
+
+    assert!(
+        conflict_of("Mod+K"),
+        "the renamed peer did not mark Mod+K as conflicting"
+    );
+    assert_eq!(
+        badge_count(&app),
+        2,
+        "both peers should show a Conflict badge"
+    );
+    let conflict_width = action_width("Mod+K", "spawn alpha");
+
+    assert!(
+        clean_width > conflict_width,
+        "the hidden Conflict badge reserves {:.1} px of the keybind row: non-conflict \
+         action width {clean_width}, conflict action width {conflict_width}",
+        conflict_width - clean_width
+    );
+}
+
 /// Closing the detail page drops the conflict model, so a stale panel cannot
 /// affect the list page.
 #[test]
@@ -8058,6 +8547,153 @@ fn keybind_editor_and_catalog_stay_hidden_until_new_keybind() {
     assert!(app.find_button_opt("Change action").is_none());
 }
 
+/// Opens the New keybind editor and starts the recorder. The editor's Record
+/// button focuses the recorder scope, so a later Escape reaches it.
+fn start_keybind_recorder(app: &TestApp) {
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_keybind_editor_open());
+    app.find_button("Record").invoke_accessible_default_action();
+    settle(250);
+    assert!(app.ui.get_recording(), "Record must start the recorder");
+    assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
+}
+
+/// The recorder overlay must swallow a wheel event: it belongs to the recorder,
+/// not to the editor scroll view underneath it. Without the overlay, a wheel
+/// while recording scrolls the editor and the recorded chord is lost from view.
+#[test]
+fn keybind_recorder_consumes_wheel_without_scrolling_the_editor() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-scroll",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    // Control: with no recorder running the same wheel scrolls the editor, so
+    // the "unchanged" assertion below cannot pass on a layout that never
+    // scrolls.
+    let editor = keybind_editor_scroll(&app);
+    let action = app.find_text_input("Action");
+    let unscrolled = action.absolute_position().y;
+    editor.scroll(0.0, -120.0);
+    settle(100);
+    let scrolled = action.absolute_position().y;
+    assert!(
+        scrolled < unscrolled - 1.0,
+        "the editor did not scroll from the control wheel: {unscrolled} -> {scrolled}"
+    );
+    editor.scroll(0.0, 120.0);
+    settle(100);
+    let restored = action.absolute_position().y;
+    assert!(
+        (restored - unscrolled).abs() <= 0.5,
+        "the control wheel did not return the editor to the top: {unscrolled} -> {restored}"
+    );
+
+    app.find_button("Record").invoke_accessible_default_action();
+    settle(100);
+    assert!(app.ui.get_recording());
+
+    let overlay = recorder_wheel_area(&app);
+    let before = action.absolute_position().y;
+    overlay.scroll(0.0, -120.0);
+    settle(100);
+
+    let after = action.absolute_position().y;
+    assert!(
+        (after - before).abs() <= 0.5,
+        "the recorder must consume the wheel instead of scrolling the editor: {before} -> {after}"
+    );
+    assert!(
+        app.ui.get_recording(),
+        "a bare wheel must leave the recorder running"
+    );
+    assert!(
+        find_accessible_text(&app, "Hold a modifier and scroll.").is_some(),
+        "the recorder must ask for a modifier after a bare wheel"
+    );
+}
+
+/// Umbriel rejects a wheel binding without a modifier, so the recorder keeps
+/// running and stages nothing. The hint proves the wheel reached the recorder
+/// rather than being ignored by a disabled overlay.
+#[test]
+fn keybind_recorder_wheel_does_not_record_without_a_modifier() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-bare",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    recorder_wheel_area(&app).scroll(0.0, -120.0);
+    settle(100);
+
+    assert_eq!(
+        app.ui.get_new_keybind_chord().as_str(),
+        "",
+        "a wheel without a modifier must not stage a chord"
+    );
+    assert!(
+        app.ui.get_recording(),
+        "a rejected bare wheel must not stop the recorder"
+    );
+    assert!(
+        !app.ui.get_dirty(),
+        "a rejected bare wheel must not stage an edit"
+    );
+    assert!(
+        find_accessible_text(&app, "Hold a modifier and scroll.").is_some(),
+        "a rejected bare wheel must report the missing modifier"
+    );
+}
+
+/// The overlay sits above the editor's focus scope, so it must not swallow the
+/// keyboard: Escape still cancels the recorder and leaves no chord.
+#[test]
+fn keybind_recorder_escape_still_cancels_after_wheel_capture() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-escape",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    recorder_wheel_area(&app).scroll(0.0, -120.0);
+    settle(100);
+    assert!(
+        app.ui.get_recording(),
+        "the recorder must still run after a bare wheel"
+    );
+
+    dispatch_escape(&app);
+    settle(250);
+
+    assert!(
+        !app.ui.get_recording(),
+        "Escape must cancel the recorder after a wheel capture"
+    );
+    assert_eq!(
+        app.ui.get_new_keybind_chord().as_str(),
+        "",
+        "a cancelled recording must leave no chord"
+    );
+}
+
 #[test]
 fn new_keybind_draft_does_not_touch_the_selected_binding() {
     let app = TestApp::new(
@@ -8771,7 +9407,8 @@ fn diagnostic_jump_scrolls_a_freshly_mounted_raw_editor() {
     let app = TestApp::with_validate("raw-diag-scroll", &config, SCHEMA, validate);
     set_window_size(&app, 920, 600);
     settle(300);
-    app.click_sidebar("Diagnostics");
+    let diagnostics = diagnostics_sidebar_label(&app);
+    app.click_sidebar(&diagnostics);
     settle(300);
     assert_eq!(app.ui.get_diag_count(), 2);
 
@@ -8789,7 +9426,7 @@ fn diagnostic_jump_scrolls_a_freshly_mounted_raw_editor() {
         "the freshly mounted editor did not scroll: thumb {scrolled} px below the viewport top"
     );
 
-    app.click_sidebar("Diagnostics");
+    app.click_sidebar(&diagnostics);
     settle(300);
     app.find_diagnostic("first line")
         .invoke_accessible_default_action();
@@ -8920,7 +9557,8 @@ fn raw_edit_does_not_reapply_the_stale_jump() {
     );
 
     // A new diagnostic jump after the edit still scrolls to its line.
-    app.find_button("Reload").invoke_accessible_default_action();
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
     settle(300);
     app.ui.invoke_open_diagnostic(path.into(), 150);
     settle(300);
@@ -9022,11 +9660,63 @@ fn raw_editor_gutter_numbers_follow_the_content() {
 
     // Reload follows the file on disk.
     std::fs::write(&app.config, "# disk one\n# disk two\n").unwrap();
-    app.find_button("Reload").invoke_accessible_default_action();
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
     settle(300);
     assert!(!app.ui.get_raw_dirty());
     assert_eq!(app.ui.get_raw_line_count(), 3);
     assert_eq!(app.ui.get_raw_line_numbers().as_str(), "1\n2\n3");
+}
+
+/// Regression: the raw header's `Unsaved` badge must not reserve width while it
+/// is hidden, so a clean buffer leaves the eliding path label strictly more room
+/// than a dirty one. Slint keeps a hidden `visible:` badge's width inside a
+/// horizontal layout; rendering it with `if` is what frees the space.
+#[test]
+fn raw_unsaved_badge_does_not_reserve_width() {
+    let app = TestApp::new_in_section_advanced(
+        "raw-badge",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+        "raw",
+    );
+    set_window_size(&app, 1180, 780);
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert!(!app.ui.get_raw_dirty());
+
+    let path_label = app.ui.get_raw_path_label().to_string();
+    let clean_label = find_accessible_text(&app, &path_label)
+        .unwrap_or_else(|| panic!("the raw path label {path_label:?} is not exposed"));
+    assert!(
+        find_accessible_text(&app, "Unsaved").is_none(),
+        "a clean buffer must not show the Unsaved badge"
+    );
+    let clean_width = clean_label.size().width;
+
+    app.find_editor("Raw TOML")
+        .set_accessible_value("[appearance]\ncorner_radius = 9\n");
+    settle(300);
+    assert!(app.ui.get_raw_dirty(), "typing must dirty the buffer");
+    assert!(
+        find_accessible_text(&app, "Unsaved").is_some(),
+        "a dirty buffer must show the Unsaved badge"
+    );
+    let dirty_label = find_accessible_text(&app, &path_label)
+        .unwrap_or_else(|| panic!("the raw path label {path_label:?} vanished while dirty"));
+    let dirty_width = dirty_label.size().width;
+
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(!app.ui.get_raw_dirty(), "the revert left the buffer dirty");
+
+    assert!(
+        clean_width > dirty_width,
+        "the hidden Unsaved badge reserves {:.1} px of the raw header: clean path label \
+         width {clean_width}, dirty path label width {dirty_width}",
+        dirty_width - clean_width
+    );
 }
 
 /// Jumps to a late line and back to the top with the editor already mounted.
@@ -9315,7 +10005,8 @@ fn raw_editor_highlight_tokens_follow_typing_and_file_switch() {
 
     // Reloading discards the draft, then switching back restores the main file's
     // tokens.
-    app.find_button("Reload").invoke_accessible_default_action();
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
     settle(300);
     assert!(raw_token_model(&app).contains(&(
         0,
@@ -9665,7 +10356,7 @@ fn raw_editor_highlight_survives_jump_and_scroll() {
     let app = TestApp::with_validate("raw-token-jump", &config, SCHEMA, validate);
     set_window_size(&app, 920, 600);
     settle(300);
-    app.click_sidebar("Diagnostics");
+    app.click_sidebar(&diagnostics_sidebar_label(&app));
     settle(300);
     assert_eq!(app.ui.get_diag_count(), 2);
 
@@ -10233,30 +10924,65 @@ fn raw_editor_highlight_starts_empty_and_survives_horizontal_scroll() {
 }
 
 #[test]
-fn diagnostic_opens_the_raw_editor_at_the_line() {
-    let validate = r#"{
-        "valid": false,
-        "diagnostics": [
-            {"severity": "error", "message": "corner_radius must be positive", "file": "CONFIG", "line": 3, "column": 1}
-        ]
-    }"#;
-    let app = TestApp::with_validate(
-        "diagnostics",
-        "[appearance]\n# comment\ncorner_radius = -1\n",
+fn diagnostic_opens_the_raw_editor_at_the_reported_file_and_line() {
+    let include = "[appearance]\n# comment\ncorner_radius = -1\n";
+    let state = TestApp::reserve_state("diagnostics");
+    let app = TestApp::with_seeded_state(
+        state,
+        "[include]\nfiles = [\"appearance.toml\"]\n",
         SCHEMA,
-        validate,
+        r#"{"valid":true,"diagnostics":[]}"#,
+        &[("appearance.toml", include)],
+        |_state_root, config| {
+            // Seed the real path before `App::new` loads diagnostics: rewriting
+            // `validate.json` afterwards leaves the UI holding the stale one.
+            let include =
+                std::fs::canonicalize(config.parent().unwrap().join("appearance.toml")).unwrap();
+            let validate = serde_json::json!({
+                "valid": false,
+                "diagnostics": [{
+                    "severity": "error",
+                    "message": "corner_radius must be positive",
+                    "file": include.display().to_string(),
+                    "line": 3,
+                    "column": 1
+                }]
+            });
+            std::fs::write(
+                config.parent().unwrap().join("validate.json"),
+                serde_json::to_string(&validate).unwrap(),
+            )
+            .unwrap();
+        },
     );
-    // Point the diagnostic at the real temp path so open_diagnostic can select it.
-    let validate = validate.replace("CONFIG", &app.config.display().to_string());
-    std::fs::write(app.config.parent().unwrap().join("validate.json"), validate).unwrap();
 
-    app.click_sidebar("Diagnostics");
+    app.click_sidebar(&diagnostics_sidebar_label(&app));
     assert_eq!(app.ui.get_page_title().as_str(), "Diagnostics");
     assert_eq!(app.ui.get_diag_count(), 1);
+    let row = app.ui.get_diagnostics().row_data(0).unwrap();
+    assert_eq!(
+        row.file.as_str(),
+        std::fs::canonicalize(app.config.parent().unwrap().join("appearance.toml"))
+            .unwrap()
+            .display()
+            .to_string(),
+        "the loaded diagnostic must name the included file, not fall back to the main config"
+    );
+    assert_eq!(row.line, 3);
+    assert!(
+        row.location.ends_with("appearance.toml:3:1"),
+        "the location must carry the file, line, and column: {}",
+        row.location
+    );
 
     app.find_diagnostic("corner_radius must be positive")
         .invoke_accessible_default_action();
     assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
+    assert_eq!(
+        app.ui.get_raw_content().as_str(),
+        include,
+        "the editor must open the diagnostic's own file"
+    );
     assert!(app.ui.get_raw_jump_offset() > 0);
     assert_eq!(app.ui.get_raw_jump_line(), 3);
 }
@@ -10268,9 +10994,31 @@ fn missing_config_is_read_only_and_warns() {
 
     app.find_button("Refresh")
         .invoke_accessible_default_action();
+    settle(250);
 
     assert!(!app.ui.get_editing_enabled());
-    assert!(app.ui.get_diagnostics().row_count() > 0);
+    let diagnostics = app.ui.get_diagnostics();
+    assert_eq!(
+        diagnostics.row_count(),
+        1,
+        "a missing user config must yield only the first-run warning"
+    );
+    let row = diagnostics.row_data(0).unwrap();
+    assert_eq!(row.severity.as_str(), "warning");
+    assert_eq!(
+        row.message.as_str(),
+        "No user configuration exists yet. Vespera is showing the built-in defaults."
+    );
+    assert_eq!(
+        row.file.as_str(),
+        app.config.display().to_string(),
+        "the warning must point at the missing config"
+    );
+    assert_eq!(
+        row.location.as_str(),
+        vespera::app::shorten_path(&app.config),
+        "the warning location must be the shortened config path"
+    );
     assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
 }
 
@@ -10537,6 +11285,740 @@ fn create_configuration_is_not_offered_outside_the_user_config() {
     );
 }
 
+/// Asserts a copy-offer path field names `path`, accepting the absolute path or
+/// its `~`-shortened form because the card and the status line use both.
+fn assert_copy_path_names(actual: &str, path: &std::path::Path, field: &str) {
+    let absolute = path.display().to_string();
+    let shortened = vespera::app::shorten_path(path);
+    assert!(
+        actual == absolute || actual == shortened,
+        "{field} must name {absolute} (or {shortened}), got {actual:?}"
+    );
+}
+
+#[test]
+fn copy_packaged_config_is_offered_only_with_a_packaged_selection() {
+    let packaged_text = "[appearance]\ncorner_radius = 8\n";
+
+    let app = TestApp::new_discovered("copy-offered", None, Some(packaged_text), SCHEMA, false);
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+    assert!(
+        app.ui.get_config_copy_offered(),
+        "a packaged config with no user config must offer the copy"
+    );
+    assert_copy_path_names(
+        app.ui.get_config_copy_source().as_str(),
+        &packaged,
+        "config_copy_source",
+    );
+    assert_copy_path_names(
+        app.ui.get_config_copy_target().as_str(),
+        &user,
+        "config_copy_target",
+    );
+    assert!(
+        !app.ui.get_config_missing(),
+        "a packaged selection is not a missing config; the copy offer drives the card"
+    );
+    assert_eq!(
+        app.ui.get_config_missing_path().as_str(),
+        "",
+        "no creatable path is advertised while the packaged config is selected"
+    );
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "the packaged config must stay read-only while the copy is offered"
+    );
+    drop(app);
+
+    let explicit =
+        TestApp::new_discovered("copy-explicit", None, Some(packaged_text), SCHEMA, true);
+    assert!(
+        !explicit.ui.get_config_copy_offered(),
+        "an explicit --config must not offer a copy"
+    );
+    drop(explicit);
+
+    let existing = TestApp::new_discovered(
+        "copy-user-present",
+        Some("[appearance]\ncorner_radius = 12\n"),
+        Some(packaged_text),
+        SCHEMA,
+        false,
+    );
+    assert!(
+        !existing.ui.get_config_copy_offered(),
+        "an existing user config must not offer a copy"
+    );
+    drop(existing);
+}
+
+#[test]
+fn copy_packaged_config_succeeds_when_validation_reports_only_warnings() {
+    const PACKAGED: &str =
+        "[include]\nfiles = [\"appearance.toml\"]\n\n[general]\nmod_key = \"Super\"\n";
+    let app = TestApp::new_discovered("copy-warning-only", None, Some(PACKAGED), SCHEMA, false);
+    let user = app.user_config_path();
+    // Umbriel sets `valid: false` whenever any diagnostic exists, including
+    // warnings. A warning-only include notice must not block the copy.
+    std::fs::write(
+        app.fixture_dir().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"warning","message":"include not found: appearance.toml (from config.toml)","file":"config.toml","line":2,"column":10}]}"#,
+    )
+    .unwrap();
+
+    app.ui.invoke_copy_config();
+    settle(250);
+
+    assert!(
+        user.exists(),
+        "a warning-only validation must not block the copy; {} is absent and the error was {:?}",
+        user.display(),
+        app.ui.get_error_message()
+    );
+    assert_eq!(
+        std::fs::read(&user).unwrap(),
+        PACKAGED.as_bytes(),
+        "the copy must write the packaged bytes exactly"
+    );
+    assert!(
+        app.ui.get_editing_enabled(),
+        "the copied config must become editable"
+    );
+    assert!(
+        !app.ui.get_config_copy_offered(),
+        "the offer must clear after a successful copy"
+    );
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "a warning-only copy is a success, not an error: {:?}",
+        app.ui.get_error_message()
+    );
+
+    let status = app.ui.get_status_left();
+    assert!(
+        status.contains("1 warning"),
+        "the status line must count the warning after a successful copy: {status:?}"
+    );
+    assert!(
+        status.contains("include not found: appearance.toml"),
+        "the status line must name the warning message, not only a count: {status:?}"
+    );
+
+    let warning_rows: Vec<String> = (0..app.ui.get_diagnostics().row_count())
+        .filter_map(|index| app.ui.get_diagnostics().row_data(index))
+        .filter(|row| row.severity.as_str() == "warning")
+        .map(|row| row.message.to_string())
+        .collect();
+    let surfaced = format!(
+        "{} {} {}",
+        app.ui.get_status_left(),
+        app.ui.get_config_action_status(),
+        warning_rows.join(" ")
+    );
+    assert!(
+        surfaced.contains("appearance.toml"),
+        "the warning must be reported after success and name the include; status {:?}, action {:?}, warnings {:?}",
+        app.ui.get_status_left(),
+        app.ui.get_config_action_status(),
+        warning_rows
+    );
+}
+
+#[test]
+fn copy_packaged_config_is_not_offered_when_the_user_config_path_is_not_user_owned() {
+    let app = TestApp::new_discovered_with_unowned_user_config(
+        "copy-unowned-target",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+    let user = app.user_config_path();
+    let packaged_tree = app
+        .packaged_config_path()
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("the packaged config sits under the packaged tree root")
+        .to_path_buf();
+
+    assert!(
+        std::fs::symlink_metadata(&user).is_err(),
+        "the arranged target must be absent so a copy offer could be computed: {}",
+        user.display()
+    );
+    assert_eq!(
+        std::fs::canonicalize(user.parent().unwrap()).unwrap(),
+        std::fs::canonicalize(&packaged_tree).unwrap(),
+        "the arranged target must resolve into the packaged tree, not the user roots"
+    );
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&app.packaged_config_path()),
+        "the packaged config must be the selected config, or the offer predicate is never exercised"
+    );
+    assert!(
+        !app.ui.get_config_missing(),
+        "a packaged selection must not be treated as a missing config"
+    );
+    assert!(
+        !app.ui.get_config_copy_offered(),
+        "a copy must not be offered for a user config path that resolves outside the user roots: source {:?}, target {}",
+        app.ui.get_config_copy_source(),
+        user.display()
+    );
+}
+
+#[test]
+fn copy_packaged_config_writes_exact_bytes_and_enables_editing() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    const PACKAGED: &str = "# packaged defaults\n[appearance]\ncorner_radius = 8  # keep this comment\n\n[general]\nmod_key = \"Super\"\n";
+    let app = TestApp::new_discovered("copy-exact", None, Some(PACKAGED), SCHEMA, false);
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+    let before_bytes = std::fs::read(&packaged).unwrap();
+    let before = std::fs::metadata(&packaged).unwrap();
+
+    app.ui.invoke_copy_config();
+    settle(250);
+
+    assert!(
+        user.exists(),
+        "the copy must create the user config at {}",
+        user.display()
+    );
+    assert_eq!(
+        std::fs::read(&user).unwrap(),
+        before_bytes,
+        "the copy must write the packaged bytes exactly"
+    );
+    let mode = std::fs::metadata(&user).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "the copied config must be user read/write");
+    assert!(
+        app.ui.get_editing_enabled(),
+        "the copied config must become editable"
+    );
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&user),
+        "the editor must switch to the user config"
+    );
+    assert!(
+        !app.ui.get_config_copy_offered(),
+        "the offer must clear after a successful copy"
+    );
+    assert!(
+        !app.ui.get_config_missing(),
+        "a copied config must end the first-run state"
+    );
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "a successful copy must not surface an error: {:?}",
+        app.ui.get_error_message()
+    );
+
+    let after = std::fs::metadata(&packaged).unwrap();
+    assert_eq!(
+        std::fs::read(&packaged).unwrap(),
+        before_bytes,
+        "the copy must not rewrite the packaged config"
+    );
+    assert_eq!(
+        after.ino(),
+        before.ino(),
+        "the copy must not replace the packaged config"
+    );
+    assert_eq!(
+        (after.mtime(), after.mtime_nsec()),
+        (before.mtime(), before.mtime_nsec()),
+        "the copy must not touch the packaged config"
+    );
+}
+
+#[test]
+fn copy_packaged_config_refuses_an_existing_target() {
+    let app = TestApp::new_discovered(
+        "copy-race",
+        None,
+        Some("[appearance]\ncorner_radius = 8\n"),
+        SCHEMA,
+        false,
+    );
+    let user = app.user_config_path();
+
+    let existing = "[appearance]\ncorner_radius = 42\n";
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, existing).unwrap();
+    assert!(
+        app.ui.get_config_copy_offered(),
+        "the copy offer must exist before the target appears; otherwise the refusal proves nothing"
+    );
+    app.ui.invoke_copy_config();
+    settle(250);
+
+    assert_eq!(
+        std::fs::read_to_string(&user).unwrap(),
+        existing,
+        "a refused copy must never touch the file that appeared"
+    );
+    let error = app.ui.get_error_message();
+    assert!(
+        !error.is_empty(),
+        "the refusal must be surfaced as an error"
+    );
+    assert!(
+        !app.ui.get_config_copy_offered(),
+        "the card must drop an offer once the target exists: the copy is impossible"
+    );
+}
+
+#[test]
+fn copy_packaged_config_leaves_nothing_when_validation_fails() {
+    const PACKAGED: &str = "[appearance]\ncorner_radius = 8\n";
+    let app = TestApp::new_discovered("copy-invalid", None, Some(PACKAGED), SCHEMA, false);
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+
+    std::fs::write(
+        app.fixture_dir().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"error","message":"copied config rejected","file":null,"line":null,"column":null}]}"#,
+    )
+    .unwrap();
+
+    assert!(
+        app.ui.get_config_copy_offered(),
+        "the copy offer must exist before the callback; otherwise the failure below is an early refusal, not a validation block"
+    );
+
+    app.ui.invoke_copy_config();
+    settle(250);
+
+    assert!(
+        !user.exists(),
+        "a failed validation must not install the copied config: {}",
+        user.display()
+    );
+    assert_eq!(
+        std::fs::read(&packaged).unwrap(),
+        PACKAGED.as_bytes(),
+        "the packaged config must be unchanged by a failed copy"
+    );
+    let error = app.ui.get_error_message();
+    assert!(
+        error.contains("copied config rejected"),
+        "the surfaced error must be the validation message, not an early refusal: {error:?}"
+    );
+    assert!(
+        error.contains("(1 error)"),
+        "the surfaced error must count the blocking error: {error:?}"
+    );
+
+    let user_dir = user.parent().unwrap();
+    let mut leftovers: Vec<String> = std::fs::read_dir(user_dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    leftovers.sort();
+    assert!(
+        leftovers
+            .iter()
+            .all(|name| !name.contains(".vespera-create-")),
+        "a failed validation must remove its temporary candidate: {leftovers:?}"
+    );
+    assert!(
+        leftovers.iter().all(|name| !name.ends_with(".tmp")),
+        "a failed validation must not leave any temp file behind: {leftovers:?}"
+    );
+    assert!(
+        leftovers.is_empty(),
+        "a failed validation must leave the user config directory empty: {leftovers:?}"
+    );
+}
+
+#[test]
+fn copy_packaged_config_warns_about_includes_it_does_not_copy() {
+    const PACKAGED: &str =
+        "[include]\nfiles = [\"appearance.toml\"]\n\n[general]\nmod_key = \"Super\"\n";
+    let app = TestApp::new_discovered("copy-includes", None, Some(PACKAGED), SCHEMA, false);
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+
+    let notice = app.ui.get_config_copy_notice();
+    assert!(
+        notice.contains("appearance.toml"),
+        "the notice must name the include entry: {notice:?}"
+    );
+
+    app.ui.invoke_copy_config();
+    settle(250);
+
+    assert!(
+        user.exists(),
+        "the copy must still succeed with includes present"
+    );
+    let copied = std::fs::read(&user).unwrap();
+    assert_eq!(
+        copied,
+        PACKAGED.as_bytes(),
+        "the include line must be copied verbatim"
+    );
+    assert!(
+        String::from_utf8_lossy(&copied).contains("files = [\"appearance.toml\"]"),
+        "the target must still contain the include line"
+    );
+    assert_eq!(
+        std::fs::read(&packaged).unwrap(),
+        PACKAGED.as_bytes(),
+        "the packaged config must be unchanged by the copy"
+    );
+}
+
+#[test]
+fn copy_packaged_config_preserves_comments_and_formatting() {
+    const PACKAGED: &str = r#"# Leading comment, kept verbatim.
+
+[appearance]
+corner_radius =    8    # trailing comment, double spaces
+
+[general]
+mod_key = { value = "Super", repeat = false }   # inline table
+
+[packaged]
+  nested = { keep = "as-is" }
+"#;
+    let app = TestApp::new_discovered("copy-formatting", None, Some(PACKAGED), SCHEMA, false);
+    let user = app.user_config_path();
+
+    app.ui.invoke_copy_config();
+    settle(250);
+
+    assert!(
+        user.exists(),
+        "the copy must create the user config at {}",
+        user.display()
+    );
+    assert_eq!(
+        std::fs::read(&user).unwrap(),
+        PACKAGED.as_bytes(),
+        "the copy must be byte-identical, comments and spacing included"
+    );
+}
+
+#[test]
+fn copy_card_renders_both_actions_with_accessible_labels() {
+    let app = TestApp::new_discovered(
+        "copy-card",
+        None,
+        Some("[include]\nfiles = [\"appearance.toml\"]\n"),
+        SCHEMA,
+        false,
+    );
+    assert!(
+        app.ui.get_config_copy_offered(),
+        "the packaged fixture must produce a copy offer for the card"
+    );
+
+    assert!(
+        find_accessible_text(&app, "Copy the packaged configuration").is_some(),
+        "the card heading must offer the copy"
+    );
+    let copy = app.find_button("Copy configuration");
+    assert_eq!(copy.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(
+        copy.accessible_enabled(),
+        Some(true),
+        "the copy button must be reachable and enabled"
+    );
+    let blank = app.find_button("Create blank configuration");
+    assert_eq!(blank.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(
+        blank.accessible_enabled(),
+        Some(true),
+        "the blank alternative must be reachable and enabled"
+    );
+    assert!(
+        find_accessible_text(&app, "No configuration yet").is_none(),
+        "the first-run body must not render while the copy is offered"
+    );
+    // Journeys hold a process-wide serial guard, so the first app must drop
+    // before the default-card app is constructed.
+    drop(app);
+
+    let missing = TestApp::new(
+        "copy-card-missing",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+    stage_missing_config(&missing);
+
+    assert!(
+        find_accessible_text(&missing, "No configuration yet").is_some(),
+        "the default first-run card must still render when no copy is offered"
+    );
+    assert!(
+        find_accessible_text(&missing, "Copy the packaged configuration").is_none(),
+        "the copy heading must not render without an offer"
+    );
+    let create = missing.find_button("Create configuration");
+    assert_eq!(create.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(
+        create.accessible_enabled(),
+        Some(true),
+        "the single create button must stay enabled"
+    );
+    assert!(
+        missing.find_button_opt("Copy configuration").is_none(),
+        "the copy action must not render without an offer"
+    );
+    assert!(
+        missing
+            .find_button_opt("Create blank configuration")
+            .is_none(),
+        "the blank alternative belongs to the copy card only"
+    );
+}
+
+#[test]
+fn refresh_promotes_a_user_config_over_the_selected_packaged_config() {
+    use std::os::unix::fs::MetadataExt;
+
+    let packaged_text = "[appearance]\ncorner_radius = 8\n";
+    let app = TestApp::new_discovered(
+        "promote-user-config",
+        None,
+        Some(packaged_text),
+        SCHEMA,
+        false,
+    );
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&packaged),
+        "the packaged config must be selected while the user config is absent"
+    );
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "a packaged config must start read-only"
+    );
+    assert!(!app.ui.get_config_missing());
+    assert_eq!(
+        app.ui.get_config_files().row_count(),
+        0,
+        "a packaged config has no user-owned file inventory"
+    );
+
+    let before_bytes = std::fs::read(&packaged).unwrap();
+    let before = std::fs::metadata(&packaged).unwrap();
+
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[appearance]\ncorner_radius = 12\n").unwrap();
+    app.ui.invoke_refresh();
+    settle(250);
+
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&user),
+        "Refresh must promote the user config that appeared"
+    );
+    assert_eq!(
+        app.ui.get_status_left().as_str(),
+        format!("Using {}", vespera::app::shorten_path(&user)),
+        "promotion must name the adopted root in the status line"
+    );
+    assert!(
+        app.ui.get_editing_enabled(),
+        "the promoted user config must be editable"
+    );
+    assert!(!app.ui.get_config_missing());
+    assert_eq!(
+        app.ui.get_config_files().row_count(),
+        1,
+        "the promoted config must be the main inventory entry"
+    );
+
+    let after = std::fs::metadata(&packaged).unwrap();
+    assert_eq!(
+        std::fs::read(&packaged).unwrap(),
+        before_bytes,
+        "promotion must not rewrite the packaged config"
+    );
+    assert_eq!(
+        after.ino(),
+        before.ino(),
+        "promotion must not replace the packaged config"
+    );
+    assert_eq!(
+        (after.mtime(), after.mtime_nsec()),
+        (before.mtime(), before.mtime_nsec()),
+        "promotion must not touch the packaged config"
+    );
+}
+
+#[test]
+fn refresh_keeps_an_explicit_config_when_a_user_config_appears() {
+    let app = TestApp::new_discovered(
+        "explicit-config-pinned",
+        None,
+        Some("[appearance]\ncorner_radius = 8\n"),
+        SCHEMA,
+        true,
+    );
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&packaged)
+    );
+
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[appearance]\ncorner_radius = 12\n").unwrap();
+    app.ui.invoke_refresh();
+    settle(250);
+
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&packaged),
+        "an explicit config must never be replaced by a user config that appears"
+    );
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "editing must stay off for an explicit packaged path"
+    );
+    assert!(!app.ui.get_config_missing());
+    assert_eq!(
+        app.ui.get_config_files().row_count(),
+        0,
+        "an explicit packaged path has no user-owned file inventory"
+    );
+}
+
+#[test]
+fn refresh_keeps_an_environment_pinned_config_when_a_user_config_appears() {
+    let app = TestApp::new_discovered_from_environment(
+        "environment-config-pinned",
+        "[appearance]\ncorner_radius = 8\n",
+        SCHEMA,
+    );
+    let packaged = app.packaged_config_path();
+    let user = app.user_config_path();
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&packaged),
+        "VESPERA_CONFIG must select the packaged-style fixture"
+    );
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "the environment-pinned config must start read-only"
+    );
+    assert!(
+        !app.ui.get_config_copy_offered(),
+        "an environment-pinned config must not offer to copy itself over the user config"
+    );
+    assert!(!app.ui.get_config_missing());
+
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[appearance]\ncorner_radius = 12\n").unwrap();
+    app.ui.invoke_refresh();
+    settle(250);
+
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&packaged),
+        "an environment-pinned config must never be replaced by a user config that appears"
+    );
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "editing must stay off for an environment-pinned packaged path"
+    );
+    assert!(!app.ui.get_config_missing());
+    assert_eq!(
+        app.ui.get_config_files().row_count(),
+        0,
+        "an environment-pinned packaged path has no user-owned file inventory"
+    );
+}
+
+#[test]
+fn refresh_does_not_abandon_a_writable_main_config() {
+    let app = TestApp::new_discovered(
+        "no-downgrade",
+        Some("[appearance]\ncorner_radius = 8\n"),
+        Some("[appearance]\ncorner_radius = 4\n"),
+        SCHEMA,
+        false,
+    );
+    let user = app.user_config_path();
+    let packaged = app.packaged_config_path();
+    assert!(
+        app.ui.get_editing_enabled(),
+        "the existing user config must be editable"
+    );
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&user)
+    );
+
+    std::fs::remove_file(&user).unwrap();
+    app.ui.invoke_refresh();
+    settle(250);
+
+    assert_eq!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&user),
+        "a disappeared user config must keep its selected path"
+    );
+    assert!(
+        app.ui.get_config_missing(),
+        "the first-run card must return when the selected user config disappears"
+    );
+    assert!(!app.ui.get_editing_enabled());
+    assert!(
+        app.find_button_opt("Create configuration").is_some(),
+        "the first-run card must be offered for the missing user config"
+    );
+    assert!(
+        find_accessible_text(&app, "No configuration yet").is_some(),
+        "the first-run card body must render"
+    );
+    assert_ne!(
+        app.ui.get_config_line().as_str(),
+        vespera::app::shorten_path(&packaged),
+        "discovery must not downgrade to the packaged config"
+    );
+}
+
+#[test]
+fn a_new_preferred_user_config_raises_the_external_change_signal() {
+    let app = TestApp::new_discovered(
+        "watch-promoted-config",
+        None,
+        Some("[appearance]\ncorner_radius = 8\n"),
+        SCHEMA,
+        false,
+    );
+    let user = app.user_config_path();
+    assert!(
+        app.ui.get_external_change_message().is_empty(),
+        "a fresh watcher must start with no pending change"
+    );
+
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, "[appearance]\ncorner_radius = 12\n").unwrap();
+    // The one-second timer's path.
+    app.ui.invoke_check_files();
+
+    let message = app.ui.get_external_change_message();
+    assert!(
+        message.contains(&vespera::app::shorten_path(&user)),
+        "creating the preferred user config must raise the external-change banner: {message:?}"
+    );
+}
+
 #[test]
 fn create_configuration_button_shows_a_busy_state() {
     let app = TestApp::new("create-busy", "[appearance]\ncorner_radius = 8\n", SCHEMA);
@@ -10617,13 +12099,44 @@ fn create_configuration_button_fires_from_the_accessible_action() {
 #[test]
 fn broken_schema_is_reported_without_crashing() {
     let app = TestApp::new("schema-error", "[appearance]\ncorner_radius = 8\n", SCHEMA);
+    let binary = app.config.parent().unwrap().join("umbriel");
     std::fs::write(app.config.parent().unwrap().join("schema.json"), "not json").unwrap();
 
     app.find_button("Refresh")
         .invoke_accessible_default_action();
+    settle(250);
 
     assert_eq!(app.ui.get_page_title().as_str(), "Dashboard");
-    assert!(app.ui.get_diagnostics().row_count() > 0);
+    let diagnostics = app.ui.get_diagnostics();
+    assert_eq!(
+        diagnostics.row_count(),
+        1,
+        "a broken schema must be the only diagnostic for a valid config"
+    );
+    let row = diagnostics.row_data(0).unwrap();
+    assert_eq!(row.severity.as_str(), "error");
+    assert!(
+        row.message
+            .starts_with("Could not read the Umbriel schema: "),
+        "the schema failure must be named: {}",
+        row.message
+    );
+    assert!(
+        row.message
+            .contains("could not parse the Umbriel schema JSON"),
+        "the parse failure must be surfaced: {}",
+        row.message
+    );
+    assert_eq!(
+        row.file.as_str(),
+        binary.display().to_string(),
+        "the diagnostic must name the binary that returned the bad schema"
+    );
+    assert_eq!(
+        row.location.as_str(),
+        vespera::app::shorten_path(&binary),
+        "the diagnostic location must be the shortened binary path"
+    );
 }
 
 #[test]
@@ -11911,12 +13424,12 @@ fn outputs_expand_per_live_output() {
             .iter()
             .find(|row| row.label.as_str() == label)
             .unwrap_or_else(|| panic!("{label} row missing"));
-        // Output workspaces use the named/dynamic model editor; other int or
-        // string arrays keep the inline list editor.
+        // Output workspaces use the named/dynamic model editor; position uses
+        // its own two-field editor because Umbriel requires exactly [x, y].
         let expected = if label == "Workspaces" {
             "workspace-model"
         } else {
-            "list"
+            "position"
         };
         assert_eq!(row.kind.as_str(), expected);
         assert!(row.editable);
@@ -11927,6 +13440,221 @@ fn outputs_expand_per_live_output() {
         .expect("mode row");
     assert_eq!(mode.kind.as_str(), "text");
     assert!(mode.editable);
+}
+
+/// A live output that advertises modes turns its `mode` row into a dropdown of
+/// the advertised strings plus the two Umbriel keywords; an output without
+/// modes keeps the plain text field.
+#[test]
+fn outputs_mode_row_becomes_a_dropdown_with_live_modes() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "output.<name>.mode", "type": "string", "format": "output_mode", "default": "1920x1080"}
+        ]
+    }"#;
+    let app = TestApp::new(
+        "outputs-mode-choices",
+        "[output.DP-1]\nmode = \"1920x1080\"\n",
+        schema,
+    );
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[
+            {"name":"DP-1","modes":[
+                {"width":2560,"height":1440,"refresh_mhz":59978,
+                 "preferred":true,"current":true},
+                {"width":1920,"height":1080,"refresh_mhz":60000}
+            ]},
+            {"name":"HDMI-A-1"}
+        ]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    open_outputs_page(&app);
+
+    let mode = output_row(&app, "output.DP-1.mode");
+    assert_eq!(mode.kind.as_str(), "enum");
+    let advertised: Vec<String> = mode
+        .enum_values
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+    assert_eq!(
+        advertised,
+        [
+            "2560x1440@59.978",
+            "1920x1080@60",
+            "highest_refresh",
+            "highest_resolution"
+        ]
+    );
+    let _ = app.find_combobox("Mode");
+
+    let plain = output_row(&app, "output.HDMI-A-1.mode");
+    assert_eq!(plain.kind.as_str(), "text");
+    assert_eq!(plain.enum_values.row_count(), 0);
+    // Only the active output group is expanded, and a collapsed group's rows are
+    // never materialized, so open HDMI-A-1 before looking for its text field.
+    // Selecting DP-1 again would remove it.
+    app.find_group_tab("HDMI-A-1")
+        .invoke_accessible_default_action();
+    settle(250);
+    let _ = app.find_text_input("Mode");
+}
+
+const OUTPUT_POSITION_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "output.<name>.position", "type": "int_array", "min": -100000, "max": 100000}
+    ]
+}"#;
+
+/// One live output with an unset `position`, on a window tall enough to
+/// materialize the row.
+fn output_position_app(name: &str, config: &str) -> TestApp {
+    let app = TestApp::new(name, config, OUTPUT_POSITION_SCHEMA);
+    std::fs::write(
+        app.config.parent().unwrap().join("outputs.json"),
+        r#"[{"name": "DP-1"}]"#,
+    )
+    .unwrap();
+    app.find_button("Refresh")
+        .invoke_accessible_default_action();
+    set_window_size(&app, 1180, 1400);
+    open_outputs_page(&app);
+    settle(250);
+    app
+}
+
+/// The Position row's numeric fields, in left-to-right order. The row exposes
+/// no accessible label per field, so the title row locates them.
+fn output_position_fields(app: &TestApp) -> Vec<ElementHandle> {
+    let mut fields: Vec<ElementHandle> = setting_entry_labelled(app, "Position")
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::TextInput)
+        .find_all();
+    fields.sort_by(|left, right| {
+        left.absolute_position()
+            .x
+            .total_cmp(&right.absolute_position().x)
+    });
+    fields
+}
+
+/// Commits one Position field through the accessibility tree, like other text
+/// rows: click, set the value, then Enter.
+fn commit_position_field(app: &TestApp, index: usize, value: &str) {
+    let fields = output_position_fields(app);
+    assert_eq!(
+        fields.len(),
+        2,
+        "the Position row must render two numeric fields, got {}",
+        fields.len()
+    );
+    let field = &fields[index];
+    field.mock_single_click(slint::platform::PointerEventButton::Left);
+    field.set_accessible_value(value);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    settle(250);
+}
+
+/// The Position row edits an `[x, y]` pair through two fields and saves it as
+/// exactly that array. Umbriel requires two integers and treats a missing key
+/// as automatic placement.
+#[test]
+fn output_position_row_accepts_two_fields_and_writes_an_xy_pair() {
+    let app = output_position_app("output-position-pair", "[output.DP-1]\n");
+
+    assert_eq!(
+        output_row(&app, "output.DP-1.position").kind.as_str(),
+        "position"
+    );
+    let entry = setting_entry_labelled(&app, "Position");
+    assert!(
+        entry
+            .query_descendants()
+            .match_type_name("ListControl")
+            .find_first()
+            .is_none(),
+        "the Position row still renders the generic list editor"
+    );
+    assert_eq!(output_position_fields(&app).len(), 2);
+
+    commit_position_field(&app, 0, "10");
+    commit_position_field(&app, 1, "-20");
+    assert!(
+        app.ui.get_dirty(),
+        "the two fields must stage a pending edit"
+    );
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+    let error = app.ui.get_error_message();
+    assert!(error.is_empty(), "{error}");
+
+    let saved = std::fs::read_to_string(&app.config).unwrap();
+    assert!(saved.contains("position = [10, -20]"), "{saved}");
+    assert!(!saved.contains("position = []"), "{saved}");
+    let parsed: toml::Value = toml::from_str(&saved).unwrap();
+    assert_eq!(
+        parsed
+            .get("output")
+            .and_then(|outputs| outputs.get("DP-1"))
+            .and_then(|output| output.get("position")),
+        Some(&toml::Value::Array(vec![
+            toml::Value::Integer(10),
+            toml::Value::Integer(-20)
+        ]))
+    );
+}
+
+/// One filled field is not a position: the commit is rejected immediately and
+/// stages nothing, so there is no pending edit, no preview, and no Save.
+#[test]
+fn output_position_row_refuses_partial_input() {
+    let app = output_position_app("output-position-partial", "[output.DP-1]\n");
+    let before = std::fs::read_to_string(&app.config).unwrap();
+
+    commit_position_field(&app, 0, "10");
+
+    let error = app.ui.get_error_message();
+    assert!(
+        error.contains("both X and Y"),
+        "committing one field must name both fields: {error:?}"
+    );
+    assert!(
+        !app.ui.get_dirty(),
+        "partial input must stage nothing, but the app is dirty"
+    );
+    assert_eq!(
+        app.ui.get_pending_line(),
+        "No pending changes",
+        "partial input staged a pending edit"
+    );
+    assert!(
+        !output_row(&app, "output.DP-1.position").dirty,
+        "the position row kept a pending edit"
+    );
+    assert!(
+        app.find_button_opt("Save config").is_none(),
+        "the header still offers Save with no pending edit"
+    );
+
+    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), before);
+    let parsed: toml::Value = toml::from_str(&before).unwrap();
+    assert_eq!(
+        parsed
+            .get("output")
+            .and_then(|outputs| outputs.get("DP-1"))
+            .and_then(|output| output.get("position")),
+        None,
+        "a position array was written for partial input"
+    );
 }
 
 const OUTPUT_WORKSPACES_SCHEMA: &str = r#"{
@@ -12677,6 +14405,191 @@ fn output_workspaces_hint_and_row_height_fit_at_the_minimum_window() {
     }
 }
 
+/// A string-array row first: it keeps the generic `ListControl` with its
+/// "No items" line and inline add row, so its containment still proves the
+/// list-row height formula covers the editor. `scale` is the next row, matching
+/// the shipped overlap.
+const OUTPUT_STRING_LIST_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "output.<name>.tags", "type": "string_array", "default": []},
+        {"path": "output.<name>.scale", "type": "float", "min": 0.5, "max": 3.0, "default": 1.0},
+        {"path": "output.<name>.mode", "type": "string", "format": "output_mode", "default": "1920x1080"}
+    ]
+}"#;
+
+/// The `SettingEntry` whose title text is exactly `label`. The row root exposes
+/// no accessible label of its own, so the title `Text` (whose default
+/// accessible label is its text) identifies the row.
+fn setting_entry_labelled(app: &TestApp, label: &str) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "SettingEntry")
+        .find(|row| {
+            row.query_descendants()
+                .match_accessible_role(AccessibleRole::Text)
+                .match_accessible_label(label)
+                .find_first()
+                .is_some()
+        })
+        .unwrap_or_else(|| panic!("no SettingEntry row titled {label:?} is materialized"))
+}
+
+/// A one-line description of an element's vertical placement, for failure
+/// messages.
+fn vertical_geometry(name: &str, element: &ElementHandle) -> String {
+    let position = element.absolute_position();
+    let size = element.size();
+    format!(
+        "{name} top={} bottom={} height={}",
+        position.y,
+        position.y + size.height,
+        size.height
+    )
+}
+
+/// A row's own height must contain every child it lays out, and the next row
+/// must start below the row above. `SettingEntry`'s list-row `default-height`
+/// formula leaves no room for a notice line, so an invisible-but-laid-out
+/// notice pushes `ListControl` past the row bottom and into the next row.
+#[test]
+fn output_list_rows_contain_their_children_and_do_not_overlap() {
+    let app = TestApp::new(
+        "output-list-containment",
+        "[output.DP-1]\nscale = 1.0\nmode = \"1920x1080\"\n",
+        OUTPUT_STRING_LIST_SCHEMA,
+    );
+    // A tall window so the Outputs rows materialize above the fold.
+    set_window_size(&app, 1180, 1400);
+    open_outputs_page(&app);
+    settle(300);
+
+    assert_eq!(
+        output_row(&app, "output.DP-1.tags").kind.as_str(),
+        "list",
+        "the Tags row must use the generic list editor"
+    );
+    let tags_row = setting_entry_labelled(&app, "Tags");
+    let scale_row = setting_entry_labelled(&app, "Scale");
+    let list = tags_row
+        .query_descendants()
+        .match_type_name("ListControl")
+        .find_first()
+        .unwrap_or_else(|| {
+            panic!(
+                "the Tags row rendered no ListControl; its row kind is {:?}",
+                output_row(&app, "output.DP-1.tags").kind
+            )
+        });
+
+    let tags_top = tags_row.absolute_position().y;
+    let tags_height = tags_row.size().height;
+    let list_position = list.absolute_position();
+    let list_height = list.size().height;
+    let scale_top = scale_row.absolute_position().y;
+    let scale_height = scale_row.size().height;
+
+    let measured = format!(
+        "{}; {}; {}",
+        vertical_geometry("Tags row", &tags_row),
+        vertical_geometry("ListControl", &list),
+        vertical_geometry("Scale row", &scale_row),
+    );
+
+    // (a) The row contains its editor.
+    assert!(
+        list_position.y + list_height <= tags_top + tags_height + 0.5,
+        "the Tags row does not contain its ListControl: ListControl bottom {} \
+         exceeds Tags row bottom {} by {} px. {measured}",
+        list_position.y + list_height,
+        tags_top + tags_height,
+        list_position.y + list_height - (tags_top + tags_height),
+    );
+
+    // (b) The next row starts below the editor, not on top of it.
+    assert!(
+        scale_top >= list_position.y + list_height - 0.5,
+        "the Scale row overlaps the Tags row's ListControl by {} px: \
+         Scale top {scale_top} is above ListControl bottom {}. {measured}",
+        list_position.y + list_height - scale_top,
+        list_position.y + list_height,
+    );
+
+    // (c) The overlap added the hidden notice line plus `Theme.gap-controls` to
+    // the Scale row's inner layout: measured 89 px before the fix at this
+    // window. The token floor is `Theme.card-padding` * 2 (24 px) plus
+    // `Theme.control-height` (32 px) plus `Theme.space-xs` (4 px) = 60 px; the
+    // measured post-fix height is 63 px, and 64 px is the ceiling with one font
+    // line of slack. Anything above 64 px means the row reserved the hidden
+    // notice line and `Theme.gap-controls` again.
+    assert!(
+        (60.0..=64.0).contains(&scale_height),
+        "the Scale row is {scale_height} px tall; its token floor is 60 px \
+         (`Theme.card-padding` * 2 + `Theme.control-height` + `Theme.space-xs`) \
+         and its measured post-fix height is 63 px, so 64 px is the ceiling. \
+         The overlapped measurement was 89 px at this window; a row with no \
+         notice line must not reserve the hidden notice line and gap-controls. \
+         {measured}",
+    );
+}
+
+/// The prerequisite notice must stay in the layout: hiding the notice `Text`
+/// is not a fix, so its sentence stays exposed and the row keeps a line for it.
+#[test]
+fn a_row_with_a_notice_still_reserves_its_notice_line() {
+    let schema = r#"{
+        "version": "test",
+        "options": [
+            {"path": "animation.enabled", "type": "bool", "default": true},
+            {"path": "animation.duration_ms", "type": "int", "min": 1, "max": 2000, "default": 200}
+        ]
+    }"#;
+    let note = "Only used while animations are enabled.";
+    let app = TestApp::new(
+        "row-notice-reserves-line",
+        "[animation]\nenabled = false\nduration_ms = 350\n",
+        schema,
+    );
+    set_window_size(&app, 1180, 1400);
+    app.click_sidebar("Animation");
+    settle(300);
+
+    // The configured row stays visible with the notice, plus its badge.
+    assert_row_notice_parts(&app, "animation.duration_ms", "Needs animations", note);
+    let row = setting_entry_labelled(&app, "Duration ms");
+    let notice = row
+        .query_descendants()
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label(note)
+        .find_first()
+        .unwrap_or_else(|| panic!("the Duration row does not expose its notice {note:?} as text"));
+
+    let row_position = row.absolute_position();
+    let row_height = row.size().height;
+    let notice_position = notice.absolute_position();
+    let notice_height = notice.size().height;
+    let measured = format!(
+        "{}; {}",
+        vertical_geometry("Duration row", &row),
+        vertical_geometry("notice line", &notice),
+    );
+
+    assert!(
+        notice_height > 0.0 && notice.size().width > 0.0,
+        "the notice line has no size, so it is not laid out. {measured}"
+    );
+    assert!(
+        notice_position.y >= row_position.y - 0.5
+            && notice_position.y + notice_height <= row_position.y + row_height + 0.5,
+        "the notice line leaves its row. {measured}"
+    );
+    // Card padding (12 * 2) + the title block (control-height 32 + space-xs 4)
+    // + gap-controls 8 = 68 above the notice line.
+    assert!(
+        row_height >= notice_height + 68.0 - 0.5,
+        "the Duration row is {row_height} px tall, shorter than its content \
+         (68 px above the notice plus {notice_height} px of notice). {measured}",
+    );
+}
+
 #[test]
 fn output_workspaces_model_round_trip_seeds_and_keeps_undo() {
     let dynamic = TestApp::new(
@@ -12825,6 +14738,9 @@ fn output_workspaces_save_failure_does_not_touch_live_inventory() {
     .unwrap();
     app.find_button("Save config")
         .invoke_accessible_default_action();
+    // The failed save rebuilds the model and re-folds the group; the fold
+    // animation clips the now-shorter body until it ends, hiding the slider.
+    settle(300);
 
     assert!(
         app.ui
@@ -12996,7 +14912,8 @@ fn close_is_refused_while_raw_toml_is_unsaved() {
             .get_error_message()
             .contains("Save or reload raw TOML before closing.")
     );
-    app.find_button("Reload").invoke_accessible_default_action();
+    app.find_button("Revert buffer to the file on disk")
+        .invoke_accessible_default_action();
     let result = app
         .ui
         .window()
@@ -14264,14 +16181,15 @@ fn config_inventory_load_ignore_and_unignore() {
             ("extra.toml", "[appearance]\ncorner_radius = 4\n"),
         ],
     );
-    // The accessible tree only sees rows inside the window, so give the page
-    // room for the whole inventory.
+    // The accessible tree only sees rows inside the window, so scroll the
+    // Dashboard to its end, where the Config files inventory sits.
     app.ui
         .window()
         .set_size(slint::PhysicalSize::new(1400, 900));
     app.click_sidebar("Dashboard");
+    scroll_dashboard_to_inventory(&app);
 
-    app.find_button("Load extra.toml")
+    app.find_button("Include extra.toml")
         .invoke_accessible_default_action();
 
     let saved = std::fs::read_to_string(&app.config).unwrap();
@@ -14310,7 +16228,8 @@ fn config_inventory_load_ignore_and_unignore() {
     .unwrap();
     app.find_button("Refresh")
         .invoke_accessible_default_action();
-    app.find_button("Ignore ignored.toml")
+    scroll_dashboard_to_inventory(&app);
+    app.find_button("Exclude ignored.toml")
         .invoke_accessible_default_action();
     let ignored = app
         .ui
@@ -14327,6 +16246,7 @@ fn config_inventory_load_ignore_and_unignore() {
             .any(|file| file.path.as_str() == "ignored.toml")
     );
 
+    scroll_dashboard_to_inventory(&app);
     app.find_button("Unignore ignored.toml")
         .invoke_accessible_default_action();
     let unignored = app
@@ -14353,20 +16273,50 @@ fn config_inventory_fits_the_minimum_window() {
     );
     app.ui.window().set_size(slint::PhysicalSize::new(920, 600));
     app.click_sidebar("Dashboard");
-    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    settle(300);
+
+    // The Configuration and Compositor cards put the inventory below the first
+    // viewport at 600 px, so scroll the Dashboard the way a user must. Every
+    // action below is then asserted inside the scrolled viewport: reachable,
+    // not merely present somewhere in the layout.
+    let shell = dashboard_page_shell(&app);
+    scroll_dashboard_to_inventory(&app);
+    let viewport = shell.absolute_position();
+    let viewport_bottom = viewport.y + shell.size().height;
+    assert!(
+        viewport_bottom <= 600.5,
+        "the Dashboard shell overflows the minimum window: {viewport_bottom}"
+    );
 
     for label in [
         "Rescan the config folder",
         "Open the Umbriel config folder",
         "Export a copy of the config files",
-        "Load extra.toml",
-        "Ignore extra.toml",
+        "Include extra.toml",
+        "Exclude extra.toml",
     ] {
         let button = app.find_button(label);
-        let right = button.absolute_position().x + button.size().width;
+        let position = button.absolute_position();
+        let size = button.size();
+        let right = position.x + size.width;
         assert!(
             right <= 920.0,
             "{label} overflows the minimum window: {right}"
+        );
+        assert!(
+            position.x >= viewport.x - 0.5,
+            "{label} starts left of the Dashboard column: {} < {}",
+            position.x,
+            viewport.x
+        );
+        assert!(
+            position.y >= viewport.y - 0.5 && position.y + size.height <= viewport_bottom + 0.5,
+            "{label} is not reachable inside the scrolled Dashboard viewport: \
+             {}..{} vs {}..{}",
+            position.y,
+            position.y + size.height,
+            viewport.y,
+            viewport_bottom
         );
     }
 }
@@ -14380,6 +16330,7 @@ fn config_inventory_edit_opens_raw_editor() {
         &[("appearance.toml", "[appearance]\nrounded_corners = true\n")],
     );
     app.click_sidebar("Dashboard");
+    scroll_dashboard_to_inventory(&app);
 
     app.find_button("Edit config.toml")
         .invoke_accessible_default_action();
@@ -16526,6 +18477,12 @@ fn dispatch_enter(app: &TestApp) {
     app.ui
         .window()
         .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+}
+
+fn dispatch_tab(app: &TestApp) {
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\t".into() });
 }
 
 fn dispatch_escape(app: &TestApp) {

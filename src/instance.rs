@@ -87,28 +87,42 @@ mod tests {
     }
 
     #[test]
-    fn second_instance_is_refused_until_the_first_exits() {
+    fn second_instance_is_refused_until_every_holder_exits() {
         let path = temp_path();
 
-        let first = SingleInstance::acquire_at(&path).unwrap();
-        assert!(first.is_some());
+        let first = SingleInstance::acquire_at(&path).unwrap().unwrap();
         assert_eq!(holder_pid_at(&path), Some(std::process::id()));
         assert!(SingleInstance::acquire_at(&path).unwrap().is_none());
 
+        // flock lives on the open file description, so a forked child that has
+        // not execed yet keeps the lock after the parent drops it. Simulate that
+        // copy deterministically instead of racing a scheduler.
+        let inherited = first._file.try_clone().unwrap();
         drop(first);
-        // A child forked by a parallel test can briefly inherit the lock descriptor
-        // between fork and exec. Retry until it has closed.
-        let mut reacquired = None;
-        for _ in 0..100 {
-            match SingleInstance::acquire_at(&path).unwrap() {
-                Some(instance) => {
-                    reacquired = Some(instance);
-                    break;
-                }
-                None => std::thread::sleep(std::time::Duration::from_millis(2)),
+        assert!(
+            SingleInstance::acquire_at(&path).unwrap().is_none(),
+            "the lock was released while a copy of its descriptor was still open"
+        );
+
+        drop(inherited);
+        // The remaining wait only covers a descriptor inherited by a parallel
+        // test's fork. The deadline is generous and reports the elapsed time
+        // instead of silently sleeping a fixed number of rounds.
+        let started = std::time::Instant::now();
+        let deadline = started + std::time::Duration::from_secs(5);
+        let reacquired = loop {
+            if let Some(instance) = SingleInstance::acquire_at(&path).unwrap() {
+                break instance;
             }
-        }
-        assert!(reacquired.is_some());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock was still held {:?} after every holder exited",
+                started.elapsed()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(holder_pid_at(&path), Some(std::process::id()));
+        drop(reacquired);
 
         let _ = std::fs::remove_file(&path);
     }

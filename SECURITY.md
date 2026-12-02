@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Use GitHub's private vulnerability reporting on the
-[Security Advisories](https://github.com/jensend6965/vespera/security/advisories/new) page.
+[Security Advisories](https://github.com/jensend6965/vespera-umbriel-gui-settings/security/advisories/new) page.
 Do not open a public issue for a security problem.
 
 Reports are handled on a best-effort basis. There is no bug bounty.
@@ -35,5 +35,21 @@ Reports are handled on a best-effort basis. There is no bug bounty.
 
 ## Privacy
 
-Vespera contains no telemetry, accounts, or network services. It reads local
-configuration and invokes the local `umbriel` binary; nothing is sent anywhere.
+Vespera contains no telemetry and no accounts. It reads local configuration and
+invokes the local `umbriel` binary.
+
+It makes one kind of outbound request, and only when its notify-only release check is
+enabled: a single `GET` to the public GitHub Releases API
+(`https://api.github.com/repos/jensend6965/vespera-umbriel-gui-settings/releases/latest`). The request
+carries no identifiers beyond what such a request entails, and Vespera sends no
+accounts or usage data. The check is controlled by `check_for_updates` in Vespera's own
+settings file, `$XDG_CONFIG_HOME/vespera/settings.toml` (falling back to
+`$HOME/.config/vespera/settings.toml`); it never enters Umbriel's configuration. The
+settings file is written atomically with mode `0644`. Disabling it makes no outbound
+request at all, and that includes the manual **Check now**: the button is disabled and the
+callback returns before any request.
+
+The response only fills a version line and the link the **Release page** button needs.
+Vespera never downloads, executes, or installs a release artifact and never replaces
+itself, so `.deb` and `.rpm` updates stay with the package manager. A failed or unreachable
+request is silent and is not retried.

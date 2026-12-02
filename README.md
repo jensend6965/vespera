@@ -3,7 +3,7 @@
 A native settings app for the [Umbriel](https://github.com/noctalia-dev/umbriel) Wayland
 compositor, written in Rust with a [Slint](https://slint.dev) UI.
 
-[![CI](https://github.com/jensend6965/vespera/actions/workflows/ci.yml/badge.svg)](https://github.com/jensend6965/vespera/actions/workflows/ci.yml)
+[![CI](https://github.com/jensend6965/vespera-umbriel-gui-settings/actions/workflows/ci.yml/badge.svg)](https://github.com/jensend6965/vespera-umbriel-gui-settings/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024-dea584.svg)](#build-and-install-from-source)
 [![Slint 1.19](https://img.shields.io/badge/slint-1.19-2379f4.svg)](#requirements)
@@ -41,6 +41,9 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - First-run setup: when the main config file is missing, the Dashboard shows its path with a
   **Create configuration** button that writes a comment-only starter file, validates it with
   Umbriel, and turns editing on.
+- When a distribution ships a system config instead, the Dashboard offers **Copy
+  configuration**, which copies those bytes exactly, validates them, and turns editing on;
+  **Create blank configuration** writes the starter file.
 
 **Organize**
 
@@ -65,6 +68,8 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Output and workspace editors, including dynamic, fixed-count, and named workspace models.
 - Raw TOML fallback with exact-text saves and display-only syntax highlighting.
 - Palette import from the system theme files, plus an About page with license and credits.
+- Notify-only update check: one request to the public GitHub Releases API, disableable,
+  and it never downloads or installs anything.
 
 ## Requirements
 
@@ -96,7 +101,7 @@ binary; `RUST_LOG` sets the log filter. Source build prerequisites are in
 ## Install
 
 Prebuilt x86_64 packages are attached to
-[GitHub Releases](https://github.com/jensend6965/vespera/releases): an AppImage, a Debian
+[GitHub Releases](https://github.com/jensend6965/vespera-umbriel-gui-settings/releases): an AppImage, a Debian
 `.deb`, and an RPM `.rpm`. They do not bundle Umbriel, so `umbriel` must be on `PATH`, and
 a Wayland session is required. The Vespera artifacts are unsigned and there is no package
 repository or auto-update, so verify the download before installing or running it.
@@ -136,6 +141,11 @@ sudo apt install ./vespera_<version>_amd64.deb
 sudo dnf install ./vespera-<version>-1.x86_64.rpm
 ```
 
+RPMs built for release omit a payload-size header, so `rpm2cpio` 4.14–4.18 (Ubuntu
+22.04/24.04, Debian 12, Fedora 36–38) can exit 1 with empty stderr after writing the
+complete payload. This affects extraction only, not installation: unpack with
+`rpm2archive` or `bsdtar`, or install with `rpm`/`dnf` as shown above.
+
 Flatpak is planned for later: the sandbox cannot execute the host `umbriel` binary without
 `flatpak-spawn --host`, and full config editing would require broad home filesystem access
 (`--filesystem=home`). AUR and Nix packages are also later work.
@@ -161,26 +171,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-681 tests: 354 unit, 3 metadata-description integration, 21 packaging consistency, and 303
+758 tests: 401 unit, 3 metadata-description integration, 21 packaging consistency, and 333
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on pushes to `main` and on pull requests; the release workflow re-runs the tests
 before packaging.
-
-## Project status
-
-Early preview. The M0–M3 first pass is implemented, and M4 packaging now exists as
-prebuilt x86_64 AppImage, `.deb`, and `.rpm` packages from tag-triggered releases. Flatpak,
-AUR, and Nix packaging remain open, along with the theme preview canvas and an accessibility
-pass. Known gaps include:
-
-- Map and float/int array editors are missing; string arrays are editable.
-- Cross-file rule reordering is refused; cast-target (window rules) and startup (window and
-  layer rules) selectors are reported but not evaluated.
-- Raw highlighting stops above 400 lines and treats tab or non-ASCII lines as plain text.
-- Accessibility is basic: keyboard navigation and screen-reader coverage are partial.
-
-See [CHANGELOG.md](CHANGELOG.md) for shipped and unreleased changes, and
-[PLAN.md](PLAN.md) for architecture and milestones.
 
 ## AI-assisted development
 

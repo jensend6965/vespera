@@ -391,6 +391,63 @@ pub struct OutputInfo {
     /// else `null`.
     #[serde(default)]
     pub config_name: Option<String>,
+    /// Modes the display advertises, in the order Umbriel reports them.
+    #[serde(default)]
+    pub modes: Vec<OutputModeInfo>,
+}
+
+/// One mode a connected output advertises.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OutputModeInfo {
+    pub width: i64,
+    pub height: i64,
+    /// Refresh rate in millihertz; `0` when the mode carries none.
+    pub refresh_mhz: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub preferred: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub current: bool,
+}
+
+/// Format a mode the way Umbriel's `output_mode` parser accepts it:
+/// `WIDTHxHEIGHT`, or `WIDTHxHEIGHT@HZ` with the millihertz refresh written in
+/// thousandths and trailing zeros trimmed. Integer arithmetic only, so no
+/// floating-point formatting drift.
+pub fn format_output_mode(width: i64, height: i64, refresh_mhz: i64) -> String {
+    if refresh_mhz == 0 {
+        return format!("{width}x{height}");
+    }
+    let hertz = refresh_mhz / 1000;
+    let thousandths = refresh_mhz % 1000;
+    if thousandths == 0 {
+        return format!("{width}x{height}@{hertz}");
+    }
+    let mut fraction = format!("{thousandths:03}");
+    while fraction.ends_with('0') {
+        fraction.pop();
+    }
+    format!("{width}x{height}@{hertz}.{fraction}")
+}
+
+/// Advertised modes in Umbriel's order, then `highest_refresh` and
+/// `highest_resolution`. Empty input yields no choices, so a caller can keep its
+/// plain text field.
+pub fn output_mode_choices(modes: &[OutputModeInfo]) -> Vec<String> {
+    if modes.is_empty() {
+        return Vec::new();
+    }
+    let mut choices = Vec::new();
+    for mode in modes {
+        push_unique(
+            &mut choices,
+            &format_output_mode(mode.width, mode.height, mode.refresh_mhz),
+        );
+    }
+    push_unique(&mut choices, "highest_refresh");
+    push_unique(&mut choices, "highest_resolution");
+    choices
 }
 
 pub fn outputs(binary: &Path) -> Result<Vec<OutputInfo>> {
@@ -1041,23 +1098,65 @@ fn run_validator(binary: &Path, config: Option<&Path>) -> Result<std::process::O
     }
 }
 
+/// How [`discover_config_source`] selected the configuration root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigSource {
+    /// The `--config` / `App::new` argument.
+    Explicit,
+    /// `$VESPERA_CONFIG`.
+    Environment,
+    /// An existing file under the user's config roots.
+    User,
+    /// An existing file under a packaged root (`$XDG_CONFIG_DIRS`, `/usr/share`,
+    /// or `/usr/local/share`).
+    Packaged,
+    /// An absent user path discovery fell back to; creation is offered only when
+    /// the path gates agree it is user-owned.
+    MissingUser,
+}
+
+impl ConfigSource {
+    /// An explicit or environment selection is pinned: refresh never promotes
+    /// over it.
+    pub fn is_pinned(self) -> bool {
+        matches!(self, Self::Explicit | Self::Environment)
+    }
+}
+
 /// Find the config file Umbriel would use, without starting the compositor.
+///
+/// Production code uses [`discover_config_source`] so it can pin the selection;
+/// this path-only wrapper remains for discovery tests.
+#[cfg(test)]
 pub fn discover_config(explicit: Option<PathBuf>) -> PathBuf {
+    discover_config_source(explicit).0
+}
+
+/// Find the config file and classify how it was selected.
+///
+/// Discovery prefers an explicit path, then `$VESPERA_CONFIG`, then an existing
+/// user config, then a packaged one, and finally the user path for first-run
+/// creation. The classification lets the caller pin the first two and promote
+/// only over a packaged or missing-user selection.
+pub fn discover_config_source(explicit: Option<PathBuf>) -> (PathBuf, ConfigSource) {
     if let Some(path) = explicit {
-        return path;
+        return (path, ConfigSource::Explicit);
     }
     if let Some(path) = std::env::var_os("VESPERA_CONFIG").map(PathBuf::from) {
-        return path;
+        return (path, ConfigSource::Environment);
     }
     if let Some(path) = user_config_path()
         && path.exists()
     {
-        return path;
+        return (path, ConfigSource::User);
     }
     if let Some(path) = packaged_config_path() {
-        return path;
+        return (path, ConfigSource::Packaged);
     }
-    user_config_path().unwrap_or_else(|| PathBuf::from("/nonexistent/umbriel/config.toml"))
+    (
+        user_config_path().unwrap_or_else(|| PathBuf::from("/nonexistent/umbriel/config.toml")),
+        ConfigSource::MissingUser,
+    )
 }
 
 pub fn user_config_path() -> Option<PathBuf> {
@@ -2137,10 +2236,114 @@ mod tests {
         );
     }
 
+    #[test]
+    fn output_info_deserializes_advertised_modes() {
+        let outputs: Vec<super::OutputInfo> = serde_json::from_str(
+            r#"[
+                {"name":"DP-1","modes":[
+                    {"width":2560,"height":1440,"refresh_mhz":59978,
+                     "preferred":true,"current":true},
+                    {"width":1920,"height":1080,"refresh_mhz":60000}
+                ]},
+                {"name":"HDMI-A-1"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].modes.len(), 2);
+        assert!(outputs[1].modes.is_empty());
+        let first = &outputs[0].modes[0];
+        assert_eq!(
+            (first.width, first.height, first.refresh_mhz),
+            (2560, 1440, 59978)
+        );
+        assert!(first.preferred);
+        assert!(first.current);
+        let second = &outputs[0].modes[1];
+        assert_eq!(
+            (second.width, second.height, second.refresh_mhz),
+            (1920, 1080, 60000)
+        );
+        assert!(!second.preferred);
+        assert!(!second.current);
+    }
+
+    #[test]
+    fn format_output_mode_trims_trailing_zeros() {
+        assert_eq!(
+            super::format_output_mode(2560, 1440, 59978),
+            "2560x1440@59.978"
+        );
+        assert_eq!(super::format_output_mode(1920, 1080, 60000), "1920x1080@60");
+        assert_eq!(
+            super::format_output_mode(2560, 1440, 165000),
+            "2560x1440@165"
+        );
+        assert_eq!(
+            super::format_output_mode(1280, 720, 59999),
+            "1280x720@59.999"
+        );
+        assert_eq!(super::format_output_mode(1920, 1080, 0), "1920x1080");
+    }
+
+    fn advertised_mode(
+        width: i64,
+        height: i64,
+        refresh_mhz: i64,
+        preferred: bool,
+        current: bool,
+    ) -> super::OutputModeInfo {
+        super::OutputModeInfo {
+            width,
+            height,
+            refresh_mhz,
+            preferred,
+            current,
+        }
+    }
+
+    #[test]
+    fn output_mode_choices_keeps_order_dedupes_and_appends_keywords() {
+        let modes = [
+            advertised_mode(2560, 1440, 59978, true, true),
+            advertised_mode(1920, 1080, 60000, false, false),
+            advertised_mode(2560, 1440, 59978, false, false),
+        ];
+        assert_eq!(
+            super::output_mode_choices(&modes),
+            [
+                "2560x1440@59.978",
+                "1920x1080@60",
+                "highest_refresh",
+                "highest_resolution"
+            ]
+        );
+        assert!(super::output_mode_choices(&[]).is_empty());
+    }
+
+    #[test]
+    fn output_mode_choices_preserves_advertised_order() {
+        let modes = [
+            advertised_mode(1920, 1080, 60000, false, true),
+            advertised_mode(2560, 1440, 165000, true, false),
+        ];
+        assert_eq!(
+            super::output_mode_choices(&modes),
+            [
+                "1920x1080@60",
+                "2560x1440@165",
+                "highest_refresh",
+                "highest_resolution"
+            ]
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn validate_retries_while_the_script_is_open_for_writing() {
         use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
         let home = crate::test_support::TempHome::new("validator-etxtbsy");
         let script = home.path("umbriel");
         std::fs::write(
@@ -2152,16 +2355,202 @@ mod tests {
         permissions.set_mode(0o755);
         std::fs::set_permissions(&script, permissions).unwrap();
 
+        // Hold the script open for writing for the whole call. execve must fail
+        // with ETXTBSY, so the retry loop is the only way back: without it the
+        // call returns after one attempt, far below the 50 * 2 ms budget.
         let writer = std::fs::OpenOptions::new()
             .write(true)
             .open(&script)
             .unwrap();
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            drop(writer);
-        });
-        let report = super::validate(&script, None).expect("retry past ETXTBSY");
+        let started = Instant::now();
+        let error = super::validate(&script, None)
+            .expect_err("exec must stay busy while the script is open for writing");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(90),
+            "validate returned after {elapsed:?}; the retry loop did not run"
+        );
+        let busy = error
+            .root_cause()
+            .downcast_ref::<std::io::Error>()
+            .expect("the busy error is an io error");
+        assert_eq!(busy.kind(), std::io::ErrorKind::ExecutableFileBusy);
+
+        // Once the writer closes, the same call succeeds; this is the state the
+        // retry waits for.
+        drop(writer);
+        let report = super::validate(&script, None).expect("validate after the writer closes");
         assert!(report.valid);
-        releaser.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod discover_tests {
+    use super::{
+        ConfigSource, discover_config, discover_config_source, packaged_config_path,
+        user_config_path,
+    };
+    use crate::test_support::TempHome;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn write_config(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "[appearance]\ncorner_radius = 8\n").unwrap();
+    }
+
+    /// `/usr/share` is outside the harness. When the host ships a system config
+    /// there, discovery legitimately prefers it over the first-run user path.
+    fn system_packaged_config() -> Option<PathBuf> {
+        [
+            "/usr/share/umbriel/config.toml",
+            "/usr/local/share/umbriel/config.toml",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.exists())
+    }
+
+    #[test]
+    fn discover_config_prefers_an_existing_user_file_over_a_packaged_config() {
+        let home = TempHome::with_config("discover-prefer-user");
+        let user = home.user_config_path();
+        let packaged = home.packaged_config_path();
+        assert_eq!(user, home.config_home().join("umbriel/config.toml"));
+        assert!(
+            !packaged.starts_with(home.config_home()),
+            "the packaged fixture must sit outside the user config root"
+        );
+        assert!(
+            crate::config::is_user_config_path(&user),
+            "the user fixture must be writable"
+        );
+        assert!(
+            !crate::config::is_user_config_path(&packaged),
+            "the packaged fixture must not be user-owned"
+        );
+
+        write_config(&user);
+        assert_eq!(
+            discover_config_source(None),
+            (user.clone(), ConfigSource::User),
+            "an existing user config must classify as User"
+        );
+
+        write_config(&packaged);
+        assert_eq!(
+            discover_config_source(None),
+            (user.clone(), ConfigSource::User),
+            "an existing user config must win over a packaged config and stay User"
+        );
+        assert_eq!(
+            discover_config(None),
+            user,
+            "an existing user config must win over a packaged config"
+        );
+        assert_eq!(
+            user_config_path(),
+            Some(user.clone()),
+            "the preferred user path must be the one discovery checked"
+        );
+        assert!(
+            packaged_config_path().is_some_and(|path| path.exists()),
+            "the packaged fixture must exist for the preference check to mean anything"
+        );
+    }
+
+    #[test]
+    fn discover_config_falls_back_to_a_packaged_file_when_the_user_file_is_absent() {
+        let home = TempHome::with_config("discover-packaged-fallback");
+        let user = home.user_config_path();
+        let packaged = home.packaged_config_path();
+        assert!(
+            !user.exists() && !packaged.exists(),
+            "the harness must start with no user or XDG-packaged config"
+        );
+
+        // With neither file, discovery returns the user path so first-run
+        // creation can offer it -- unless the host ships a system config, which
+        // is the real packaged fallback.
+        match system_packaged_config() {
+            Some(system) => assert_eq!(
+                discover_config_source(None),
+                (system, ConfigSource::Packaged),
+                "a host system config must classify as Packaged"
+            ),
+            None => assert_eq!(
+                discover_config_source(None),
+                (user.clone(), ConfigSource::MissingUser),
+                "with no user or packaged file, discovery must return the user path as MissingUser"
+            ),
+        }
+
+        write_config(&packaged);
+        assert_eq!(
+            discover_config_source(None),
+            (packaged.clone(), ConfigSource::Packaged),
+            "with only a packaged config, discovery must use it and classify it as Packaged"
+        );
+        assert_eq!(
+            discover_config(None),
+            packaged,
+            "with only a packaged config, discovery must use it"
+        );
+    }
+
+    #[test]
+    fn discover_config_honors_an_explicit_path_even_when_missing() {
+        let home = TempHome::with_config("discover-explicit");
+        let user = home.user_config_path();
+        let explicit = home.path("pinned/config.toml");
+        assert!(!explicit.exists(), "the explicit fixture must not exist");
+
+        assert_eq!(
+            discover_config_source(Some(explicit.clone())),
+            (explicit.clone(), ConfigSource::Explicit),
+            "an explicit --config path must classify as Explicit even when missing"
+        );
+        assert_eq!(
+            discover_config(Some(explicit.clone())),
+            explicit,
+            "an explicit --config path must win even when the file is missing"
+        );
+
+        home.set_explicit_config(&explicit);
+        assert_eq!(
+            discover_config_source(None),
+            (explicit.clone(), ConfigSource::Environment),
+            "$VESPERA_CONFIG must classify as Environment"
+        );
+
+        write_config(&user);
+        assert_eq!(
+            discover_config_source(None),
+            (explicit.clone(), ConfigSource::Environment),
+            "a user config appearing must not reclassify the environment selection"
+        );
+        assert_eq!(
+            discover_config(None),
+            explicit,
+            "a user config appearing must not displace the VESPERA_CONFIG path"
+        );
+    }
+
+    #[test]
+    fn config_source_is_pinned_only_for_explicit_and_environment() {
+        for (source, pinned) in [
+            (ConfigSource::Explicit, true),
+            (ConfigSource::Environment, true),
+            (ConfigSource::User, false),
+            (ConfigSource::Packaged, false),
+            (ConfigSource::MissingUser, false),
+        ] {
+            assert_eq!(
+                source.is_pinned(),
+                pinned,
+                "{source:?} must {} pin discovery",
+                if pinned { "always" } else { "never" }
+            );
+        }
     }
 }

@@ -45,6 +45,14 @@ impl Routing {
         self.destinations.get(section).map(String::as_str)
     }
 
+    /// Number of sections routed to a file, matching its inventory `relative`.
+    pub fn section_count(&self, relative: &str) -> usize {
+        self.destinations
+            .values()
+            .filter(|destination| destination.as_str() == relative)
+            .count()
+    }
+
     pub fn destination(&self, root: &Path, section: &str) -> Result<Option<(PathBuf, String)>> {
         let Some(relative) = self.get(section) else {
             return Ok(None);
@@ -241,30 +249,23 @@ fn include_existing_change(
     let validated = umbriel::validate(binary, Some(root));
     let validation_error = match validated {
         Err(error) => Some(format!("Could not validate the new include: {error}")),
-        Ok(report) if !report.valid || report.diagnostics.iter().any(|d| d.severity == "error") => {
-            Some(
-                report
-                    .diagnostics
-                    .iter()
-                    .find(|d| d.severity == "error")
-                    .map_or_else(
-                        || "Umbriel rejected the new include.".to_string(),
-                        |diagnostic| {
-                            format!(
-                                "{}:{}:{}: {}",
-                                diagnostic
-                                    .file
-                                    .as_deref()
-                                    .unwrap_or_else(|| root.to_str().unwrap_or("config.toml")),
-                                diagnostic.line.unwrap_or(0),
-                                diagnostic.column.unwrap_or(0),
-                                diagnostic.message
-                            )
-                        },
-                    ),
+        Ok(report) => edit::blocking_diagnostics(&report).map(|diagnostics| {
+            diagnostics.first().map_or_else(
+                || "Umbriel rejected the new include.".to_string(),
+                |diagnostic| {
+                    format!(
+                        "{}:{}:{}: {}",
+                        diagnostic
+                            .file
+                            .as_deref()
+                            .unwrap_or_else(|| root.to_str().unwrap_or("config.toml")),
+                        diagnostic.line.unwrap_or(0),
+                        diagnostic.column.unwrap_or(0),
+                        diagnostic.message
+                    )
+                },
             )
-        }
-        Ok(_) => None,
+        }),
     };
     if let Some(error) = validation_error {
         rollback_include(&root_file, &candidate, &original, &error)?;
@@ -675,16 +676,17 @@ mod tests {
         let _cwd = CWD_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A relative root is resolved against the process cwd, which must be
+        // under the user config for the destination to be writable. Pin the
+        // cwd under a temp home instead of assuming where the checkout lives.
+        let home = TempHome::new("route-custom-main");
+        let cwd = home.path("cwd");
+        fs::create_dir_all(&cwd).unwrap();
+        let _guard = CwdGuard::enter(&cwd);
         let target = validate_file_destination(Path::new("config.toml"), "rules.toml").unwrap();
-        assert!(target.is_absolute());
-        assert!(target.ends_with("rules.toml"));
+        assert_eq!(target, fs::canonicalize(&cwd).unwrap().join("rules.toml"));
 
-        let dir = PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join(".cache")
-            .join(format!(
-                "vespera-routes-custom-main-test-{}",
-                std::process::id()
-            ));
+        let dir = home.path("custom");
         fs::create_dir_all(&dir).unwrap();
         let root = dir.join("my-umbriel.toml");
         fs::write(&root, "").unwrap();
@@ -696,7 +698,6 @@ mod tests {
             routing.destination(&root, "window_rule").unwrap().unwrap(),
             (root, "my-umbriel.toml".to_string())
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -839,15 +840,41 @@ mod tests {
 
     #[test]
     fn validate_file_destination_rejects_paths_outside_the_user_config() {
-        let dir =
-            std::env::temp_dir().join(format!("vespera-file-dest-outside-{}", std::process::id()));
+        let dir = outside_home_dir("file-dest-outside");
         fs::create_dir_all(&dir).unwrap();
+        assert!(
+            !config::is_user_config_path(&dir),
+            "the test needs a directory outside the user configuration, got {}",
+            dir.display()
+        );
         let root = dir.join("config.toml");
         let error = validate_file_destination(&root, "settings.toml")
             .unwrap_err()
             .to_string();
         assert!(error.contains("outside the user configuration"), "{error}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A fixture directory outside `$HOME` and `$XDG_CONFIG_HOME`. `TMPDIR` may
+    /// be user-managed, so fall back to `/var/tmp` and fail loudly rather than
+    /// silently testing a writable directory.
+    fn outside_home_dir(label: &str) -> PathBuf {
+        let name = format!("vespera-{label}-{}", std::process::id());
+        for base in [std::env::temp_dir(), PathBuf::from("/var/tmp")] {
+            let base = fs::canonicalize(&base).unwrap_or(base);
+            let dir = base.join(&name);
+            let roots = ["HOME", "XDG_CONFIG_HOME"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from);
+            if roots.into_iter().all(|root| {
+                let root = fs::canonicalize(&root).unwrap_or(root);
+                !dir.starts_with(root)
+            }) {
+                return dir;
+            }
+        }
+        panic!("no temporary directory outside the user configuration is available for {label}");
     }
 
     #[cfg(unix)]
@@ -884,5 +911,113 @@ mod tests {
                 .contains(&fs::canonicalize(&settings).unwrap())
         );
         assert!(!include_file(&reloaded, &fake, "themes/appearance.toml").unwrap());
+    }
+
+    /// Install `themes/appearance.toml` as an include while the fake validator
+    /// answers with `report`. Returns the guard, the main config path, and the
+    /// result so each test can assert what happened to the main config.
+    #[cfg(unix)]
+    fn include_install_with_report(
+        label: &str,
+        report: &str,
+    ) -> (crate::test_support::TempHome, PathBuf, Result<bool>) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::test_support::TempHome::new(label);
+        let dir = home.path("config");
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        let root = dir.join("config.toml");
+        fs::write(&root, "[appearance]\ncorner_radius = 8\n").unwrap();
+        let settings = dir.join("themes/appearance.toml");
+        fs::write(&settings, "blur = true\n").unwrap();
+        let fake = dir.join("umbriel");
+        fs::write(
+            &fake,
+            format!("#!/bin/sh\nprintf '%s\\n' '{report}'\nexit 0\n"),
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&fake).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&fake, permissions).unwrap();
+
+        let config = ConfigModel::load(&root);
+        let result = include_file(&config, &fake, "themes/appearance.toml");
+        (home, root, result)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warning_only_validation_does_not_block_an_include_install() {
+        let (_home, root, result) = include_install_with_report(
+            "route-include-warning-only",
+            "{\"valid\":false,\"diagnostics\":[{\"severity\":\"warning\",\"message\":\"include not found: later.toml\"}]}",
+        );
+
+        assert_eq!(
+            result.as_ref().err().map(ToString::to_string),
+            None,
+            "a warning-only report must not block an include install: {result:?}"
+        );
+        let root_text = fs::read_to_string(&root).unwrap();
+        assert!(
+            root_text.contains("themes/appearance.toml"),
+            "the include must stay installed after a warning-only report: {root_text}"
+        );
+        assert!(
+            ConfigModel::load(&root).loaded.iter().any(|loaded| loaded
+                == &fs::canonicalize(root.with_file_name("themes/appearance.toml")).unwrap()),
+            "the installed include must load, not just appear in the text"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn error_severity_rolls_back_the_include_install() {
+        let original = "[appearance]\ncorner_radius = 8\n";
+        let (_home, root, result) = include_install_with_report(
+            "route-include-error-severity",
+            "{\"valid\":false,\"diagnostics\":[{\"severity\":\"error\",\"message\":\"bad include\",\"file\":\"config.toml\",\"line\":1,\"column\":2}]}",
+        );
+
+        let error = match result {
+            Ok(installed) => panic!("an error-severity report must block the include: {installed}"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("bad include"),
+            "the refusal must name the blocking diagnostic: {error}"
+        );
+        assert!(
+            error.contains("config.toml:1:2"),
+            "the refusal must keep the diagnostic file, line, and column: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&root).unwrap(),
+            original,
+            "a refused include install must restore the original main config"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_severity_rolls_back_the_include_install() {
+        let original = "[appearance]\ncorner_radius = 8\n";
+        let (_home, root, result) = include_install_with_report(
+            "route-include-unknown-severity",
+            "{\"valid\":false,\"diagnostics\":[{\"severity\":\"fatal\",\"message\":\"future severity\"}]}",
+        );
+
+        let error = match result {
+            Ok(installed) => panic!("an unknown severity must block the include: {installed}"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("future severity"),
+            "the refusal must name the blocking diagnostic: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&root).unwrap(),
+            original,
+            "an unknown severity must restore the original main config"
+        );
     }
 }

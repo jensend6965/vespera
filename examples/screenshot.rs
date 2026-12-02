@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, SharedString};
 use vespera::{AppWindow, app};
 
 struct Args {
@@ -40,6 +40,14 @@ fn main() -> Result<()> {
     let app = app::App::new(args.config, args.umbriel, args.section, None, args.advanced);
     let ui = AppWindow::new()?;
     app.attach(&ui);
+    // `main` fills these before the event loop; set the same initial values here
+    // without attaching the update check, so a screenshot never makes a request.
+    ui.set_update_version_line(SharedString::from(env!("CARGO_PKG_VERSION")));
+    ui.set_update_latest_line(SharedString::from("Not checked yet"));
+    ui.set_update_url(SharedString::from(""));
+    ui.set_update_available(false);
+    ui.set_check_for_updates(true);
+    ui.set_checking_updates(false);
     ui.window()
         .set_size(slint::PhysicalSize::new(args.size.0, args.size.1));
     ui.show()?;

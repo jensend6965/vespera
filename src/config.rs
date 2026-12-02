@@ -20,6 +20,9 @@ pub struct ConfigModel {
     pub root: PathBuf,
     pub loaded: Vec<PathBuf>,
     pub optional_includes: HashSet<PathBuf>,
+    /// Declared optional includes that are absent. Missing optional files are
+    /// normal; recording them keeps the Dashboard summary accurate.
+    pub missing_optional_includes: Vec<PathBuf>,
     pub values: Table,
     pub messages: Vec<String>,
     pub configured: HashSet<String>,
@@ -52,6 +55,7 @@ impl ConfigModel {
                 values,
                 loaded,
                 optional_includes,
+                missing_optional_includes,
                 messages,
                 hashes,
                 ..
@@ -63,10 +67,13 @@ impl ConfigModel {
                 &mut visited,
                 loaded,
                 optional_includes,
+                missing_optional_includes,
                 messages,
                 hashes,
             );
         }
+        model.missing_optional_includes.sort();
+        model.missing_optional_includes.dedup();
 
         collect_configured_table("", &model.values, &mut model.configured);
         model
@@ -114,6 +121,7 @@ fn merge_file(
     visited: &mut HashSet<PathBuf>,
     loaded: &mut Vec<PathBuf>,
     optional_includes: &mut HashSet<PathBuf>,
+    missing_optional_includes: &mut Vec<PathBuf>,
     messages: &mut Vec<String>,
     hashes: &mut HashMap<PathBuf, u64>,
 ) {
@@ -163,6 +171,7 @@ fn merge_file(
                 visited,
                 loaded,
                 optional_includes,
+                missing_optional_includes,
                 messages,
                 hashes,
             );
@@ -178,6 +187,7 @@ fn merge_file(
                 visited,
                 loaded,
                 optional_includes,
+                missing_optional_includes,
                 messages,
                 hashes,
             );
@@ -200,6 +210,7 @@ fn merge_includes(
     visited: &mut HashSet<PathBuf>,
     loaded: &mut Vec<PathBuf>,
     optional_includes: &mut HashSet<PathBuf>,
+    missing_optional_includes: &mut Vec<PathBuf>,
     messages: &mut Vec<String>,
     hashes: &mut HashMap<PathBuf, u64>,
 ) {
@@ -217,11 +228,13 @@ fn merge_includes(
                 visited,
                 loaded,
                 optional_includes,
+                missing_optional_includes,
                 messages,
                 hashes,
             );
         } else if optional {
             // Optional includes are watched by Umbriel; missing is normal.
+            missing_optional_includes.push(target);
         } else {
             messages.push(format!(
                 "required include not found: {} (from {})",

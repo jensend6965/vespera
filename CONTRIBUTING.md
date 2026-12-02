@@ -7,7 +7,7 @@ Vespera is in early preview. Please read this before opening anything.
 ## What is welcome
 
 - **Bug reports** and **feature requests** through the
-  [issue templates](https://github.com/jensend6965/vespera/issues/new/choose).
+  [issue templates](https://github.com/jensend6965/vespera-umbriel-gui-settings/issues/new/choose).
 - Bug reports are read on a best-effort basis; there is no support SLA.
 
 ## What is not
@@ -24,6 +24,27 @@ Maintainers cut releases by pushing a `v<version>` tag that matches the version 
 `Cargo.toml`. `.github/workflows/release.yml` runs the test suite, builds and verifies
 x86_64 AppImage, `.deb`, and `.rpm` artifacts, and attaches them with `SHA256SUMS` to the
 GitHub Release. `workflow_dispatch` builds the same artifacts without publishing.
+
+Release notes list user-facing changes and any required action only; install and platform
+requirements stay in `README.md` and are not repeated in the notes.
+
+## Development workflow
+
+How maintainers prepare changes; this does not change the policy on pull requests.
+
+- **Test-driven development is required.** Every behavior change in `src/` or `ui/` starts
+  with a test that fails for the right reason, then the change, then a green run.
+  Test-first, not test-after.
+- **Every bug fix lands with a regression test** that fails before the fix and names the
+  bug it covers. A fix without one is incomplete.
+- **Config safety never changes without a test that would fail if the guarantee
+  regressed**: validate before save, atomic write, backup, rollback, crash recovery, and
+  preview restore.
+- **A change clears `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test`, and review** before it is ready.
+- **The test suite is headless and offline.** UI journeys run against the compiled Slint
+  accessibility tree and need no display. CI installs no `umbriel` binary, so tests must
+  not silently skip when `umbriel` is missing.
 
 ## Bug report checklist
 

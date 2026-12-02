@@ -10,6 +10,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
+use regex::Regex;
 use toml::Value;
 
 const BINARY_SOURCE: &str = "target/release/vespera";
@@ -30,6 +31,45 @@ const PACKAGE_SCOPE_MARKER: &str = "^\\[package\\]$";
 
 const NOTICE_NOCTALIA: &str = "LICENSES/Noctalia-MIT.txt";
 const NOTICE_UMBRIEL: &str = "LICENSES/Umbriel-MIT.txt";
+
+/// Exact independence disclaimer in `README.md`; the About page pins the same
+/// sentence. Keep the wording in step with `ui/app.slint`.
+const INDEPENDENCE_DISCLAIMER: &str = "Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.";
+
+/// README phrasings that present Vespera as official, endorsed by, maintained
+/// by, or a member of Noctalia or Umbriel. Every pattern ties the claim to a
+/// project name, so nominative uses ("configures Umbriel", "Noctalia palette",
+/// "part of the chord", "official upstream documentation") still pass.
+const INDEPENDENCE_CLAIM_PATTERNS: [(&str, &str); 6] = [
+    (
+        "maintained by a project",
+        r"\b(?:maintained|owned|governed|operated) by (?:the )?(?:noctalia|umbriel)\b",
+    ),
+    (
+        "membership in a project",
+        r"\b(?:member|part) of (?:the )?(?:noctalia|umbriel)\b",
+    ),
+    // "the official app of the Noctalia project" and wordings like it.
+    (
+        "official app of a project",
+        r"\bofficial\b.{0,40}\b(?:app|application|settings|gui|client|tool|project|product|companion|frontend)\b.{0,40}\b(?:noctalia|umbriel)\b",
+    ),
+    // "the official Noctalia settings app" and wordings like it.
+    (
+        "official project app",
+        r"\bofficial (?:noctalia|umbriel)(?: project)?(?: [a-z-]+){0,2} (?:app|application|settings|gui|client|tool|project|product|companion|frontend)\b",
+    ),
+    // "Noctalia's official app" and wordings like it.
+    (
+        "official project association",
+        r"\b(?:noctalia|umbriel)(?: project)?(?:'s)? official(?: [a-z-]+){0,2} (?:app|application|settings|gui|client|tool|project|product|companion|frontend)\b",
+    ),
+    // "Vespera is the official app" / "the official Vespera app".
+    (
+        "official status for Vespera",
+        r"\b(?:vespera\b.{0,40}\bofficial|official\b.{0,40}\bvespera)\b",
+    ),
+];
 
 /// Third-party notices each artifact must install beside its credits. The MIT
 /// notices cover the design language and the descriptions compiled into the
@@ -346,7 +386,7 @@ fn package_identity_matches_the_project() {
     assert_eq!(as_str(package, "license"), "GPL-3.0-or-later");
     assert_eq!(
         as_str(package, "repository"),
-        "https://github.com/jensend6965/vespera"
+        "https://github.com/jensend6965/vespera-umbriel-gui-settings"
     );
 
     let version = as_str(package, "version");
@@ -576,6 +616,50 @@ fn desktop_entry_and_icon_identify_the_application() {
     );
 }
 
+/// Returns the first claim in `readme` that presents Vespera as official,
+/// endorsed by, maintained by, or a member of Noctalia or Umbriel, or `None`
+/// when the names appear only as the projects Vespera configures or draws from.
+fn independence_violation(readme: &str) -> Option<String> {
+    // The pinned disclaimer carries the negations; accept equivalent denials
+    // elsewhere too, so a reworded disclaimer is not a false positive.
+    let mut remainder = readme.replace(INDEPENDENCE_DISCLAIMER, "").to_lowercase();
+    for negation in [
+        "unofficial",
+        "not maintained by",
+        "not owned by",
+        "not governed by",
+        "not operated by",
+        "not a member of",
+        "not part of",
+        "not an official",
+        "not the official",
+        "not official",
+        "not endorsed",
+        "not affiliated",
+        "not approved by",
+        "not backed by",
+        "not an endorsement",
+        "no endorsement",
+    ] {
+        remainder = remainder.replace(negation, "");
+    }
+    // Prose wraps, so match against collapsed whitespace.
+    let claims = remainder.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    for term in ["endorse", "affiliat"] {
+        if claims.contains(term) {
+            return Some(term.to_owned());
+        }
+    }
+    for (claim, pattern) in INDEPENDENCE_CLAIM_PATTERNS {
+        let pattern = Regex::new(pattern).expect("valid independence claim pattern");
+        if let Some(matched) = pattern.find(&claims) {
+            return Some(format!("`{claim}`: {:?}", matched.as_str()));
+        }
+    }
+    None
+}
+
 #[test]
 fn license_and_readme_state_the_gpl_terms_and_independence() {
     let license = text("LICENSE");
@@ -588,18 +672,18 @@ fn license_and_readme_state_the_gpl_terms_and_independence() {
         "LICENSE is not version 3 of the GNU General Public License"
     );
 
-    let readme = text("README.md").to_lowercase();
+    let readme = text("README.md");
     assert!(
-        readme.contains("unofficial"),
-        "README disclaimer no longer calls Vespera unofficial"
+        readme.contains(INDEPENDENCE_DISCLAIMER),
+        "README.md no longer carries the exact independence disclaimer: {INDEPENDENCE_DISCLAIMER:?}"
     );
-    // The disclaimer reads "It is not part of, affiliated with, or endorsed by
-    // the Noctalia or Umbriel projects."; accept the compact "not affiliated"
-    // form too so rewording the sentence does not weaken the check.
-    assert!(
-        readme.contains("not affiliated") || readme.contains("not part of, affiliated with"),
-        "README disclaimer no longer denies affiliation"
-    );
+
+    // A project may be named as the thing Vespera configures or takes design
+    // cues from; it may not be presented as Vespera's owner, maintainer,
+    // endorser, or project home.
+    if let Some(claim) = independence_violation(&readme) {
+        panic!("README.md claims outside the independence disclaimer: {claim}");
+    }
 }
 
 #[test]

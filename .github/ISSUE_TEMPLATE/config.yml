@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/jensend6965/vespera/security/advisories/new
+    url: https://github.com/jensend6965/vespera-umbriel-gui-settings/security/advisories/new
     about: Report vulnerabilities privately, not in a public issue.

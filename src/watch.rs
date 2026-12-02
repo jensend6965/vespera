@@ -26,11 +26,17 @@ impl FileContents {
 #[derive(Debug)]
 pub struct ConfigWatch {
     baseline: BTreeMap<PathBuf, FileContents>,
+    /// The preferred user config to watch while a non-user root is selected, so
+    /// creating it raises the external-change banner. `after_write` keeps it.
+    preferred_user: Option<PathBuf>,
 }
 
 impl ConfigWatch {
-    pub fn new(config: &ConfigModel) -> Self {
+    pub fn new(config: &ConfigModel, preferred_user: Option<PathBuf>) -> Self {
         let mut paths = BTreeSet::from([config.root.clone(), routing::sidecar(&config.root)]);
+        if let Some(preferred) = &preferred_user {
+            paths.insert(preferred.clone());
+        }
         for file in &config.loaded {
             paths.insert(file.clone());
             let Ok(text) = fs::read_to_string(file) else {
@@ -65,7 +71,10 @@ impl ConfigWatch {
                 (path, contents)
             })
             .collect();
-        Self { baseline }
+        Self {
+            baseline,
+            preferred_user,
+        }
     }
 
     pub fn changes(&self) -> Vec<PathBuf> {
@@ -77,7 +86,7 @@ impl ConfigWatch {
     }
 
     pub fn after_write(&self, config: &ConfigModel, written: &[PathBuf]) -> Self {
-        let mut updated = Self::new(config);
+        let mut updated = Self::new(config, self.preferred_user.clone());
         for (path, contents) in &mut updated.baseline {
             let authored = written.iter().any(|written| {
                 path == written || fs::canonicalize(path).ok().as_deref() == Some(written.as_path())
@@ -123,7 +132,7 @@ mod tests {
             "[include.optional]\nfiles = [\"nested.toml\"]\n[appearance]\ncorner_radius = 8\n",
         )
         .unwrap();
-        let watch = ConfigWatch::new(&ConfigModel::load(&root));
+        let watch = ConfigWatch::new(&ConfigModel::load(&root), None);
         assert!(watch.changes().is_empty());
 
         let nested = home.join("nested.toml");
@@ -193,7 +202,7 @@ mod tests {
         let sidecar = routing::sidecar(&root);
         fs::write(&root, "[include]\nfiles = [\"appearance.toml\"]\n").unwrap();
         fs::write(&included, "[appearance]\ncorner_radius = 8\n").unwrap();
-        let watch = ConfigWatch::new(&ConfigModel::load(&root));
+        let watch = ConfigWatch::new(&ConfigModel::load(&root), None);
 
         fs::write(&root, "[include]\nfiles = [\"appearance.toml\"]\n# saved\n").unwrap();
         fs::write(&included, "[appearance]\ncorner_radius = 12\n").unwrap();

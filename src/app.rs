@@ -116,11 +116,25 @@ impl KeybindEditor {
     }
 }
 
+/// The packaged configuration offered for copying into the user config path.
+///
+/// Only the main file is copied; `notice` names includes that stay behind.
+#[derive(Clone)]
+struct CopyOffer {
+    source: PathBuf,
+    target: PathBuf,
+    notice: String,
+}
+
 struct State {
     binary: PathBuf,
     schema: SchemaDoc,
     schema_error: Option<String>,
     config: ConfigModel,
+    /// An explicit or environment selection is never promoted over.
+    config_pinned: bool,
+    /// How the selected root was discovered, for the Dashboard summary.
+    config_source: umbriel::ConfigSource,
     watch: ConfigWatch,
     external_changes: Vec<PathBuf>,
     routing: Routing,
@@ -165,7 +179,10 @@ struct State {
     editing_enabled: bool,
     config_missing: bool,
     config_missing_path: String,
+    /// A packaged selection that may be copied to the absent user config.
+    config_copy: Option<CopyOffer>,
     creating_config: bool,
+    copying_config: bool,
     edits: EditSession,
     status_message: String,
     error_message: String,
@@ -187,13 +204,23 @@ struct Snapshot {
     schema_line: String,
     schema_detail: String,
     config_line: String,
+    config_source_label: String,
+    config_includes_line: String,
+    #[cfg(test)]
     diagnostics_line: String,
-    mode_line: String,
+    blocking_count: i32,
+    warning_count: i32,
+    diagnostics_badge: i32,
+    live_line: String,
+    umbriel_installed_line: String,
+    metadata_line: String,
+    metadata_match: bool,
     query: String,
     advanced: bool,
     diag_count: i32,
     dirty: bool,
     pending_label: String,
+    pending_line: String,
     can_undo: bool,
     can_redo: bool,
     restart_needed: bool,
@@ -203,7 +230,12 @@ struct Snapshot {
     editing_enabled: bool,
     config_missing: bool,
     config_missing_path: String,
+    config_copy_offered: bool,
+    config_copy_source: String,
+    config_copy_target: String,
+    config_copy_notice: String,
     creating_config: bool,
+    copying_config: bool,
     rules: Vec<RuleItem>,
     rules_visible: bool,
     rule_summary: String,
@@ -309,7 +341,13 @@ impl App {
         advanced: bool,
     ) -> Self {
         let binary = umbriel::binary(binary);
-        let root = umbriel::discover_config(config);
+        let (root, config_source) = umbriel::discover_config_source(config);
+        let config_pinned = config_source.is_pinned();
+        tracing::info!(
+            root = %root.display(),
+            source = ?config_source,
+            "selected the configuration root"
+        );
 
         let (schema, schema_error) = match umbriel::schema(&binary) {
             Ok(schema) => (schema, None),
@@ -336,7 +374,7 @@ impl App {
             }
         };
         let config = ConfigModel::load(&root);
-        let watch = ConfigWatch::new(&config);
+        let watch = ConfigWatch::new(&config, preferred_user_config(config_pinned, &config.root));
         let (routing, routing_error) = match Routing::load(&root) {
             Ok(routing) => (routing, String::new()),
             Err(error) => (Routing::default(), error.to_string()),
@@ -348,6 +386,7 @@ impl App {
         } else {
             String::new()
         };
+        let config_copy = copy_offer(config_pinned, &config.root);
         let raw_path = Some(fs::canonicalize(&root).unwrap_or_else(|_| root.clone()));
         let raw_content = raw_path
             .as_ref()
@@ -406,6 +445,8 @@ impl App {
             schema,
             schema_error,
             config,
+            config_pinned,
+            config_source,
             watch,
             external_changes: Vec::new(),
             routing,
@@ -450,7 +491,9 @@ impl App {
             editing_enabled,
             config_missing,
             config_missing_path,
+            config_copy,
             creating_config: false,
+            copying_config: false,
             edits: EditSession::new(),
             status_message: if recovered_save.restored > 0 {
                 format!(
@@ -728,6 +771,14 @@ impl App {
         ui.on_set_enum(move |path, value| {
             if let Some(ui) = weak.upgrade() {
                 app.set_enum(&ui, path.as_str(), value.as_str());
+            }
+        });
+
+        let app = self.clone();
+        let weak = ui.as_weak();
+        ui.on_set_position(move |path, x, y| {
+            if let Some(ui) = weak.upgrade() {
+                app.set_position(&ui, path.as_str(), x.as_str(), y.as_str());
             }
         });
 
@@ -1044,6 +1095,17 @@ impl App {
 
         let app = self.clone();
         let weak = ui.as_weak();
+        ui.on_record_wheel(move |direction, alt, ctrl, shift, meta| {
+            let Some(direction) = WheelDirection::from_code(direction) else {
+                return;
+            };
+            if let Some(ui) = weak.upgrade() {
+                app.record_wheel(&ui, direction, alt, ctrl, shift, meta);
+            }
+        });
+
+        let app = self.clone();
+        let weak = ui.as_weak();
         ui.on_add_keybind(move |chord, action| {
             if let Some(ui) = weak.upgrade() {
                 app.add_keybind(&ui, chord.as_str(), action.as_str());
@@ -1192,13 +1254,18 @@ impl App {
                 app.create_config(&ui);
             }
         });
+
+        let app = self.clone();
+        let weak = ui.as_weak();
+        ui.on_copy_config(move || {
+            if let Some(ui) = weak.upgrade() {
+                app.copy_config(&ui);
+            }
+        });
     }
 
     fn reload(&self, ui: &AppWindow) {
-        let (binary, root) = {
-            let state = self.inner.borrow();
-            (state.binary.clone(), state.config.root.clone())
-        };
+        let binary = self.inner.borrow().binary.clone();
 
         {
             let mut state = self.inner.borrow_mut();
@@ -1222,8 +1289,12 @@ impl App {
             state.action_composer = None;
             state.keybind_editor = None;
             reset_keybind_navigation(&mut state);
+            let root = reload_root(&mut state);
             state.config = ConfigModel::load(&root);
-            state.watch = ConfigWatch::new(&state.config);
+            state.watch = ConfigWatch::new(
+                &state.config,
+                preferred_user_config(state.config_pinned, &state.config.root),
+            );
             state.external_changes.clear();
             state.route_drafts.clear();
             match Routing::load(&root) {
@@ -1234,6 +1305,7 @@ impl App {
                 Err(error) => state.routing_error = error.to_string(),
             }
             refresh_edit_state(&mut state);
+            state.config_copy = copy_offer(state.config_pinned, &state.config.root);
             reload_raw_buffer(&mut state);
             state.diagnostics = build_diagnostics(&state);
             state.error_message.clear();
@@ -2884,6 +2956,31 @@ impl App {
         }
     }
 
+    fn record_wheel(
+        &self,
+        ui: &AppWindow,
+        direction: WheelDirection,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+        meta: bool,
+    ) {
+        match chord_from_wheel(direction, alt, ctrl, shift, meta) {
+            Some(chord) => {
+                ui.set_new_keybind_chord(SharedString::from(chord.clone()));
+                ui.set_recording(false);
+                self.inner.borrow_mut().status_message = format!("Recorded {chord}");
+                self.render(ui);
+            }
+            // Umbriel rejects a wheel chord without a modifier, so keep
+            // recording and ask for one instead of staging a bare wheel.
+            None => {
+                self.inner.borrow_mut().status_message = "Hold a modifier and scroll.".to_string();
+                self.render(ui);
+            }
+        }
+    }
+
     fn add_keybind(&self, ui: &AppWindow, chord: &str, action: &str) {
         if self.inner.borrow().raw_dirty {
             self.set_error(
@@ -3211,7 +3308,15 @@ impl App {
             self.set_enum(ui, path, next);
             return;
         }
-        if option.values.is_empty() {
+        // `output_mode` is a live preset list, not a schema enum: the row model
+        // carries the advertised modes plus Umbriel's keywords, while the schema
+        // option has no values at all.
+        let choices = if option.format.as_deref() == Some("output_mode") {
+            self.row_enum_choices(path)
+        } else {
+            option.values.clone()
+        };
+        if choices.is_empty() {
             return;
         }
         let current = {
@@ -3230,16 +3335,34 @@ impl App {
         };
         let index = current
             .as_deref()
-            .and_then(|value| {
-                option
-                    .values
-                    .iter()
-                    .position(|candidate| candidate == value)
-            })
+            .and_then(|value| choices.iter().position(|candidate| candidate == value))
             .unwrap_or(0);
-        let count = option.values.len() as i32;
+        let count = choices.len() as i32;
         let next = (index as i32 + delta).rem_euclid(count) as usize;
-        self.set_option(ui, path, Some(Value::String(option.values[next].clone())));
+        self.set_option(ui, path, Some(Value::String(choices[next].clone())));
+    }
+
+    /// The values the rendered row offers. Only an `output_mode` row needs this
+    /// indirection; its choices are live modes that the schema cannot know.
+    fn row_enum_choices(&self, key: &str) -> Vec<String> {
+        for group_index in 0..self.groups_model.row_count() {
+            let Some(group) = self.groups_model.row_data(group_index) else {
+                continue;
+            };
+            for row_index in 0..group.rows.row_count() {
+                let Some(row) = group.rows.row_data(row_index) else {
+                    continue;
+                };
+                if row.key.as_str() == key && row.kind.as_str() == "enum" {
+                    return row
+                        .enum_values
+                        .iter()
+                        .map(|value| value.to_string())
+                        .collect();
+                }
+            }
+        }
+        Vec::new()
     }
 
     fn set_enum(&self, ui: &AppWindow, path: &str, value: &str) {
@@ -3256,7 +3379,11 @@ impl App {
             }
             return;
         }
-        if !option.values.iter().any(|candidate| candidate == value) {
+        // An `output_mode` list is a live preset set, not a schema enum, so a
+        // picked mode must be accepted even though `values` is empty.
+        if !option.values.iter().any(|candidate| candidate == value)
+            && option.format.as_deref() != Some("output_mode")
+        {
             return;
         }
         self.set_option(ui, path, Some(Value::String(value.to_string())));
@@ -3279,6 +3406,32 @@ impl App {
             Value::Float((value * 1000.0).round() / 1000.0)
         };
         self.set_option(ui, path, Some(value));
+    }
+
+    /// Stage Umbriel's `[x, y]` pair from the two Position fields.
+    ///
+    /// Both fields empty means automatic placement. Umbriel defines automatic
+    /// placement by the key's absence, not by an empty array, and an empty array
+    /// is ignored with a warning, so a configured pair is never overwritten with
+    /// one. Partial input stages nothing, so it cannot be saved.
+    fn set_position(&self, ui: &AppWindow, path: &str, x: &str, y: &str) {
+        match parse_position(x, y) {
+            Ok(Some([x, y])) => self.set_option(
+                ui,
+                path,
+                Some(Value::Array(vec![Value::Integer(x), Value::Integer(y)])),
+            ),
+            Ok(None) => {
+                let configured = self.inner.borrow().config.value_at(path).is_some();
+                if configured {
+                    self.set_error(
+                        ui,
+                        "This output has a configured position. Remove the position key in Raw TOML to restore automatic placement.".to_string(),
+                    );
+                }
+            }
+            Err(message) => self.set_error(ui, message),
+        }
     }
 
     fn set_text(&self, ui: &AppWindow, path: &str, text: &str) {
@@ -3683,28 +3836,33 @@ impl App {
 
     /// Create the missing user configuration from the Dashboard action.
     ///
-    /// Synchronous by design: creation is a single small file, so the button's
-    /// busy state is advisory only. Every path clears `creating_config`.
+    /// In packaged mode the card also offers a blank starter, which must target
+    /// the user path rather than the read-only packaged selection. Synchronous by
+    /// design: creation is a single small file, so the button's busy state is
+    /// advisory only. Every path clears `creating_config`.
     fn create_config(&self, ui: &AppWindow) {
         let (binary, root) = {
             let state = self.inner.borrow();
-            (state.binary.clone(), state.config.root.clone())
+            let root = state
+                .config_copy
+                .as_ref()
+                .map_or_else(|| state.config.root.clone(), |offer| offer.target.clone());
+            (state.binary.clone(), root)
         };
         if fs::symlink_metadata(&root).is_ok() {
-            // The file may have appeared while the first-run card was showing
-            // (another tool, a dotfiles sync, a second window). Reconcile with
-            // what is actually on disk so the card never contradicts the
-            // filesystem, while keeping the refusal message visible.
-            {
-                let mut state = self.inner.borrow_mut();
-                state.error_message = format!(
+            // The file may have appeared while the card was showing (another
+            // tool, a dotfiles sync, a second window). Reconcile with what is
+            // actually on disk so the card never contradicts the filesystem,
+            // then keep the refusal message visible.
+            self.inner.borrow_mut().config_copy = None;
+            self.reload(ui);
+            self.set_error(
+                ui,
+                format!(
                     "{} already exists. Vespera will not overwrite it.",
                     root.display()
-                );
-                state.status_message.clear();
-                reload_config_files(&mut state);
-            }
-            self.render(ui);
+                ),
+            );
             return;
         }
         if !config::is_user_config_path(&config::resolve_missing_path(&root)) {
@@ -3731,26 +3889,98 @@ impl App {
 
         match result {
             Ok(outcome) => {
-                let mut state = self.inner.borrow_mut();
-                reload_config_files(&mut state);
-                state.error_message.clear();
-                let path = shorten_path(&root);
-                state.status_message = if outcome.warnings > 0 {
-                    format!(
-                        "Created {path} · {} warning{}",
-                        outcome.warnings,
-                        if outcome.warnings == 1 { "" } else { "s" }
-                    )
-                } else {
-                    format!("Created {path}")
-                };
-                drop(state);
-                self.render(ui);
+                {
+                    let mut state = self.inner.borrow_mut();
+                    state.config.root = root.clone();
+                    state.config_copy = None;
+                    let path = shorten_path(&root);
+                    state.status_message =
+                        format!("Created {path}{}", create_warning_status(&outcome.warnings));
+                }
+                self.reload(ui);
             }
             Err(SaveError::Validation(diagnostics)) => {
                 self.set_error(ui, create_config_validation_message(&diagnostics, &root));
             }
             Err(SaveError::Message(message)) => self.set_error(ui, message),
+        }
+        ui.window().request_redraw();
+    }
+
+    /// Copy the packaged configuration into the absent user config.
+    ///
+    /// The bytes are published by `edit::create_config_from_bytes`, so the
+    /// validation gate, the no-clobber link, the `0644` mode, and the failure
+    /// cleanup are exactly the blank starter's. Synchronous like creation, so
+    /// `copying_config` is advisory only; every path clears it.
+    fn copy_config(&self, ui: &AppWindow) {
+        let (binary, offer) = {
+            let state = self.inner.borrow();
+            (state.binary.clone(), state.config_copy.clone())
+        };
+        let Some(offer) = offer else {
+            self.set_error(
+                ui,
+                "No packaged configuration is available to copy.".to_string(),
+            );
+            return;
+        };
+
+        {
+            let mut state = self.inner.borrow_mut();
+            state.copying_config = true;
+            state.error_message.clear();
+        }
+        self.render(ui);
+        ui.window().request_redraw();
+
+        let result = fs::read(&offer.source)
+            .map_err(|error| {
+                SaveError::Message(format!(
+                    "Could not read {}: {error}",
+                    offer.source.display()
+                ))
+            })
+            .and_then(|bytes| edit::create_config_from_bytes(&binary, &offer.target, &bytes));
+        self.inner.borrow_mut().copying_config = false;
+
+        match result {
+            Ok(outcome) => {
+                {
+                    let mut state = self.inner.borrow_mut();
+                    state.config.root = offer.target.clone();
+                    state.config_copy = None;
+                    let path = shorten_path(&offer.target);
+                    state.status_message = format!(
+                        "Copied the packaged configuration to {path}{}",
+                        create_warning_status(&outcome.warnings)
+                    );
+                }
+                self.reload(ui);
+            }
+            Err(error) => {
+                let appeared = fs::symlink_metadata(&offer.target).is_ok();
+                {
+                    let mut state = self.inner.borrow_mut();
+                    state.config_copy = if appeared {
+                        // The target appeared during the copy: drop the now
+                        // impossible offer and adopt the user file below.
+                        None
+                    } else {
+                        copy_offer(state.config_pinned, &state.config.root)
+                    };
+                }
+                if appeared {
+                    self.reload(ui);
+                }
+                let message = match error {
+                    SaveError::Validation(diagnostics) => {
+                        create_config_validation_message(&diagnostics, &offer.target)
+                    }
+                    SaveError::Message(message) => message,
+                };
+                self.set_error(ui, message);
+            }
         }
         ui.window().request_redraw();
     }
@@ -3795,11 +4025,19 @@ impl App {
         ui.set_schema_line(SharedString::from(snapshot.schema_line));
         ui.set_schema_detail(SharedString::from(snapshot.schema_detail));
         ui.set_config_line(SharedString::from(snapshot.config_line));
-        ui.set_diagnostics_line(SharedString::from(snapshot.diagnostics_line));
-        ui.set_mode_line(SharedString::from(snapshot.mode_line));
+        ui.set_config_source_label(SharedString::from(snapshot.config_source_label));
+        ui.set_config_includes_line(SharedString::from(snapshot.config_includes_line));
+        ui.set_blocking_count(snapshot.blocking_count);
+        ui.set_warning_count(snapshot.warning_count);
+        ui.set_diagnostics_badge(snapshot.diagnostics_badge);
+        ui.set_live_line(SharedString::from(snapshot.live_line));
+        ui.set_umbriel_installed_line(SharedString::from(snapshot.umbriel_installed_line));
+        ui.set_metadata_line(SharedString::from(snapshot.metadata_line));
+        ui.set_metadata_match(snapshot.metadata_match);
         ui.set_diag_count(snapshot.diag_count);
         ui.set_dirty(snapshot.dirty);
         ui.set_pending_label(SharedString::from(snapshot.pending_label));
+        ui.set_pending_line(SharedString::from(snapshot.pending_line));
         ui.set_can_undo(snapshot.can_undo);
         ui.set_can_redo(snapshot.can_redo);
         ui.set_restart_needed(snapshot.restart_needed);
@@ -3809,7 +4047,12 @@ impl App {
         ui.set_editing_enabled(snapshot.editing_enabled);
         ui.set_config_missing(snapshot.config_missing);
         ui.set_config_missing_path(SharedString::from(snapshot.config_missing_path));
+        ui.set_config_copy_offered(snapshot.config_copy_offered);
+        ui.set_config_copy_source(SharedString::from(snapshot.config_copy_source));
+        ui.set_config_copy_target(SharedString::from(snapshot.config_copy_target));
+        ui.set_config_copy_notice(SharedString::from(snapshot.config_copy_notice));
         ui.set_creating_config(snapshot.creating_config);
+        ui.set_copying_config(snapshot.copying_config);
         ui.set_rules(ModelRc::new(VecModel::from(snapshot.rules)));
         ui.set_rules_visible(snapshot.rules_visible);
         ui.set_rule_summary(SharedString::from(snapshot.rule_summary));
@@ -4226,12 +4469,19 @@ impl App {
             theme.get_gap_list(),
         );
         let leaf_count = state.schema.leaf_count();
-        let error_count = state
+        // Only `"warning"` is non-blocking for the write gate, so every other
+        // severity counts as an error here.
+        let is_warning = |severity: &str| severity == "warning";
+        let blocking_count = state
             .diagnostics
             .iter()
-            .filter(|item| item.severity.as_str() == "error")
+            .filter(|item| !is_warning(item.severity.as_str()))
             .count();
-        let warning_count = state.diagnostics.len().saturating_sub(error_count);
+        let warning_count = state
+            .diagnostics
+            .iter()
+            .filter(|item| is_warning(item.severity.as_str()))
+            .count();
         let version_line = state.version.clone();
         let app_version = env!("CARGO_PKG_VERSION").to_string();
         let app_license = env!("CARGO_PKG_LICENSE").to_string();
@@ -4254,13 +4504,21 @@ impl App {
             ("schema unavailable".to_string(), String::new())
         };
         let config_line = shorten_path(&state.config.root);
+        let config_source_label = config_source_label(state.config_source).to_string();
+        let config_includes_line = includes_line(&state.config);
+        let pending_line = pending_line(&state.edits);
+        #[cfg(test)]
         let diagnostics_line = format!(
             "{} error{}, {} warning{}",
-            error_count,
-            if error_count == 1 { "" } else { "s" },
+            blocking_count,
+            if blocking_count == 1 { "" } else { "s" },
             warning_count,
             if warning_count == 1 { "" } else { "s" }
         );
+        let live_line = live_line(&state);
+        let umbriel_installed_line = installed_line(&state.schema);
+        let metadata_line = pinned_metadata_line();
+        let metadata_match = metadata_matches(&state.schema);
         let status_left = if !state.status_message.is_empty() {
             state.status_message.clone()
         } else if state.schema_error.is_some() {
@@ -4268,10 +4526,6 @@ impl App {
         } else {
             String::new()
         };
-        let mode_line =
-            "Changes preview live through Umbriel's runtime overrides. Save config writes \
-            them to the owning config file with toml_edit, validates first, and keeps a backup."
-                .to_string();
         let raw_files = build_raw_files(&state);
         let routes = build_route_items(&state);
         let raw_path_label = state
@@ -4281,6 +4535,18 @@ impl App {
             .unwrap_or_else(|| shorten_path(&state.config.root));
         let raw_editable = state.editing_enabled && !state.edits.is_dirty();
         let raw_jump_line = raw_line_info(&state.raw_content, state.raw_jump_offset).2;
+        let (config_copy_offered, config_copy_source, config_copy_target, config_copy_notice) =
+            state.config_copy.as_ref().map_or_else(
+                || (false, String::new(), String::new(), String::new()),
+                |offer| {
+                    (
+                        true,
+                        shorten_path(&offer.source),
+                        shorten_path(&offer.target),
+                        offer.notice.clone(),
+                    )
+                },
+            );
 
         Snapshot {
             sections,
@@ -4297,13 +4563,23 @@ impl App {
             schema_line,
             schema_detail,
             config_line,
+            config_source_label,
+            config_includes_line,
+            #[cfg(test)]
             diagnostics_line,
-            mode_line,
+            blocking_count: blocking_count as i32,
+            warning_count: warning_count as i32,
+            diagnostics_badge: blocking_count as i32,
+            live_line,
+            umbriel_installed_line,
+            metadata_line,
+            metadata_match,
             query: state.query.clone(),
             advanced: state.show_advanced,
             diag_count: state.diagnostics.len() as i32,
             dirty,
             pending_label,
+            pending_line,
             can_undo,
             can_redo,
             restart_needed,
@@ -4327,7 +4603,12 @@ impl App {
             editing_enabled: state.editing_enabled,
             config_missing: state.config_missing,
             config_missing_path: state.config_missing_path.clone(),
+            config_copy_offered,
+            config_copy_source,
+            config_copy_target,
+            config_copy_notice,
             creating_config: state.creating_config,
+            copying_config: state.copying_config,
             rules,
             rules_visible,
             rule_summary,
@@ -4395,6 +4676,11 @@ impl App {
                     path: SharedString::from(file.relative.as_str()),
                     status: SharedString::from(file.status.as_str()),
                     summary: SharedString::from(file.summary.as_str()),
+                    impact: SharedString::from(if file.loaded {
+                        file_impact(&state.routing, file.relative.as_str())
+                    } else {
+                        String::new()
+                    }),
                     loaded: file.loaded,
                     ignored: file.ignored,
                     loadable: file.loadable,
@@ -4908,6 +5194,14 @@ fn build_output_rows(state: &State) -> (Vec<SettingGroup>, usize) {
     let mut matched = 0;
 
     for name in names {
+        // Modes the live output advertises, if any; only then does `mode` become
+        // a dropdown of the accepted strings instead of a free-text field.
+        let live_modes = state
+            .live_outputs
+            .iter()
+            .find(|output| output.name == name)
+            .map(|output| output.modes.as_slice())
+            .filter(|modes| !modes.is_empty());
         for option in state.schema.leaves() {
             if option.section() != "output" {
                 continue;
@@ -4923,8 +5217,19 @@ fn build_output_rows(state: &State) -> (Vec<SettingGroup>, usize) {
                 grouped.push((name.clone(), Vec::new()));
             }
             if let Some((_, rows)) = grouped.last_mut()
-                && let Some(row) = gated_row_for_key(state, option, &key, &name)
+                && let Some(mut row) = gated_row_for_key(state, option, &key, &name)
             {
+                if option.format.as_deref() == Some("output_mode")
+                    && let Some(modes) = live_modes
+                {
+                    let choices: Vec<SharedString> = umbriel::output_mode_choices(modes)
+                        .into_iter()
+                        .map(SharedString::from)
+                        .collect();
+                    row.kind = SharedString::from("enum");
+                    row.enum_count = choices.len() as i32;
+                    row.enum_values = ModelRc::new(VecModel::from(choices));
+                }
                 rows.push(row);
                 matched += 1;
             }
@@ -6209,6 +6514,61 @@ fn chord_from_event(text: &str, alt: bool, ctrl: bool, shift: bool, meta: bool) 
     ChordResult::Chord(parts.join("+"))
 }
 
+#[derive(Clone, Copy)]
+enum WheelDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl WheelDirection {
+    /// Decode the UI scroll callback: 0 = Up, 1 = Down, 2 = Left, 3 = Right.
+    fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Up),
+            1 => Some(Self::Down),
+            2 => Some(Self::Left),
+            3 => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+/// Build a wheel chord. Umbriel rejects a bare wheel binding, so no modifier
+/// yields `None`; modifier names and order match `chord_from_event`.
+fn chord_from_wheel(
+    direction: WheelDirection,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    meta: bool,
+) -> Option<String> {
+    if !(alt || ctrl || shift || meta) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if meta {
+        parts.push("Mod");
+    }
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    parts.push(match direction {
+        WheelDirection::Up => "WheelUp",
+        WheelDirection::Down => "WheelDown",
+        WheelDirection::Left => "WheelLeft",
+        WheelDirection::Right => "WheelRight",
+    });
+    Some(parts.join("+"))
+}
+
 /// Normalize a chord for duplicate detection the way Umbriel parses keybinds:
 /// modifier aliases fold, keysyms lowercase, and the `submap[NAME]` layer is
 /// stripped.
@@ -7180,6 +7540,43 @@ fn is_output_workspaces(option: &OptionDef) -> bool {
     option.path == "output.<name>.workspaces"
 }
 
+/// `output.<name>.position` is Umbriel's `[x, y]` pair: exactly two integers,
+/// or absent for automatic placement, so it gets a dedicated two-field editor.
+fn is_output_position(option: &OptionDef) -> bool {
+    option.path == "output.<name>.position"
+}
+
+/// Parse the two Position fields into Umbriel's `[x, y]` pair.
+///
+/// Both fields empty means automatic placement. Exactly one empty field, a
+/// non-integer, or a value outside Umbriel's ±100000 range is an error naming
+/// the offending field, so partial input can never stage a save.
+pub(crate) fn parse_position(x: &str, y: &str) -> Result<Option<[i64; 2]>, String> {
+    let x = x.trim();
+    let y = y.trim();
+    if x.is_empty() && y.is_empty() {
+        return Ok(None);
+    }
+    if x.is_empty() || y.is_empty() {
+        return Err("Position needs both X and Y".to_string());
+    }
+    let parse = |value: &str, field: char| {
+        value
+            .parse::<i64>()
+            .map_err(|_| format!("Position {field} must be an integer."))
+            .and_then(|number| {
+                if (-100000..=100000).contains(&number) {
+                    Ok(number)
+                } else {
+                    Err(format!(
+                        "Position {field} must be within -100000 to 100000."
+                    ))
+                }
+            })
+    };
+    Ok(Some([parse(x, 'X')?, parse(y, 'Y')?]))
+}
+
 fn workspace_model_labels() -> [&'static str; 3] {
     ["Dynamic", "Fixed count", "Named list"]
 }
@@ -7297,6 +7694,9 @@ fn output_min_workspaces_set(state: &State, key: &str) -> bool {
 fn row_kind(option: &OptionDef, value: Option<&Value>) -> &'static str {
     if is_output_workspaces(option) {
         return "workspace-model";
+    }
+    if is_output_position(option) {
+        return "position";
     }
     if option.type_name == "float_or_table" && value.is_some_and(Value::is_table) {
         return "text";
@@ -7809,6 +8209,107 @@ fn is_hex_color(text: &str) -> bool {
     (hex.len() == 6 || hex.len() == 8) && hex.chars().all(|character| character.is_ascii_hexdigit())
 }
 
+/// Re-resolve discovery before a reload, so a user config created after startup
+/// can take over a packaged selection.
+///
+/// Promotion is one-way: a pinned selection never moves, and a user-owned root
+/// that disappeared keeps its path so the first-run card can offer creation
+/// instead of falling back to a packaged config. The adopted path must be an
+/// existing user file that differs from the current root, so a reload can never
+/// turn a writable config into a read-only one.
+fn reload_root(state: &mut State) -> PathBuf {
+    let current = state.config.root.clone();
+    if state.config_pinned || config::is_user_config_path(&current) {
+        return current;
+    }
+    let (resolved, source) = umbriel::discover_config_source(None);
+    if resolved != current && resolved.is_file() && config::is_user_config_path(&resolved) {
+        tracing::info!(
+            root = %resolved.display(),
+            source = ?source,
+            "switched the configuration root"
+        );
+        state.config_source = umbriel::ConfigSource::User;
+        state.status_message = format!("Using {}", shorten_path(&resolved));
+        resolved
+    } else {
+        current
+    }
+}
+
+/// The copy offer for an existing, unpinned, non-user selection.
+///
+/// Discovery yields such a root only for a packaged config: `Explicit` and
+/// `Environment` selections are pinned, and an existing user root is writable.
+/// Deriving the offer from those facts keeps it correct after a reload promotes
+/// the packaged root, without storing a source classification that can go stale.
+fn copy_offer(config_pinned: bool, root: &Path) -> Option<CopyOffer> {
+    let target = umbriel::user_config_path()?;
+    // The writer resolves the same way, so an offer is never made for a target
+    // a symlinked parent smuggles outside the user roots.
+    if config_pinned
+        || !root.is_file()
+        || config::is_user_config_path(root)
+        || fs::symlink_metadata(&target).is_ok()
+        || !config::is_user_config_path(&config::resolve_missing_path(&target))
+    {
+        return None;
+    }
+    Some(CopyOffer {
+        source: root.to_path_buf(),
+        target,
+        notice: copy_include_notice(root),
+    })
+}
+
+/// Name the includes a copy leaves behind.
+///
+/// Reading is a display concern here, so unreadable or invalid TOML leaves the
+/// notice empty instead of failing the offer. The copy itself still writes the
+/// packaged bytes verbatim, include lines included.
+fn copy_include_notice(path: &Path) -> String {
+    let Ok(text) = fs::read_to_string(path) else {
+        return String::new();
+    };
+    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+        return String::new();
+    };
+    let include = document.get("include");
+    let files = include.and_then(|item| item.get("files"));
+    let optional = include
+        .and_then(|item| item.get("optional"))
+        .and_then(|item| item.get("files"));
+    let mut entries = Vec::new();
+    for item in [files, optional].into_iter().flatten() {
+        if let Some(array) = item.as_array() {
+            entries.extend(
+                array
+                    .iter()
+                    .filter_map(|value| value.as_str())
+                    .map(str::to_string),
+            );
+        }
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Only the main file is copied; this configuration includes {}.",
+        entries.join(", ")
+    )
+}
+
+/// The preferred user config to watch while the selected root is not user-owned.
+///
+/// Discovery prefers an existing user file, so one created after startup stays
+/// invisible until a Refresh re-runs discovery; watching the missing path raises
+/// the external-change banner instead. A pinned selection is not watched.
+fn preferred_user_config(config_pinned: bool, root: &Path) -> Option<PathBuf> {
+    (!config_pinned && !config::is_user_config_path(root))
+        .then(umbriel::user_config_path)
+        .flatten()
+}
+
 fn config_exists_and_is_user(config: &ConfigModel) -> bool {
     config.root.exists() && config::is_user_config_path(&config.root)
 }
@@ -7826,21 +8327,6 @@ fn refresh_edit_state(state: &mut State) {
     } else {
         String::new()
     };
-}
-
-/// Reload the main config model and every view derived from the files on disk.
-///
-/// Used when a config file appears under Vespera (a created file or a refused
-/// creation) so the Dashboard, raw editor, and diagnostics never describe a
-/// stale filesystem. The caller owns `error_message` and `status_message`.
-fn reload_config_files(state: &mut State) {
-    let root = state.config.root.clone();
-    state.config = ConfigModel::load(&root);
-    state.watch = ConfigWatch::new(&state.config);
-    state.external_changes.clear();
-    refresh_edit_state(state);
-    reload_raw_buffer(state);
-    state.diagnostics = build_diagnostics(state);
 }
 
 fn color_swatch(option: &OptionDef, value: Option<&Value>) -> slint::Color {
@@ -8145,7 +8631,7 @@ fn build_diagnostics(state: &State) -> Vec<DiagItem> {
     if state.config.root.exists() {
         match umbriel::validate(&state.binary, Some(&state.config.root)) {
             Ok(report) => {
-                if !report.valid && report.diagnostics.is_empty() {
+                if edit::blocking_diagnostics(&report).is_some_and(|blocking| blocking.is_empty()) {
                     diagnostics.push(diag(
                         "error",
                         "umbriel config validate reported an invalid configuration without diagnostics."
@@ -8219,6 +8705,22 @@ fn location_string(file: Option<&str>, line: Option<u64>, column: Option<u64>) -
     }
 }
 
+/// Summarize creation warnings for the status line.
+///
+/// Naming the first diagnostic tells the user what Umbriel reported instead of
+/// only how many warnings it counted.
+fn create_warning_status(warnings: &[String]) -> String {
+    match warnings.split_first() {
+        Some((first, rest)) => format!(
+            " · {} warning{}: {}",
+            warnings.len(),
+            if rest.is_empty() { "" } else { "s" },
+            truncate(first, 120)
+        ),
+        None => String::new(),
+    }
+}
+
 fn create_config_validation_message(diagnostics: &[umbriel::Diagnostic], root: &Path) -> String {
     let path = shorten_path(root);
     match diagnostics.first() {
@@ -8261,6 +8763,115 @@ fn format_float(value: f64) -> String {
         text.pop();
     }
     text
+}
+
+fn config_source_label(source: umbriel::ConfigSource) -> &'static str {
+    match source {
+        umbriel::ConfigSource::Explicit => "explicit",
+        umbriel::ConfigSource::Environment => "environment",
+        umbriel::ConfigSource::User => "user (auto-selected)",
+        umbriel::ConfigSource::Packaged => "packaged",
+        umbriel::ConfigSource::MissingUser => "missing user",
+    }
+}
+
+fn includes_line(config: &ConfigModel) -> String {
+    let loaded = config.loaded.len().saturating_sub(1);
+    let missing = config.missing_optional_includes.len();
+    if loaded == 0 && missing == 0 {
+        return "No includes".to_string();
+    }
+    let mut parts = Vec::new();
+    if loaded > 0 {
+        parts.push(format!("{loaded} loaded"));
+    }
+    if missing > 0 {
+        parts.push(format!("{missing} optional missing"));
+    }
+    parts.join(" · ")
+}
+
+fn pending_line(edits: &EditSession) -> String {
+    let count = edits.len();
+    if count == 0 {
+        return "No pending changes".to_string();
+    }
+    let restart = edits
+        .pending()
+        .keys()
+        .filter(|path| edit::restart_required(path))
+        .count();
+    let mut line = format!("{count} edit{}", if count == 1 { "" } else { "s" });
+    if restart > 0 {
+        line.push_str(&format!(
+            " · {restart} need{} restart",
+            if restart == 1 { "s" } else { "" }
+        ));
+    }
+    line
+}
+
+fn live_line(state: &State) -> String {
+    [
+        (state.live_outputs.len(), "output"),
+        (state.live_workspaces.len(), "workspace"),
+        (state.live_windows.len(), "window"),
+        (state.live_layers.len(), "layer"),
+    ]
+    .iter()
+    .map(|(count, noun)| format!("{count} {noun}{}", if *count == 1 { "" } else { "s" }))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn short_revision(revision: &str) -> &str {
+    &revision[..revision.len().min(8)]
+}
+
+fn installed_line(schema: &SchemaDoc) -> String {
+    let Some(revision) = schema
+        .revision
+        .as_deref()
+        .filter(|revision| !revision.is_empty())
+    else {
+        return String::new();
+    };
+    if schema.version.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{} · installed {}",
+        schema.version,
+        short_revision(revision)
+    )
+}
+
+fn pinned_metadata_line() -> String {
+    let revision = metadata::generated_revision();
+    if revision.is_empty() {
+        return String::new();
+    }
+    let date = metadata::generated_commit_date();
+    if date.is_empty() {
+        format!("pinned {}", short_revision(revision))
+    } else {
+        format!("pinned {} · {date}", short_revision(revision))
+    }
+}
+
+fn metadata_matches(schema: &SchemaDoc) -> bool {
+    schema
+        .revision
+        .as_deref()
+        .is_some_and(|revision| !revision.is_empty() && revision == metadata::generated_revision())
+}
+
+fn file_impact(routing: &Routing, relative: &str) -> String {
+    match routing.section_count(relative) {
+        0 => String::new(),
+        1 => "1 section".to_string(),
+        count => format!("{count} sections"),
+    }
 }
 
 fn compact_version(version: &str) -> String {
@@ -8371,8 +8982,10 @@ mod tests {
             binary: std::path::PathBuf::new(),
             schema: serde_json::from_str(KEYBIND_TEST_SCHEMA).expect("test schema"),
             schema_error: None,
-            watch: crate::watch::ConfigWatch::new(&config),
+            watch: crate::watch::ConfigWatch::new(&config, None),
             config,
+            config_pinned: false,
+            config_source: crate::umbriel::ConfigSource::User,
             external_changes: Vec::new(),
             routing: crate::routing::Routing::default(),
             routing_error: String::new(),
@@ -8416,7 +9029,9 @@ mod tests {
             editing_enabled: true,
             config_missing: false,
             config_missing_path: String::new(),
+            config_copy: None,
             creating_config: false,
+            copying_config: false,
             edits: crate::edit::EditSession::new(),
             status_message: String::new(),
             error_message: String::new(),
@@ -9489,6 +10104,7 @@ mod tests {
             model: "VG30VQL1A".to_string(),
             serial: "MBLMDW017927".to_string(),
             config_name: Some("ASUSTek COMPUTER INC VG30VQL1A MBLMDW017927".to_string()),
+            modes: Vec::new(),
         }];
         let hdmi = crate::umbriel::WindowInfo {
             output: "HDMI-A-1".to_string(),
@@ -9560,6 +10176,7 @@ mod tests {
             model: "0x6693".to_string(),
             serial: String::new(),
             config_name: None,
+            modes: Vec::new(),
         };
         // Missing fields render as `Unknown`, matching Umbriel's identity helper.
         assert_eq!(
@@ -9816,28 +10433,50 @@ is_maximized_to_edges = true"#,
     #[test]
     fn normalize_chord_is_case_insensitive_for_keys_and_modifiers() {
         // Umbriel parses keysyms with XKB_KEYSYM_CASE_INSENSITIVE and stores the
-        // lowered keysym, so `K` and `k` are the same binding.
+        // lowered keysym, so `K` and `k` are the same binding. Pin the exact
+        // normalized forms: comparing two parser calls would also pass if the
+        // parser silently invalidated every chord.
         assert_eq!(
-            normalize_chord("Super+K", "Super"),
-            normalize_chord("Super+k", "Super")
+            normalize_chord("Super+K", "Super").as_deref(),
+            Some("super+k")
         );
         assert_eq!(
-            normalize_chord("Mod+K", "Super"),
-            normalize_chord("Mod+k", "Super")
+            normalize_chord("Super+k", "Super").as_deref(),
+            Some("super+k")
+        );
+        assert_eq!(
+            normalize_chord("Mod+K", "Super").as_deref(),
+            Some("super+k")
+        );
+        assert_eq!(
+            normalize_chord("Mod+k", "Super").as_deref(),
+            Some("super+k")
         );
         // Wheel and mouse names are lowered upstream too.
         assert_eq!(
-            normalize_chord("Super+WheelUp", "Super"),
-            normalize_chord("Super+wheelup", "Super")
+            normalize_chord("Super+WheelUp", "Super").as_deref(),
+            Some("super+wheelup")
+        );
+        assert_eq!(
+            normalize_chord("Super+wheelup", "Super").as_deref(),
+            Some("super+wheelup")
         );
         // Modifier names are case-insensitive aliases.
         assert_eq!(
-            normalize_chord("super+K", "Super"),
-            normalize_chord("Super+K", "Super")
+            normalize_chord("super+K", "Super").as_deref(),
+            Some("super+k")
         );
         assert_eq!(
-            normalize_chord("SHIFT+MOD+K", "Super"),
-            normalize_chord("Mod+Shift+K", "Super")
+            normalize_chord("Super+K", "Super").as_deref(),
+            Some("super+k")
+        );
+        assert_eq!(
+            normalize_chord("SHIFT+MOD+K", "Super").as_deref(),
+            Some("shift+super+k")
+        );
+        assert_eq!(
+            normalize_chord("Mod+Shift+K", "Super").as_deref(),
+            Some("shift+super+k")
         );
     }
 
@@ -10172,7 +10811,7 @@ name = ""
     }
 
     #[test]
-    fn pre_save_revalidation_skips_structural_and_inventory_paths() {
+    fn pre_save_revalidation_skips_structural_inventory_and_restart_paths() {
         for path in [
             "output.DP-1.workspaces",
             "output.DP-1.min_workspaces",
@@ -10188,6 +10827,14 @@ name = ""
             "keybind_rename::Super+T::Super+Y",
             "keybind_table::keybinds.\"Super+T\"",
             "keybinds.\"Super+T\".repeat",
+            // Restart-required keys must never create a live override, at save
+            // time or anywhere else.
+            "general.autostart",
+            "general.xwayland",
+            "general.xwayland_native_resolution",
+            "general.xwayland_xsettings",
+            "drm.ignored_devices",
+            "drm.ignored_pci_addresses",
         ] {
             assert!(!super::is_pre_save_revalidated(path), "{path}");
         }
@@ -10304,6 +10951,83 @@ name = ""
         let row =
             super::row_for_key_labeled(&state, &option, "output.DP-1.workspaces", "DP-1", None);
         assert_eq!(row.description.as_str(), expected);
+    }
+
+    fn position_option() -> super::OptionDef {
+        super::OptionDef {
+            path: "output.<name>.position".to_string(),
+            type_name: "int_array".to_string(),
+            values: Vec::new(),
+            min: Some(-100000.0),
+            max: Some(100000.0),
+            format: None,
+            default: None,
+        }
+    }
+
+    #[test]
+    fn parse_position_accepts_two_integers() {
+        assert_eq!(super::parse_position("10", "-20"), Ok(Some([10, -20])));
+        assert_eq!(
+            super::parse_position("-100000", "100000"),
+            Ok(Some([-100000, 100000]))
+        );
+    }
+
+    #[test]
+    fn parse_position_treats_both_empty_as_automatic() {
+        assert_eq!(super::parse_position("", ""), Ok(None));
+        // Whitespace-only counts as empty, so an untouched row writes nothing.
+        assert_eq!(super::parse_position(" ", "\t"), Ok(None));
+    }
+
+    #[test]
+    fn parse_position_rejects_partial_input() {
+        for (x, y) in [("10", ""), ("", "-20")] {
+            let error = super::parse_position(x, y).expect_err("partial input must fail");
+            assert!(
+                error.contains('X') && error.contains('Y'),
+                "{x:?}/{y:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_position_rejects_non_integers() {
+        for (x, y, field) in [
+            ("10.5", "0", 'X'),
+            ("abc", "0", 'X'),
+            ("1e3", "0", 'X'),
+            ("0", "abc", 'Y'),
+        ] {
+            let error = super::parse_position(x, y).expect_err("non-integers must fail");
+            assert!(
+                error.contains(field),
+                "{x:?}/{y:?} must name {field}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_position_rejects_out_of_range() {
+        for (x, y) in [("100001", "0"), ("0", "-100001")] {
+            let error = super::parse_position(x, y).expect_err("out of range must fail");
+            assert!(
+                error.contains("100000"),
+                "{x:?}/{y:?} must name the range: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_position_row_uses_the_position_editor() {
+        let option = position_option();
+        for config in ["[output.DP-1]\nposition = [10, -20]\n", "[output.DP-1]\n"] {
+            let state = keybind_state(config);
+            let row =
+                super::row_for_key_labeled(&state, &option, "output.DP-1.position", "DP-1", None);
+            assert_eq!(row.kind.as_str(), "position", "{config:?}");
+        }
     }
 
     #[test]
@@ -11622,5 +12346,216 @@ name = ""
         assert_eq!(super::raw_line_info(content, Some(2)).2, 1);
         assert_eq!(super::raw_line_info(content, Some(3)).2, 2);
         assert_eq!(super::raw_line_info("é", Some(1)).2, 1);
+    }
+
+    #[test]
+    fn create_warning_status_summarizes_and_truncates_warnings() {
+        assert_eq!(
+            super::create_warning_status(&[]),
+            "",
+            "a warning-free creation must not add a status suffix"
+        );
+        assert_eq!(
+            super::create_warning_status(&["include not found".to_string()]),
+            " · 1 warning: include not found",
+            "one warning must be counted and named"
+        );
+        assert_eq!(
+            super::create_warning_status(&["first".to_string(), "second".to_string()]),
+            " · 2 warnings: first",
+            "several warnings must pluralize and name the first"
+        );
+
+        let long = "x".repeat(130);
+        assert_eq!(
+            super::create_warning_status(&[long]),
+            format!(" · 1 warning: {}…", "x".repeat(120)),
+            "a long warning must be truncated to 120 characters plus an ellipsis"
+        );
+        assert!(
+            !super::create_warning_status(&["y".repeat(120)]).contains('…'),
+            "a message exactly at the limit must not gain an ellipsis"
+        );
+
+        let multibyte = "é".repeat(130);
+        assert_eq!(
+            super::create_warning_status(&[multibyte]),
+            format!(" · 1 warning: {}…", "é".repeat(120)),
+            "multibyte text must truncate on a character boundary without panicking"
+        );
+    }
+
+    #[test]
+    fn dashboard_totals_treat_every_non_warning_severity_as_an_error() {
+        static PLATFORM: std::sync::Once = std::sync::Once::new();
+        PLATFORM.call_once(i_slint_backend_testing::init_no_event_loop);
+
+        let report = crate::umbriel::ValidateReport {
+            valid: false,
+            diagnostics: vec![
+                crate::umbriel::Diagnostic {
+                    severity: "fatal".to_string(),
+                    message: "future severity".to_string(),
+                    file: None,
+                    line: None,
+                    column: None,
+                },
+                crate::umbriel::Diagnostic {
+                    severity: "warning".to_string(),
+                    message: "unused option".to_string(),
+                    file: None,
+                    line: None,
+                    column: None,
+                },
+            ],
+        };
+        let blocking = crate::edit::blocking_diagnostics(&report)
+            .expect("only a report with no blocking rows may pass the write gate");
+        assert_eq!(
+            blocking.len(),
+            1,
+            "the fatal row must block and the warning must not: {blocking:?}"
+        );
+
+        let mut state = keybind_state("");
+        state.current_section = "dashboard".to_string();
+        state.diagnostics = report
+            .diagnostics
+            .iter()
+            .map(|issue| {
+                super::diag(
+                    &issue.severity,
+                    issue.message.clone(),
+                    String::new(),
+                    String::new(),
+                    0,
+                )
+            })
+            .collect();
+        let app = super::App {
+            inner: std::rc::Rc::new(std::cell::RefCell::new(state)),
+            groups_model: std::rc::Rc::new(slint::VecModel::default()),
+            action_args_model: std::rc::Rc::new(slint::VecModel::default()),
+            raw_highlight: std::rc::Rc::new(std::cell::RefCell::new(
+                super::RawHighlightCache::default(),
+            )),
+        };
+        let ui = super::AppWindow::new().expect("AppWindow");
+
+        let snapshot = app.snapshot(&ui);
+
+        assert_eq!(
+            snapshot.diagnostics_line, "1 error, 1 warning",
+            "the dashboard must count the fatal row as an error, matching what blocks a save: {:?}",
+            snapshot.diagnostics_line
+        );
+        assert_eq!(
+            snapshot.diagnostics_line,
+            format!(
+                "{} error{}, {} warning{}",
+                blocking.len(),
+                if blocking.len() == 1 { "" } else { "s" },
+                report.diagnostics.len() - blocking.len(),
+                if report.diagnostics.len() - blocking.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            "the dashboard totals must agree with the write gate: {report:?}"
+        );
+    }
+
+    // Wheel-chord recording. `chord_from_wheel` and `WheelDirection` do not
+    // exist yet, so this block is the intended red state; the implementation
+    // lane adds them without changing these assertions.
+
+    #[test]
+    fn chord_from_wheel_maps_every_direction() {
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Up, false, false, false, true),
+            Some("Mod+WheelUp".to_string())
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Down, false, false, false, true),
+            Some("Mod+WheelDown".to_string())
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Left, false, false, false, true),
+            Some("Mod+WheelLeft".to_string())
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Right, false, false, false, true),
+            Some("Mod+WheelRight".to_string())
+        );
+    }
+
+    #[test]
+    fn chord_from_wheel_orders_modifiers_like_keyboard_chords() {
+        // `chord_from_event` emits Mod, Ctrl, Alt, Shift in that order; wheel
+        // chords must not drift from it.
+        let keyboard = match super::chord_from_event("e", true, true, true, true) {
+            super::ChordResult::Chord(chord) => chord,
+            other => panic!("expected a chord, got {other:?}"),
+        };
+        let modifiers = keyboard
+            .strip_suffix('E')
+            .expect("keyboard chord ends with its key");
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Down, true, true, true, true),
+            Some("Mod+Ctrl+Alt+Shift+WheelDown".to_string())
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Down, true, true, true, true),
+            Some(format!("{modifiers}WheelDown"))
+        );
+    }
+
+    #[test]
+    fn chord_from_wheel_requires_a_modifier() {
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Up, false, false, false, false),
+            None
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Down, false, false, false, false),
+            None
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Left, false, false, false, false),
+            None
+        );
+        assert_eq!(
+            super::chord_from_wheel(super::WheelDirection::Right, false, false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn chord_from_wheel_normalizes_for_conflict_detection() {
+        // A recorded wheel chord reaches conflict detection through the same
+        // parser as a keyboard chord, so it must normalize like one.
+        for (direction, expected) in [
+            (super::WheelDirection::Up, "super+wheelup"),
+            (super::WheelDirection::Down, "super+wheeldown"),
+            (super::WheelDirection::Left, "super+wheelleft"),
+            (super::WheelDirection::Right, "super+wheelright"),
+        ] {
+            let chord =
+                super::chord_from_wheel(direction, false, false, false, true).expect("wheel chord");
+            assert_eq!(normalize_chord(&chord, "Super").as_deref(), Some(expected));
+        }
+        let chord = super::chord_from_wheel(super::WheelDirection::Down, false, true, true, false)
+            .expect("ctrl+shift wheel chord");
+        assert_eq!(
+            normalize_chord(&chord, "Super").as_deref(),
+            Some("ctrl+shift+wheeldown")
+        );
+        // The recorder's chord must normalize exactly like the keyboard spelling
+        // of the same chord, so conflict detection groups them.
+        assert_eq!(
+            normalize_chord(&chord, "Super"),
+            normalize_chord("Ctrl+Shift+WheelDown", "Super")
+        );
     }
 }

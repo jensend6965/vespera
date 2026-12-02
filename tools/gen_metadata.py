@@ -108,6 +108,19 @@ def row_keys(cell: str) -> list[str]:
     return [key]
 
 
+def commit_date(docs: Path, revision: str) -> str:
+    """The committer date of the pinned revision, so a stale pin is visible."""
+    result = subprocess.run(
+        ["git", "-C", str(docs), "log", "-1", "--format=%cs", revision],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        detail = result.stderr.strip() or "git returned no date"
+        raise SystemExit(f"cannot read the commit date for Umbriel revision {revision}: {detail}")
+    return result.stdout.strip()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--docs", type=Path, default=Path("../umbriel/docs/user"))
@@ -250,10 +263,15 @@ def main() -> None:
         if parent in described:
             assign(path, described[parent])
 
+    revision = schema.get("revision")
+    if not revision:
+        parser.error("the schema does not record a revision; cannot pin the commit date")
+
     out = {
         "source": "Umbriel user documentation (MIT)",
         "umbriel_version": schema.get("version"),
-        "umbriel_revision": schema.get("revision"),
+        "umbriel_revision": revision,
+        "umbriel_commit_date": commit_date(args.docs, revision),
         "descriptions": dict(sorted(descriptions.items())),
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -416,13 +416,27 @@ pub fn description(path: &str, option: &OptionDef) -> String {
     }
 }
 
-fn generated_description(path: &str) -> Option<&'static String> {
-    static DESCRIPTIONS: OnceLock<HashMap<String, String>> = OnceLock::new();
-    let descriptions = DESCRIPTIONS.get_or_init(|| {
-        let generated: serde_json::Value =
+/// The generated description asset, parsed once.
+struct GeneratedMetadata {
+    revision: String,
+    commit_date: String,
+    descriptions: HashMap<String, String>,
+}
+
+fn generated() -> &'static GeneratedMetadata {
+    static GENERATED: OnceLock<GeneratedMetadata> = OnceLock::new();
+    GENERATED.get_or_init(|| {
+        let value: serde_json::Value =
             serde_json::from_str(include_str!("../assets/metadata.generated.json"))
                 .unwrap_or(serde_json::Value::Null);
-        generated
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let descriptions = value
             .get("descriptions")
             .and_then(serde_json::Value::as_object)
             .map(|map| {
@@ -432,9 +446,27 @@ fn generated_description(path: &str) -> Option<&'static String> {
                     })
                     .collect()
             })
-            .unwrap_or_default()
-    });
-    descriptions.get(path)
+            .unwrap_or_default();
+        GeneratedMetadata {
+            revision: text("umbriel_revision"),
+            commit_date: text("umbriel_commit_date"),
+            descriptions,
+        }
+    })
+}
+
+/// The Umbriel revision the description asset was generated from.
+pub fn generated_revision() -> &'static str {
+    &generated().revision
+}
+
+/// The committer date of [`generated_revision`], as an ISO date.
+pub fn generated_commit_date() -> &'static str {
+    &generated().commit_date
+}
+
+fn generated_description(path: &str) -> Option<&'static String> {
+    generated().descriptions.get(path)
 }
 
 fn trim_number(value: f64) -> String {

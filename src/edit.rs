@@ -36,8 +36,17 @@ pub struct SaveOutcome {
 pub enum SaveError {
     #[error("{0}")]
     Message(String),
-    #[error("configuration validation failed with {} error(s)", .0.len())]
+    #[error("{}", validation_failure(.0))]
     Validation(Vec<crate::umbriel::Diagnostic>),
+}
+
+/// A malformed report blocks with an empty list, so the count is appended only
+/// when there is something to count.
+fn validation_failure(diagnostics: &[crate::umbriel::Diagnostic]) -> String {
+    match diagnostics.len() {
+        0 => "configuration validation failed".to_string(),
+        count => format!("configuration validation failed with {count} error(s)"),
+    }
 }
 
 impl From<anyhow::Error> for SaveError {
@@ -346,6 +355,33 @@ fn journal_path() -> Result<PathBuf> {
     Ok(ensure_state_dir()?.join("preview-journal.json"))
 }
 
+/// One validation policy for every write path: diagnostics that block a write,
+/// or `None` when the report may be saved.
+///
+/// Umbriel sets `valid: false` whenever any diagnostic exists, warnings
+/// included, so `valid` alone would refuse a warning-only report such as a
+/// missing optional include. Only the literal `"warning"` severity is
+/// tolerated: `"error"`, `"fatal"`, an empty severity, and unknown values all
+/// block. A refused report with no diagnostics is malformed and blocks with an
+/// empty list, which keeps the previous safety behaviour.
+pub fn blocking_diagnostics(
+    report: &crate::umbriel::ValidateReport,
+) -> Option<Vec<crate::umbriel::Diagnostic>> {
+    let blocking: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity != "warning")
+        .cloned()
+        .collect();
+    if !blocking.is_empty() {
+        Some(blocking)
+    } else if !report.valid && report.diagnostics.is_empty() {
+        Some(Vec::new())
+    } else {
+        None
+    }
+}
+
 /// Save a raw editor buffer exactly as typed. TOML syntax is checked before
 /// touching the file; semantic validation and rollback follow the same path as
 /// field edits.
@@ -435,17 +471,16 @@ fn save_raw_with(
     if target == root {
         match crate::umbriel::validate(binary, Some(&tmp)) {
             Ok(report) => {
-                let errors: Vec<_> = report
-                    .diagnostics
-                    .iter()
-                    .filter(|diagnostic| diagnostic.severity == "error")
-                    .cloned()
-                    .map(|mut diagnostic| {
-                        retarget_diagnostic(&mut diagnostic, &tmp, &target);
-                        diagnostic
-                    })
-                    .collect();
-                if !report.valid || !errors.is_empty() {
+                let blocking = blocking_diagnostics(&report).map(|diagnostics| {
+                    diagnostics
+                        .into_iter()
+                        .map(|mut diagnostic| {
+                            retarget_diagnostic(&mut diagnostic, &tmp, &target);
+                            diagnostic
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if let Some(errors) = blocking {
                     let _ = fs::remove_file(&tmp);
                     return Err(SaveError::Validation(errors));
                 }
@@ -530,13 +565,7 @@ fn save_raw_with(
             return Err(rollback(error));
         }
     };
-    let errors: Vec<_> = report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == "error")
-        .cloned()
-        .collect();
-    if !report.valid || !errors.is_empty() {
+    if let Some(errors) = blocking_diagnostics(&report) {
         return Err(rollback(SaveError::Validation(errors)));
     }
     finish_transaction(&transaction);
@@ -559,17 +588,31 @@ pub const NEW_CONFIG_TEXT: &str = "# Vespera created this file. Umbriel uses bui
 
 #[derive(Debug)]
 pub struct CreateOutcome {
-    pub warnings: usize,
+    /// Messages of warning-severity diagnostics. Warnings never block creation.
+    pub warnings: Vec<String>,
 }
 
-/// Create a new comment-only user config after validating it with Umbriel.
+/// Create the comment-only starter file after validating it with Umbriel.
+pub fn create_config(binary: &Path, target: &Path) -> Result<CreateOutcome, SaveError> {
+    create_config_from_bytes(binary, target, NEW_CONFIG_TEXT.as_bytes())
+}
+
+/// Create a new user config from `bytes` after validating it with Umbriel.
 ///
 /// The target must be absent and user-owned. The candidate is written to a
 /// same-directory temp file, validated, then linked into place so no partial
-/// file is ever visible. `hard_link` refuses an existing destination atomically,
+/// file is ever visible. Only blocking diagnostics (see
+/// [`blocking_diagnostics`]) refuse it; warnings are returned in
+/// `CreateOutcome` and reported after the file exists. `hard_link`
+/// refuses an existing destination atomically,
 /// so a file that appears during validation is never overwritten. Every failure
-/// removes the temp file and leaves the target untouched.
-pub fn create_config(binary: &Path, target: &Path) -> Result<CreateOutcome, SaveError> {
+/// removes the temp file and leaves the target untouched. `bytes` are written
+/// verbatim, so a copied config keeps its comments and formatting.
+pub fn create_config_from_bytes(
+    binary: &Path,
+    target: &Path,
+    bytes: &[u8],
+) -> Result<CreateOutcome, SaveError> {
     let target = canonical_target(target.to_path_buf());
     if !config::is_user_config_path(&config::resolve_missing_path(&target)) {
         return Err(SaveError::Message(format!(
@@ -624,7 +667,7 @@ pub fn create_config(binary: &Path, target: &Path) -> Result<CreateOutcome, Save
     };
     let written = {
         use std::io::Write as _;
-        candidate.write_all(NEW_CONFIG_TEXT.as_bytes())
+        candidate.write_all(bytes)
     };
     if let Err(error) = written {
         drop(candidate);
@@ -655,17 +698,16 @@ pub fn create_config(binary: &Path, target: &Path) -> Result<CreateOutcome, Save
             )));
         }
     };
-    let errors: Vec<_> = report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == "error")
-        .cloned()
-        .map(|mut diagnostic| {
-            retarget_diagnostic(&mut diagnostic, &tmp, &target);
-            diagnostic
-        })
-        .collect();
-    if !report.valid || !errors.is_empty() {
+    let blocking = blocking_diagnostics(&report).map(|diagnostics| {
+        diagnostics
+            .into_iter()
+            .map(|mut diagnostic| {
+                retarget_diagnostic(&mut diagnostic, &tmp, &target);
+                diagnostic
+            })
+            .collect::<Vec<_>>()
+    });
+    if let Some(errors) = blocking {
         let _ = fs::remove_file(&tmp);
         return Err(SaveError::Validation(errors));
     }
@@ -692,7 +734,8 @@ pub fn create_config(binary: &Path, target: &Path) -> Result<CreateOutcome, Save
         .diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.severity == "warning")
-        .count();
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect();
     Ok(CreateOutcome { warnings })
 }
 
@@ -1251,17 +1294,20 @@ fn save_with_routes(
     {
         match crate::umbriel::validate(binary, Some(&root_change.tmp)) {
             Ok(report) => {
-                let errors: Vec<_> = report
-                    .diagnostics
-                    .iter()
-                    .filter(|diagnostic| diagnostic.severity == "error")
-                    .cloned()
-                    .map(|mut diagnostic| {
-                        retarget_diagnostic(&mut diagnostic, &root_change.tmp, &root_change.target);
-                        diagnostic
-                    })
-                    .collect();
-                if !report.valid || !errors.is_empty() {
+                let blocking = blocking_diagnostics(&report).map(|diagnostics| {
+                    diagnostics
+                        .into_iter()
+                        .map(|mut diagnostic| {
+                            retarget_diagnostic(
+                                &mut diagnostic,
+                                &root_change.tmp,
+                                &root_change.target,
+                            );
+                            diagnostic
+                        })
+                        .collect::<Vec<_>>()
+                });
+                if let Some(errors) = blocking {
                     cleanup_staged(&changes);
                     return Err(SaveError::Validation(errors));
                 }
@@ -1334,13 +1380,7 @@ fn save_with_routes(
         }
     };
 
-    let errors: Vec<_> = report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == "error")
-        .cloned()
-        .collect();
-    if !report.valid || !errors.is_empty() {
+    if let Some(errors) = blocking_diagnostics(&report) {
         return Err(rollback_save(
             &changes,
             &committed,
@@ -2249,11 +2289,13 @@ fn finish_transaction(path: &Path) {
 
 /// Recover a save interrupted by a crash or forced kill.
 ///
-/// A validating merged configuration means the save completed: the marker is
-/// dropped. When validation ran and failed, each target is restored only if its
-/// current bytes are exactly what Vespera published; a target still holding its
+/// A merged configuration without blocking diagnostics means the save
+/// completed: the marker is dropped, including a save that only warns. When
+/// validation ran and blocked, each target is restored only if its current
+/// bytes are exactly what Vespera published; a target still holding its
 /// original is left alone, and anything else is a conflict that is left
-/// untouched. When validation cannot run, the marker is kept for the next start.
+/// untouched. When validation cannot run, the marker is kept for the next
+/// start.
 pub fn recover_save_transaction(binary: &Path) -> Result<SaveRecovery> {
     let path = transaction_path()?;
     let transaction = match load_transaction(&path)? {
@@ -2272,16 +2314,11 @@ pub fn recover_save_transaction(binary: &Path) -> Result<SaveRecovery> {
             path.display()
         ))
     })?;
-    let valid = report.valid
-        && !report
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.severity == "error");
-    if valid {
+    let blocking = blocking_diagnostics(&report);
+    if blocking.is_none() {
         finish_transaction(&path);
         return Ok(SaveRecovery::default());
     }
-
     let mut recovery = SaveRecovery::default();
     for entry in &transaction.entries {
         let current = match fs::read(&entry.target) {
@@ -2335,9 +2372,9 @@ pub fn recover_save_transaction(binary: &Path) -> Result<SaveRecovery> {
 }
 
 /// Replace a config file with the given bytes through a same-directory temp
-/// file, preserving the mode. Unlike `fs::write`, a crash cannot leave a
-/// half-written target.
-fn atomic_replace_bytes(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
+/// file, preserving or setting the mode. Unlike `fs::write`, a crash cannot
+/// leave a half-written target.
+pub(crate) fn atomic_replace_bytes(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -2431,9 +2468,23 @@ mod tests {
 
     #[test]
     fn restart_badges_are_explicit() {
-        assert!(restart_required("general.autostart"));
-        assert!(restart_required("drm.ignored_devices"));
-        assert!(!restart_required("appearance.corner_radius"));
+        for key in [
+            "general.autostart",
+            "general.xwayland",
+            "general.xwayland_native_resolution",
+            "general.xwayland_xsettings",
+            "drm.ignored_devices",
+            "drm.some_future_device_list",
+        ] {
+            assert!(restart_required(key), "{key} must require a restart");
+        }
+        for key in [
+            "appearance.corner_radius",
+            "general.mod_key",
+            "input.repeat_rate",
+        ] {
+            assert!(!restart_required(key), "{key} must not require a restart");
+        }
     }
 
     #[cfg(unix)]
@@ -2550,6 +2601,152 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn create_config_blocks_on_error_severity_diagnostics() {
+        let home = TempHome::new("create-config-error-severity");
+        let binary = home.path("umbriel");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"error\",\"message\":\"bad option\",\"file\":\"%s\",\"line\":3,\"column\":7}]}\\n' \"$4\"\nexit 0\n",
+        );
+        let target = home.path("config.toml");
+
+        let error =
+            create_config_from_bytes(&binary, &target, b"corner_radius = \"nope\"\n").unwrap_err();
+
+        match error {
+            SaveError::Validation(diagnostics) => {
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0].severity, "error");
+                assert_eq!(diagnostics[0].message, "bad option");
+                // The validator was handed the staged temp path (`$4`), which is
+                // removed before the message is shown, so the surfaced file must
+                // name the real target instead.
+                assert_eq!(
+                    diagnostics[0].file.as_deref(),
+                    Some(target.display().to_string().as_str()),
+                    "the diagnostic must be retargeted from the staged temp file to the target"
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(
+            !target.exists(),
+            "an error diagnostic must not create the target"
+        );
+        assert!(
+            create_temp_names(home.root()).is_empty(),
+            "the staged candidate must be removed: {:?}",
+            create_temp_names(home.root())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_config_accepts_warning_only_diagnostics() {
+        let home = TempHome::new("create-config-warning");
+        let binary = home.path("umbriel");
+        let warning = "unused option appearance.legacy_blur_radius: Umbriel parsed it but this build ignores it";
+        fake_umbriel(
+            &binary,
+            &format!(
+                "#!/bin/sh\nprintf '{{\"valid\":false,\"diagnostics\":[{{\"severity\":\"warning\",\"message\":\"{warning}\"}}]}}\\n'\nexit 0\n"
+            ),
+        );
+        let target = home.path("config.toml");
+        let bytes = b"# keep me\ncorner_radius = 8\n";
+
+        let outcome = create_config_from_bytes(&binary, &target, bytes).unwrap();
+
+        assert!(
+            target.is_file(),
+            "a warning-only report must create the target"
+        );
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        // Umbriel flags any diagnostic as `valid: false`, so the warning text
+        // must reach the caller unmodified rather than be mistaken for a block.
+        assert_eq!(outcome.warnings, [warning]);
+        assert!(create_temp_names(home.root()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_config_blocks_a_malformed_report_without_diagnostics() {
+        let home = TempHome::new("create-config-malformed-report");
+        let binary = home.path("umbriel");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[]}\\n'\nexit 0\n",
+        );
+        let target = home.path("config.toml");
+
+        let error = create_config_from_bytes(&binary, &target, b"corner_radius = 8\n").unwrap_err();
+
+        // The count is appended only when there is something to count, so an
+        // empty report keeps the bare message and never renders "with 0".
+        assert_eq!(
+            error.to_string(),
+            "configuration validation failed",
+            "an empty diagnostic list must not render a zero count"
+        );
+        match error {
+            SaveError::Validation(diagnostics) => assert!(diagnostics.is_empty()),
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(
+            !target.exists(),
+            "an invalid report with no diagnostics must not create the target"
+        );
+        assert!(create_temp_names(home.root()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_severity_blocks_creation() {
+        let home = TempHome::new("create-config-unknown-severity");
+        // Umbriel sets `valid: false` for any diagnostic. Only the literal
+        // `"warning"` severity may be tolerated; an unrecognized value is not
+        // proof that the diagnostic is harmless, so creation must refuse.
+        let mut observed = Vec::new();
+        // `"Warning"` is not `"warning"`: the comparison is exact and
+        // case-sensitive, so a capitalized severity is unrecognized and blocks.
+        for (label, severity) in [
+            ("fatal", "fatal"),
+            ("capitalized", "Warning"),
+            ("empty", ""),
+        ] {
+            let binary = home.path(&format!("umbriel-{label}"));
+            fake_umbriel(
+                &binary,
+                &format!(
+                    "#!/bin/sh\nprintf '{{\"valid\":false,\"diagnostics\":[{{\"severity\":\"{severity}\",\"message\":\"odd severity\"}}]}}\\n'\nexit 0\n"
+                ),
+            );
+            let target = home.path(&format!("{label}/config.toml"));
+            let result = create_config_from_bytes(&binary, &target, b"corner_radius = 8\n");
+            // The staged candidate lives next to the target, not at the temp
+            // home root, so a leaked temp file only shows up in this directory.
+            observed.push((
+                label,
+                severity,
+                result.is_err(),
+                target.exists(),
+                create_temp_names(&home.path(label)),
+                format!("{result:?}"),
+            ));
+        }
+
+        assert!(
+            observed
+                .iter()
+                .all(|(_, _, refused, created, leaked, _)| *refused
+                    && !*created
+                    && leaked.is_empty()),
+            "only the \"warning\" severity may be tolerated; observed (label, severity, refused, target created, leaked temp names, result): {observed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn create_config_refuses_a_dangling_symlink_target() {
         let home = TempHome::new("create-config-symlink");
         let binary = home.path("umbriel");
@@ -2622,41 +2819,145 @@ mod tests {
         assert!(!session.has_preview("output.DP-1.min_workspaces"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn save_validates_against_the_real_umbriel_binary() {
-        if std::process::Command::new("umbriel")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let home = TempHome::new("real-umbriel");
+    fn save_validates_the_staged_candidate() {
+        let home = TempHome::new("staged-validation");
         let config_path = home.path("config.toml");
         fs::write(&config_path, "[appearance]\ncorner_radius = 8\n").unwrap();
+        let log = home.path("validate.log");
+        let binary = home.path("umbriel");
+        fake_umbriel(
+            &binary,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '{{\"valid\":true,\"diagnostics\":[]}}\\n'\nexit 0\n",
+                log.display()
+            ),
+        );
         let config = ConfigModel::load(&config_path);
         let mut pending = PendingMap::new();
         pending.insert(
             "appearance.corner_radius".to_string(),
             Some(toml::Value::Integer(12)),
         );
-        save_with(&config, &pending, Path::new("umbriel"), false).unwrap();
+        save_with(&config, &pending, &binary, false).unwrap();
         let text = fs::read_to_string(&config_path).unwrap();
         assert!(text.contains("corner_radius = 12"));
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.contains(".vespera-"),
+            "the configured binary never validated the staged candidate: {calls}"
+        );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn new_window_rule_validates_against_the_real_umbriel_binary() {
-        if std::process::Command::new("umbriel")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let home = TempHome::new("real-window-rule");
+    fn warning_only_validation_does_not_block_a_field_save() {
+        let home = TempHome::new("save-warning-only");
+        let config_path = home.path("config.toml");
+        fs::write(&config_path, "[appearance]\ncorner_radius = 8\n").unwrap();
+        // Umbriel reports `valid: false` whenever any diagnostic exists, so a
+        // missing include arrives as an invalid report that only warns.
+        let binary = home.path("umbriel-warning");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"warning\",\"message\":\"include not found: appearance.toml\"}]}\\n'\nexit 0\n",
+        );
+        let config = ConfigModel::load(&config_path);
+        let mut pending = PendingMap::new();
+        pending.insert(
+            "appearance.corner_radius".to_string(),
+            Some(toml::Value::Integer(12)),
+        );
+
+        let result = save_with(&config, &pending, &binary, false);
+
+        assert!(
+            !matches!(&result, Err(SaveError::Validation(_))),
+            "a warning-only report must not block a field save: {result:?}"
+        );
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => panic!("the warning-only field save failed: {error:?}"),
+        };
+        assert_eq!(
+            outcome.warnings, 1,
+            "the warning must be counted after a successful save: {outcome:?}"
+        );
+        let written: toml::Value =
+            toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(
+            written
+                .get("appearance")
+                .and_then(|appearance| appearance.get("corner_radius"))
+                .and_then(toml::Value::as_integer),
+            Some(12),
+            "the warning-only save must publish the edited value"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warning_only_validation_does_not_block_a_save_that_needs_pre_publish_validation() {
+        let home = TempHome::new("save-warning-only-staged");
+        let config_path = home.path("config.toml");
+        fs::write(&config_path, "[appearance]\ncorner_radius = 8\n").unwrap();
+        let log = home.path("validate.log");
+        let binary = home.path("umbriel-warning");
+        fake_umbriel(
+            &binary,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '{{\"valid\":false,\"diagnostics\":[{{\"severity\":\"warning\",\"message\":\"include not found: appearance.toml\"}}]}}\\n'\nexit 0\n",
+                log.display()
+            ),
+        );
+        let config = ConfigModel::load(&config_path);
+        let mut pending = PendingMap::new();
+        pending.insert(
+            "appearance.corner_radius".to_string(),
+            Some(toml::Value::Integer(12)),
+        );
+
+        let result = save_with(&config, &pending, &binary, false);
+
+        assert!(
+            !matches!(&result, Err(SaveError::Validation(_))),
+            "a warning-only report must not block a main-config-only save: {result:?}"
+        );
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => panic!("the warning-only staged save failed: {error:?}"),
+        };
+        assert_eq!(
+            outcome.warnings, 1,
+            "the warning must be counted after a successful save: {outcome:?}"
+        );
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        let first = calls.lines().next().unwrap_or_default();
+        assert!(
+            first.contains(".vespera-"),
+            "a main-config-only save must still validate its staged candidate before publishing; validator calls: {calls:?}"
+        );
+        let written: toml::Value =
+            toml::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(
+            written
+                .get("appearance")
+                .and_then(|appearance| appearance.get("corner_radius"))
+                .and_then(toml::Value::as_integer),
+            Some(12),
+            "the pre-publish validation must accept warnings and publish the edit"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_window_rule_is_saved_after_validation() {
+        let home = TempHome::new("window-rule-validation");
         let main = home.path("config.toml");
         fs::write(&main, "[[window_rule]]\nmatch.app_id = \"^kitty$\"\n").unwrap();
+        let binary = home.path("umbriel");
+        valid_umbriel(&binary);
         let config = ConfigModel::load(&main);
         let rule: toml::Value = toml::from_str(
             "match.app_id = \"discord\"\nmatch.title = \"optinen's Stream\"\ndefault_floating = true\ndefault_position = { anchor = \"top_left\", x = 10, y = 10 }\n",
@@ -2664,24 +2965,20 @@ mod tests {
         .unwrap();
         let mut pending = PendingMap::new();
         pending.insert("rule_add::window_rule::0".to_string(), Some(rule.clone()));
-        save_with(&config, &pending, Path::new("umbriel"), false).unwrap();
+        save_with(&config, &pending, &binary, false).unwrap();
         let text = fs::read_to_string(&main).unwrap();
         let parsed: toml::Value = toml::from_str(&text).unwrap();
         assert_eq!(parsed["window_rule"][1], rule);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn routed_setting_and_generated_include_validate_with_umbriel() {
-        if std::process::Command::new("umbriel")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let home = TempHome::new("real-routed-include");
+    fn routed_setting_and_generated_include_are_saved_after_validation() {
+        let home = TempHome::new("routed-include");
         let main = home.path("config.toml");
         fs::write(&main, "# main config\n").unwrap();
+        let binary = home.path("umbriel");
+        valid_umbriel(&binary);
         let mut routing = Routing::default();
         routing
             .set(&main, "appearance", "parts/appearance.toml")
@@ -2694,7 +2991,7 @@ mod tests {
         save_with_routes(
             &ConfigModel::load(&main),
             &pending,
-            Path::new("umbriel"),
+            &binary,
             false,
             &routing,
         )
@@ -2712,15 +3009,9 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_writes_string_arrays() {
-        if std::process::Command::new("umbriel")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
         let home = TempHome::new("array-save");
         let config_path = home.path("config.toml");
         fs::write(
@@ -2728,6 +3019,8 @@ mod tests {
             "[general]\n# keep this comment\nautostart = [\n  \"noctalia\",\n]\n",
         )
         .unwrap();
+        let binary = home.path("umbriel");
+        valid_umbriel(&binary);
         let config = ConfigModel::load(&config_path);
         let mut pending = PendingMap::new();
         pending.insert(
@@ -2737,7 +3030,7 @@ mod tests {
                 toml::Value::String("steam".into()),
             ])),
         );
-        save_with(&config, &pending, Path::new("umbriel"), false).unwrap();
+        save_with(&config, &pending, &binary, false).unwrap();
 
         let text = fs::read_to_string(&config_path).unwrap();
         assert!(text.contains("# keep this comment"));
@@ -3091,22 +3384,65 @@ mod tests {
         assert!(text.contains("^b$"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn save_raw_validates_against_the_real_umbriel_binary() {
-        if std::process::Command::new("umbriel")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            return;
-        }
-        let home = TempHome::new("raw-real");
+    fn save_raw_validates_the_staged_text_with_the_configured_binary() {
+        let home = TempHome::new("raw-validated");
         let main = home.path("config.toml");
         fs::write(&main, "[appearance]\ncorner_radius = 8\n").unwrap();
+        let log = home.path("validate.log");
+        let binary = home.path("umbriel");
+        fake_umbriel(
+            &binary,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '{{\"valid\":true,\"diagnostics\":[]}}\\n'\nexit 0\n",
+                log.display()
+            ),
+        );
         let config = ConfigModel::load(&main);
         let content = "# raw real\n[appearance]\ncorner_radius = 9\n";
-        save_raw_with(&config, &main, content, Path::new("umbriel"), false).unwrap();
+        save_raw_with(&config, &main, content, &binary, false).unwrap();
         assert_eq!(fs::read_to_string(&main).unwrap(), content);
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.contains(".vespera-raw-"),
+            "the raw save never validated a staged file: {calls}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warning_only_validation_does_not_block_a_raw_save() {
+        let home = TempHome::new("raw-warning-only");
+        let main = home.path("config.toml");
+        fs::write(&main, "# old\n[appearance]\ncorner_radius = 8\n").unwrap();
+        let binary = home.path("umbriel-warning");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"warning\",\"message\":\"include not found: appearance.toml\"}]}\\n'\nexit 0\n",
+        );
+        let config = ConfigModel::load(&main);
+        let content = "# new\n[appearance]\ncorner_radius = 14 # keep\n";
+
+        let result = save_raw_with(&config, &main, content, &binary, false);
+
+        assert!(
+            !matches!(&result, Err(SaveError::Validation(_))),
+            "a warning-only report must not block a raw save: {result:?}"
+        );
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => panic!("the warning-only raw save failed: {error:?}"),
+        };
+        assert_eq!(
+            outcome.warnings, 1,
+            "the warning must be counted after a successful save: {outcome:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            content,
+            "the warning-only raw save must write the edited bytes exactly"
+        );
     }
 
     #[cfg(unix)]
@@ -3137,16 +3473,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn save_raw_rolls_back_on_validation_failure() {
+        use std::os::unix::fs::MetadataExt;
+
         let home = TempHome::new("raw-rollback");
         let main = home.path("config.toml");
         let original = b"[appearance]\ncorner_radius = 8\n";
         fs::write(&main, original).unwrap();
+        let log = home.path("validate.log");
         let invalid = home.path("umbriel-bad");
         fake_umbriel(
             &invalid,
-            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"error\",\"message\":\"nope\"}]}\\n'\nexit 1\n",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '{{\"valid\":false,\"diagnostics\":[{{\"severity\":\"error\",\"message\":\"nope\"}}]}}\\n'\nexit 1\n",
+                log.display()
+            ),
         );
         let config = ConfigModel::load(&main);
+        let before = fs::metadata(&main).unwrap();
         assert!(matches!(
             save_raw_with(
                 &config,
@@ -3158,6 +3501,36 @@ mod tests {
             Err(SaveError::Validation(_))
         ));
         assert_eq!(fs::read(&main).unwrap(), original);
+
+        // The invalid buffer is validated as a staged file. A publish-then-
+        // rollback regression restores the same bytes, so pin the inode and the
+        // validation target too: the real config must never be replaced or seen
+        // by the validator, and no transaction marker may be recorded.
+        let after = fs::metadata(&main).unwrap();
+        assert_eq!(
+            after.ino(),
+            before.ino(),
+            "the invalid raw save replaced the real config"
+        );
+        assert_eq!(
+            after.modified().unwrap(),
+            before.modified().unwrap(),
+            "the invalid raw save touched the real config"
+        );
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.contains(".vespera-raw-"),
+            "the validator never saw a staged raw file: {calls}"
+        );
+        let real = fs::canonicalize(&main).unwrap();
+        assert!(
+            !calls.contains(&real.display().to_string()),
+            "the validator saw the real config instead of a staged file: {calls}"
+        );
+        assert!(
+            !transaction_path().unwrap().exists(),
+            "an invalid raw save recorded a transaction marker"
+        );
     }
 
     #[cfg(unix)]
@@ -4086,6 +4459,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn save_writes_comments_and_rolls_back_on_validation_failure() {
+        use std::os::unix::fs::MetadataExt;
+
         let home = TempHome::new("save");
         let config_path = home.path("config.toml");
         fs::write(
@@ -4099,10 +4474,14 @@ mod tests {
             &valid,
             "#!/bin/sh\nprintf '{\"valid\":true,\"diagnostics\":[]}\\n'\nexit 0\n",
         );
+        let log = home.path("validate.log");
         let invalid = home.path("umbriel-bad");
         fake_umbriel(
             &invalid,
-            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"error\",\"message\":\"nope\"}]}\\n'\nexit 1\n",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf '{{\"valid\":false,\"diagnostics\":[{{\"severity\":\"error\",\"message\":\"nope\"}}]}}\\n'\nexit 1\n",
+                log.display()
+            ),
         );
 
         let config = ConfigModel::load(&config_path);
@@ -4121,6 +4500,7 @@ mod tests {
         assert!(text.contains("blur = true"));
 
         let before = fs::read(&config_path).unwrap();
+        let before_metadata = fs::metadata(&config_path).unwrap();
         let config = ConfigModel::load(&config_path);
         let mut pending = PendingMap::new();
         pending.insert(
@@ -4132,6 +4512,36 @@ mod tests {
             Err(SaveError::Validation(_))
         ));
         assert_eq!(fs::read(&config_path).unwrap(), before);
+
+        // Restoring the same bytes is not enough: the invalid save must be
+        // rejected while staged. A publish-then-rollback regression keeps the
+        // bytes equal but changes the inode, validates the real target, and
+        // records a transaction marker.
+        let after_metadata = fs::metadata(&config_path).unwrap();
+        assert_eq!(
+            after_metadata.ino(),
+            before_metadata.ino(),
+            "the invalid save replaced the real config"
+        );
+        assert_eq!(
+            after_metadata.modified().unwrap(),
+            before_metadata.modified().unwrap(),
+            "the invalid save touched the real config"
+        );
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.contains(".vespera-"),
+            "the validator never saw a staged candidate: {calls}"
+        );
+        let real = fs::canonicalize(&config_path).unwrap();
+        assert!(
+            !calls.contains(&real.display().to_string()),
+            "the validator saw the real config instead of a staged candidate: {calls}"
+        );
+        assert!(
+            !transaction_path().unwrap().exists(),
+            "an invalid save recorded a transaction marker"
+        );
     }
 
     #[cfg(unix)]
@@ -4333,6 +4743,44 @@ mod tests {
         assert!(recovered.conflicts.is_empty());
         assert_eq!(fs::read(&main).unwrap(), current);
         assert!(!marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_recovery_keeps_a_published_save_that_only_warns() {
+        let home = TempHome::new("crash-marker-warning-only");
+        let main = home.path("config.toml");
+        let original = b"# original\n[appearance]\ncorner_radius = 8\n";
+        let published = b"# published\n[appearance]\ncorner_radius = 12\n";
+        // The interrupted save published these bytes; validation then reports
+        // the missing include as `valid: false` with only a warning.
+        fs::write(&main, published).unwrap();
+        let binary = home.path("umbriel-warning");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"warning\",\"message\":\"include not found: appearance.toml\"}]}\\n'\nexit 0\n",
+        );
+        let marker = write_transaction(&main, vec![transaction_entry(&main, original, published)]);
+
+        let recovered = recover_save_transaction(&binary).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            String::from_utf8(published.to_vec()).unwrap(),
+            "a published save that only warns must be kept, not rolled back"
+        );
+        assert_eq!(
+            recovered.restored, 0,
+            "recovery must not restore a save whose only complaint is a warning: {recovered:?}"
+        );
+        assert!(
+            recovered.conflicts.is_empty(),
+            "keeping a warning-only save is not a conflict: {recovered:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "a kept save must drop the transaction marker"
+        );
     }
 
     #[cfg(unix)]
@@ -4882,5 +5330,195 @@ mod tests {
             }
         }
         assert!(checked, "no save backup was written");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_severity_blocks_a_field_save() {
+        let home = TempHome::new("save-unknown-severity");
+        let config_path = home.path("config.toml");
+        let original = "[appearance]\ncorner_radius = 8\n";
+        fs::write(&config_path, original).unwrap();
+        // Only the literal `warning` severity is tolerated; an unknown value
+        // must keep the previous fail-closed behaviour.
+        let binary = home.path("umbriel-fatal");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"fatal\",\"message\":\"future severity\"}]}\\n'\nexit 0\n",
+        );
+        let config = ConfigModel::load(&config_path);
+        let mut pending = PendingMap::new();
+        pending.insert(
+            "appearance.corner_radius".to_string(),
+            Some(toml::Value::Integer(12)),
+        );
+
+        let result = save_with(&config, &pending, &binary, false);
+
+        match result {
+            Err(SaveError::Validation(diagnostics)) => {
+                assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+                assert_eq!(diagnostics[0].severity, "fatal");
+                assert_eq!(diagnostics[0].message, "future severity");
+            }
+            other => panic!("an unknown severity must block a field save: {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&config_path).unwrap(),
+            original,
+            "a refused field save must leave the file unchanged"
+        );
+        assert!(
+            !transaction_path().unwrap().exists(),
+            "a refused field save must not record a transaction marker"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_severity_blocks_a_raw_save() {
+        let home = TempHome::new("raw-unknown-severity");
+        let main = home.path("config.toml");
+        let original = "# old\n[appearance]\ncorner_radius = 8\n";
+        fs::write(&main, original).unwrap();
+        let binary = home.path("umbriel-fatal");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"fatal\",\"message\":\"future severity\"}]}\\n'\nexit 0\n",
+        );
+        let config = ConfigModel::load(&main);
+        let content = "# new\n[appearance]\ncorner_radius = 14\n";
+
+        let result = save_raw_with(&config, &main, content, &binary, false);
+
+        match result {
+            Err(SaveError::Validation(diagnostics)) => {
+                assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+                assert_eq!(diagnostics[0].severity, "fatal");
+                assert_eq!(diagnostics[0].message, "future severity");
+            }
+            other => panic!("an unknown severity must block a raw save: {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            original,
+            "a refused raw save must leave the file unchanged"
+        );
+        assert!(
+            !transaction_path().unwrap().exists(),
+            "a refused raw save must not record a transaction marker"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_recovery_restores_when_a_diagnostic_is_not_a_warning() {
+        let home = TempHome::new("crash-marker-non-warning");
+        let main = home.path("config.toml");
+        let original = b"# original\n[appearance]\ncorner_radius = 8\n";
+        let published = b"# published\n[appearance]\ncorner_radius = 12\n";
+        // The interrupted save published these bytes, then validation reported
+        // a severity Vespera must not treat as a warning.
+        fs::write(&main, published).unwrap();
+        let binary = home.path("umbriel-fatal");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[{\"severity\":\"fatal\",\"message\":\"future severity\"}]}\\n'\nexit 0\n",
+        );
+        let marker = write_transaction(&main, vec![transaction_entry(&main, original, published)]);
+
+        let recovered = recover_save_transaction(&binary).unwrap();
+
+        assert_eq!(
+            fs::read(&main).unwrap(),
+            original,
+            "a non-warning diagnostic must restore the original bytes"
+        );
+        assert_eq!(
+            recovered.restored, 1,
+            "recovery must count the restored target: {recovered:?}"
+        );
+        assert!(
+            recovered.conflicts.is_empty(),
+            "a target matching the published bytes is not a conflict: {recovered:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "a completed recovery must drop the transaction marker"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_recovery_restores_a_malformed_report() {
+        let home = TempHome::new("crash-marker-malformed-report");
+        let main = home.path("config.toml");
+        let original = b"# original\n[appearance]\ncorner_radius = 8\n";
+        let published = b"# published\n[appearance]\ncorner_radius = 12\n";
+        fs::write(&main, published).unwrap();
+        // Umbriel reports `valid: false` with no diagnostics; the malformed
+        // branch of `blocking_diagnostics` must still block the save.
+        let binary = home.path("umbriel-malformed");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":false,\"diagnostics\":[]}\\n'\nexit 0\n",
+        );
+        let marker = write_transaction(&main, vec![transaction_entry(&main, original, published)]);
+
+        let recovered = recover_save_transaction(&binary).unwrap();
+
+        assert_eq!(
+            fs::read(&main).unwrap(),
+            original,
+            "an invalid report with no diagnostics must restore the original bytes"
+        );
+        assert_eq!(
+            recovered.restored, 1,
+            "recovery must count the restored target: {recovered:?}"
+        );
+        assert!(
+            recovered.conflicts.is_empty(),
+            "a target matching the published bytes is not a conflict: {recovered:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "a completed recovery must drop the transaction marker"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_recovery_keeps_a_save_with_valid_true_and_warnings() {
+        let home = TempHome::new("crash-marker-valid-with-warning");
+        let main = home.path("config.toml");
+        let original = b"# original\n[appearance]\ncorner_radius = 8\n";
+        let published = b"# published\n[appearance]\ncorner_radius = 12\n";
+        fs::write(&main, published).unwrap();
+        let binary = home.path("umbriel-valid-warning");
+        fake_umbriel(
+            &binary,
+            "#!/bin/sh\nprintf '{\"valid\":true,\"diagnostics\":[{\"severity\":\"warning\",\"message\":\"include not found: appearance.toml\"}]}\\n'\nexit 0\n",
+        );
+        let marker = write_transaction(&main, vec![transaction_entry(&main, original, published)]);
+
+        let recovered = recover_save_transaction(&binary).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            String::from_utf8(published.to_vec()).unwrap(),
+            "a valid report with warnings must keep the published save"
+        );
+        assert_eq!(
+            recovered.restored, 0,
+            "a valid report with warnings must not restore anything: {recovered:?}"
+        );
+        assert!(
+            recovered.conflicts.is_empty(),
+            "a kept save is not a conflict: {recovered:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "a kept save must drop the transaction marker"
+        );
     }
 }

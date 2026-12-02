@@ -1,6 +1,6 @@
 # Vespera design language
 
-Status: v1, 2026-11-30. Source of truth for spacing, sizing, typography, color, and motion.
+Status: v1, 2026-12-02. Source of truth for spacing, sizing, typography, color, and motion.
 Tokens live in `ui/theme.slint`; fix doc and tokens together. Vocabulary follows Noctalia v5
 (MIT) without its assets or branding.
 
@@ -60,10 +60,14 @@ own padding.
   first `]`, and one comma may follow; the table's `submap = "…"` key is a post-action
   transition and a separate field.
 - **Window and status** — preferred 1180 × 780, minimum 920 × 600; `window-max-width`
-  100000 px prevents winit capping at 920 px. No footer; the Dashboard shows version,
-  option count, config path, and diagnostics. File Routing uses `file-route-label-width`
-  190 px and a **Use main config** notice before a later same-kind rule; banners use
-  `page-gutter`, and the **Config files** card validates only on Load.
+  100000 px prevents winit capping at 920 px. No footer. The Dashboard stacks the
+  conditional first-run card, the **Configuration** card (File, Source, Includes, Pending;
+  Open folder, Export copy), the **Compositor** card (Umbriel, Metadata, Schema, Live),
+  the **Updates** card (Version, Latest; Check now, Release page), and the **Config
+  files** card in the page column. File Routing uses
+  `file-route-label-width` 190 px and a **Use main config** notice before a later
+  same-kind rule; banners use `page-gutter`, and the **Config files** card validates only
+  on Include.
 
 ### Radius
 
@@ -87,7 +91,9 @@ zero squares every surface. Inner radius is one step smaller.
 
 `mini` badges/paths, `caption` descriptions/buttons, `body` labels/inputs, `title` section
 titles, `header` page title. Weights 400 body, 600 labels/buttons/badges, 700 page title.
-`font-mono` values/raw TOML; `font-family` follows the system UI font. Icons 12/16/20/24 px;
+`font-mono` values/raw TOML, from `monospace-font-name`; `font-family` adopts the system
+UI font only when fontconfig reports proportional spacing (`fc-match -f '%{spacing}'`
+answer other than `100`), otherwise `Sans`. Icons 12/16/20/24 px;
 borders `stroke-thin` 1 px.
 
 | Token | Value | | Token | Value |
@@ -146,8 +152,8 @@ floats; `bool` true/false; `date` date/time; `caret` steady; `selection` translu
 | `control-height-lg` | 38 px | | `row-height-sm` | 52 px |
 | `icon-button` | 24 px | | `row-height-xs` | 32 px |
 | `badge-height` | 18 px | | `group-header-height` | 36 px |
-| `badge-height-sm` | 16 px | | `stat-card-height` | 88 px |
-| `sidebar-item-height` | 34 px | | `diagnostic-height` | 64 px |
+| `badge-height-sm` | 16 px | | `diagnostic-height` | 64 px |
+| `sidebar-item-height` | 34 px | | | |
 
 `control-height` buttons/inputs/steppers; `sm` chips; `lg` search; `icon-button` icons.
 `row-height` 72 px with the Advanced path (60 without); `md` action, `sm` keybind, `xs` raw.
@@ -179,18 +185,48 @@ Only the fold animates layout (`height`, `ease-in-out`).
 - **Sidebar** — `sidebar-item-height` items at `radius-lg`; selected `primary`/`on-primary`,
   inactive `on-surface`/`on-surface-variant`; group labels `font-body` 700 at
   `group-header-height` above a `stroke-thin` divider. Star-and-dot mark;
-  24 × 24 line icons in `ui/icons/`, 1.8 px stroke, `Image.colorize`.
+  24 × 24 line icons in `ui/icons/`, 1.8 px stroke, `Image.colorize`. A trailing count pill
+  (`badge-height`, `radius-pill`, `font-mini` 600, `error` fill with `on-error` text,
+  inverted on the selected row) reports Diagnostics issues; the label keeps the stretch,
+  so a long name elides before the pill, and an empty badge removes it. The accessible
+  name appends the blocking count (`Diagnostics, 2 blocking issues`); zero is plain
+  `Diagnostics`.
+- **Dashboard cards** — after the conditional first-run card, **Configuration**
+  (File, Source, Includes, Pending) and **Compositor** (Umbriel, Metadata, Schema, Live)
+  sit in `radius-xl`/`surface-container`/`stroke-thin` panels at `panel-padding` and
+  `gap-controls`; a card title is `font-body` 600 with an optional trailing `ToolButton`
+  cluster, and the Configuration header carries Open folder/Export copy. `DetailRow` is
+  `row-height-xs`: an optional inset `stroke-thin` divider, a `config-path-width` label in
+  `on-surface-variant`, a `font-caption` value (`font-mono` for paths and revisions) that
+  elides and keeps its full text as the accessible label, and an optional `badge-height`
+  word pill ("matches"/"differs") so state never relies on color. The **Updates** card
+  uses the same panel and follows the **Compositor** card: two `DetailRow`s (**Version**,
+  **Latest**) and a header action cluster right-aligned in reading order — a primary
+  **Check now** that reads "Checking…" and is disabled while the check is off or the
+  single request runs, then a `ToolButton` **Release page** disabled until a URL arrives.
+  Turning the setting off disables the manual check too, so no request is made. The
+  Latest row carries the `secondary-container` word pill "update available" only when the
+  published version is strictly newer, so the tint is never the only signal. Below them a
+  **Check for updates on startup** row pairs the label with its `ToggleSwitch`, then a
+  two-sentence `font-caption` caption names the one request to the GitHub Releases API and
+  states that nothing is downloaded or installed and that package-manager installs stay
+  with the package manager. The card
+  must expose no download, install, or self-replace affordance. The **Config files**
+  card follows with its count and Rescan/Open folder/Export copy actions.
 - **Search / scrollbar** — `control-height-lg` search at `radius-lg`, Clear `icon-button`;
   `FlatScrollView` handles are `space-xs`, `radius-pill`, `outline-variant` 55%, no track.
 - **Button / input / slider** — `control-height` at `radius-md`; inputs use
-  `surface-container-high` with mono values; steppers use `field-width`. `slider-width`
+  `surface-container-high` with mono values; steppers use `field-width`. `ToolButton` is a
+  `FocusScope`: it joins the tab order, activates with Return or Space, focuses on click,
+  and draws an `outline` focus ring; a disabled button refuses focus. `slider-width`
   track at `space-xs`/`radius-pill`; value box at `slider-value-box-width` ×
   `control-height-sm`, `primary` border while editing. It opens on double-click or "Edit
   <label>"; Enter/focus loss commits, Escape cancels, values clamp to bounds. Editable rows
   show a `badge-height-sm` bounds badge; read-only/table/workspace rows have none.
 - **Toggle / chip / badge** — toggle `toggle-width` × `toggle-height` with `toggle-knob` at
   `toggle-inset`; chip `control-height-sm`; badge `badge-height`, `radius-pill`,
-  `font-mini` 600, accents paired with text.
+  `font-mini` 600, accents paired with text. A conditional badge renders with `if`, never
+  `visible:`, so an absent badge reserves no width.
 - **Composer** — `surface-container` panel at `radius-lg`/`stroke-thin`; `control-height`
   rows with an `action-arg-label-width` label and a preset dropdown or input. Optional rows
   get Clear, required rows disable Apply; open-ended lists end with `Custom…`; a workspace
@@ -199,15 +235,40 @@ Only the fold animates layout (`height`, `ease-in-out`).
 - **Group / row** — group `radius-xl`/`surface-container`, title at `group-header-height`,
   one open; row 60 px (`row-height` 72 px with Advanced path), `card-padding`, inset
   divider, Preview/reset before the control, `.enabled` first.
+- **Config file row** — compact `row-height-md` at `radius-md` with `card-padding`; mono
+  path `font-mini` at `config-path-width`, summary, and one trailing cluster right-aligned
+  at the row's edge: optional impact (`N sections`), status pill, then the state's actions.
+  The cluster keeps its intrinsic width so buttons line up down the card, and an absent
+  action uses `if`, not `visible`, so it reserves no width at the minimum window. Actions
+  are Edit, Include or Exclude for an unloaded file, and Unignore for an ignored one;
+  Include validates the file, Exclude records it in the ignore manifest.
+- **Output rows** — when a connected output advertises modes, the `output.<name>.mode` row
+  is an `EnumSelect` of `WxH@Hz` choices plus `highest_refresh` and `highest_resolution`;
+  the menu and arrow keys walk the same list, and with no advertised modes the row keeps a
+  text field. The `position` row is a `PositionControl` at `field-width` plus its caption:
+  two half-width integer fields, X then Y, committed together. A partial pair is refused
+  and stages nothing, and an empty pair never writes `[]`: a configured pair keeps its key
+  and the error points to Raw TOML, because automatic placement means the key is absent.
+  The caption reads `Automatic when unset`; draft text survives a rejected commit and is
+  reseeded from undo, revert, or refresh.
 - **Notice / list / workspace** — `Needs <prerequisite>` badge plus a wrapped `font-caption`
   line in `Theme.secondary` (informational notices have no badge); list editor uses inset
   `control-height` rows; workspace model uses `EnumSelect`, a 1–64 `NumberSlider` or
   `ListControl`, a reserved hint, and a `min_workspaces` conflict prefix.
 - **Other rows and cards** — keybind/rule `row-height-sm`, chord at `keybind-column-width`;
-  action `row-height-md`; raw file `row-height-xs`; diagnostic `diagnostic-height`; stat
-  `stat-card-height`; page panel `radius-xl`; empty state `surface-container`, `space-xl`.
-  The selected rule's detail appends `· cast-target selector is not evaluated` (or
-  startup, or both) when the rule uses a selector the live tester cannot evaluate.
+  action `row-height-md`; raw file `row-height-xs`; diagnostic `diagnostic-height`; page
+  panel `radius-xl`; empty state `surface-container`, `space-xl`. The About page repeats
+  the schema line and pinned metadata in a **Schema** card of `DetailRow`s plus a
+  two-sentence `font-caption` write-safety explainer. The selected rule's detail appends
+  `· cast-target selector is not evaluated` (or startup, or both) when the rule uses a
+  selector the live tester cannot evaluate.
+- **Chord recorder** — **Record** focuses a `FocusScope` and changes its label to
+  "Press keys…". A wheel-capture `TouchArea` scoped to the editor is enabled only while
+  recording, so it consumes the wheel instead of scrolling the page and never intercepts
+  pointer input otherwise; vertical wins when one event reports both axes. It records
+  `WheelUp`, `WheelDown`, `WheelLeft`, or `WheelRight` with the held modifiers; a bare
+  wheel is refused because Umbriel requires a modifier, so recording continues and the
+  status reads `Hold a modifier and scroll.` Escape cancels, and focus loss ends recording.
 - **Keybind conflict panel** — mounted only above count 0, between the detail summary/hint
   and the action buttons, so a conflict-free page does not shift. `surface-container` panel
   at `radius-lg`, `stroke-thin` `error` border, `panel-padding`, `gap-controls`; header
@@ -238,5 +299,8 @@ Only the fold animates layout (`height`, `ease-in-out`).
   action; reduced labels keep full accessible text.
 - The slider editor exposes "Edit <label>" and "Allowed range …".
 - Overlays are `accessible-role: none`; the raw `TextInput` is the only accessible text.
+- Toolbar actions are `ToolButton` focus scopes: they join the tab order, activate with
+  Return or Space, and show the `outline` focus ring; a disabled button refuses focus.
 - Controls keep single-step keyboard/assistive operation; keybind actions carry full text.
-- Accessibility is basic: keyboard navigation and screen-reader coverage remain partial.
+- Accessibility remains partial: full keyboard traversal and screen-reader coverage are
+  incomplete.

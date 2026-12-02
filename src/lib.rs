@@ -5,6 +5,7 @@ mod discovery;
 mod edit;
 mod export;
 mod file_picker;
+pub use file_picker::open_uri;
 pub mod instance;
 mod metadata;
 mod routing;
@@ -14,6 +15,7 @@ mod test_support;
 mod theme;
 mod toml_syntax;
 mod umbriel;
+pub mod update;
 mod watch;
 
 slint::include_modules!();

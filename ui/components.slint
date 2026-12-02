@@ -278,6 +278,12 @@ export component SectionGlyph inherits Image {
 
 export component SidebarItem inherits Rectangle {
     in property <string> label;
+    // Count pill at the row's trailing edge; empty hides it. The label keeps its
+    // stretch, so a long section name elides instead of the pill.
+    in property <string> badge: "";
+    // Accessible wording may add the count behind the visible label, e.g.
+    // "Diagnostics, 2 blocking issues".
+    in property <string> accessible_text: root.label;
     in property <string> section_id;
     in property <bool> active;
     callback clicked();
@@ -309,6 +315,15 @@ export component SidebarItem inherits Rectangle {
             horizontal-stretch: 1;
             overflow: elide;
         }
+
+        // Same pill conventions as every other badge; the selected row inverts it so
+        // the count keeps contrast on the primary fill.
+        if root.badge != "" : Badge {
+            text: root.badge;
+            tint: root.active ? Theme.on-primary : Theme.error;
+            text-color: root.active ? Theme.error : Theme.on-primary;
+            horizontal-stretch: 0;
+        }
     }
 
     touch := TouchArea {
@@ -317,7 +332,7 @@ export component SidebarItem inherits Rectangle {
     }
 
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.accessible_text;
     accessible-action-default => { root.clicked(); }
 }
 
@@ -409,41 +424,62 @@ export component SearchBox inherits Rectangle {
     }
 }
 
-export component ToolButton inherits Rectangle {
+// Compact chip action. A FocusScope, so it joins the tab order and activates with Return
+// or Space as well as the pointer; `enabled` is the FocusScope's own property, so a
+// disabled button also refuses focus and tab stops.
+export component ToolButton inherits FocusScope {
     in property <string> label;
     in property <string> accessible-text: root.label;
     in property <bool> active;
-    in property <bool> enabled: true;
     in property <length> label-max-width: 10000px;
     callback clicked();
 
     height: Theme.control-height;
     opacity: root.enabled ? 1.0 : 0.4;
     width: min(root.label-max-width, max(Theme.space-2xl * 2, label_text.preferred-width + Theme.space-xl));
-    border-radius: Theme.radius-md;
-    background: root.active ? Theme.primary : (touch.has-hover ? Theme.surface-container-high : Theme.surface-container);
-    border-width: Theme.stroke-thin;
-    border-color: root.active ? Theme.primary : Theme.outline-variant;
 
-    animate background { duration: Theme.motion-fast; }
-
-    label_text := Text {
-        text: root.label;
-        color: root.active ? Theme.on-primary : Theme.on-surface;
-        font-family: Theme.font-family;
-        font-size: Theme.font-caption;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    bg := Rectangle {
         width: 100%;
         height: 100%;
-        overflow: elide;
+        border-radius: Theme.radius-md;
+        background: root.active ? Theme.primary : (touch.has-hover ? Theme.surface-container-high : Theme.surface-container);
+        border-width: Theme.stroke-thin;
+        // `outline` is the role DESIGN.md assigns to focus, and it is the only one that
+        // reads on both fills: `primary` would vanish into an active button's primary
+        // background, and `on-primary` would be near-invisible on a resting chip.
+        border-color: root.has-focus ? Theme.outline : (root.active ? Theme.primary : Theme.outline-variant);
+
+        animate background { duration: Theme.motion-fast; }
+
+        label_text := Text {
+            text: root.label;
+            color: root.active ? Theme.on-primary : Theme.on-surface;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+            overflow: elide;
+        }
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         enabled: root.enabled;
-        clicked => { root.clicked(); }
+        clicked => {
+            root.focus();
+            root.clicked();
+        }
+    }
+
+    key-pressed(event) => {
+        if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
     }
 
     accessible-role: button;
@@ -1077,6 +1113,205 @@ export component TextControl inherits Rectangle {
     }
 }
 
+// A commit re-renders the page and rebuilds every row, so a draft kept only inside
+// the row would vanish with it. This one slot parks the uncommitted pair across the
+// rebuild; one is enough because the user edits one position row at a time.
+global PositionDraft {
+    in-out property <string> path;
+    in-out property <string> x_text;
+    in-out property <string> y_text;
+}
+
+// `[output.<name>].position` is exactly two integers, X then Y. Umbriel places the
+// output automatically when the key is absent, so two empty fields are a valid state
+// and the generic list editor (any length, one entry) could write values it rejects.
+component PositionControl inherits Rectangle {
+    // Edit path, forwarded unchanged with every commit.
+    in property <string> path;
+    in property <string> x_value;
+    in property <string> y_value;
+    // Row context such as the output name; empty when the page has none.
+    in property <string> context;
+    // X then Y, in reading order.
+    callback committed(string, string, string);
+
+    // Drafts the user is typing. A rejected commit rebuilds the row while the model
+    // still holds its old pair, so these are not bound to the model: they are seeded
+    // from it, restored from the parked slot, and never cleared by a commit attempt.
+    in-out property <string> x_text;
+    in-out property <string> y_text;
+    // The model value each draft was seeded from. A draft that differs from its seed
+    // is uncommitted and wins over incoming model values.
+    private property <string> x_seed;
+    private property <string> y_seed;
+
+    init => {
+        root.x_text = PositionDraft.path == root.path && PositionDraft.x_text != root.x_value
+            ? PositionDraft.x_text
+            : root.x_value;
+        root.y_text = PositionDraft.path == root.path && PositionDraft.y_text != root.y_value
+            ? PositionDraft.y_text
+            : root.y_value;
+        root.x_seed = root.x_value;
+        root.y_seed = root.y_value;
+        // A pair that already reached the model is not a draft: drop it so the next
+        // rebuild, and any later external change, seeds from the model again.
+        if (PositionDraft.path == root.path
+            && root.x_text == root.x_value
+            && root.y_text == root.y_value) {
+            PositionDraft.path = "";
+        }
+    }
+
+    // Park an uncommitted pair for the next instance and drop the slot once both
+    // drafts match the model again.
+    function park_drafts() {
+        if (root.x_text != root.x_value || root.y_text != root.y_value) {
+            PositionDraft.path = root.path;
+            PositionDraft.x_text = root.x_text;
+            PositionDraft.y_text = root.y_text;
+        } else if (PositionDraft.path == root.path) {
+            PositionDraft.path = "";
+        }
+    }
+
+    changed x_text => { root.park_drafts(); }
+    changed y_text => { root.park_drafts(); }
+
+    // Refresh an axis the user has not edited, and adopt the model once a commit of
+    // this axis lands. A draft that matches neither keeps what was typed.
+    changed x_value => {
+        if (root.x_text == root.x_seed || root.x_text == root.x_value) {
+            root.x_seed = root.x_value;
+            root.x_text = root.x_value;
+        }
+        root.park_drafts();
+    }
+
+    changed y_value => {
+        if (root.y_text == root.y_seed || root.y_text == root.y_value) {
+            root.y_seed = root.y_value;
+            root.y_text = root.y_value;
+        }
+        root.park_drafts();
+    }
+
+    // The pair is as wide as one stepper; the caption sits beside it, so the row
+    // keeps the ordinary single-line height.
+    width: Theme.field-width + Theme.gap-controls + caption.preferred-width;
+    height: Theme.control-height;
+
+    HorizontalLayout {
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        // Each field keeps half of `field-width`, so both fit at the minimum window
+        // and a six-digit value plus a minus sign stays inside it.
+        Rectangle {
+            width: (Theme.field-width - Theme.gap-controls) / 2;
+            height: Theme.control-height;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-container-high;
+            border-width: Theme.stroke-thin;
+            border-color: x_input.has-focus ? Theme.primary : Theme.outline-variant;
+
+            HorizontalLayout {
+                padding-left: Theme.space-md;
+                padding-right: Theme.space-md;
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "X";
+                    color: Theme.on-surface-variant;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-mini;
+                    font-weight: 600;
+                }
+
+                x_input := TextInput {
+                    text <=> root.x_text;
+                    accessible-label: root.context == ""
+                        ? "X position"
+                        : "X position for " + root.context;
+                    single-line: true;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    height: 100%;
+                    accepted => { root.committed(root.path, root.x_text, root.y_text); }
+                    changed has-focus => {
+                        if (!self.has-focus
+                            && (root.x_text != root.x_seed || root.y_text != root.y_seed)) {
+                            root.committed(root.path, root.x_text, root.y_text);
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: (Theme.field-width - Theme.gap-controls) / 2;
+            height: Theme.control-height;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-container-high;
+            border-width: Theme.stroke-thin;
+            border-color: y_input.has-focus ? Theme.primary : Theme.outline-variant;
+
+            HorizontalLayout {
+                padding-left: Theme.space-md;
+                padding-right: Theme.space-md;
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "Y";
+                    color: Theme.on-surface-variant;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-mini;
+                    font-weight: 600;
+                }
+
+                y_input := TextInput {
+                    text <=> root.y_text;
+                    accessible-label: root.context == ""
+                        ? "Y position"
+                        : "Y position for " + root.context;
+                    single-line: true;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    height: 100%;
+                    accepted => { root.committed(root.path, root.x_text, root.y_text); }
+                    changed has-focus => {
+                        if (!self.has-focus
+                            && (root.x_text != root.x_seed || root.y_text != root.y_seed)) {
+                            root.committed(root.path, root.x_text, root.y_text);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empty is not an error: omitting the key is how Umbriel asks for automatic
+        // placement, and clearing both fields restores that.
+        caption := Text {
+            text: "Automatic when unset";
+            color: Theme.on-surface-variant;
+            font-family: Theme.font-family;
+            font-size: Theme.font-caption;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+}
+
 export component ResetButton inherits Rectangle {
     in property <string> label: "Reset to default";
     callback clicked();
@@ -1250,12 +1485,15 @@ export component FileRouteRow inherits Rectangle {
     }
 }
 
-// One inventory row in the All config files card: mono path, status pill,
-// summary, and the single action for the file's state.
+// One inventory row in the Config files card: mono path, status pill, summary,
+// an optional impact line, and a trailing action cluster for the file's state.
 export component ConfigFileRow inherits Rectangle {
     in property <string> path;
     in property <string> status;
     in property <string> summary;
+    // What the file contributes when it is loaded or excluded, e.g. "3 sections".
+    // Empty hides the line; Rust owns the wording.
+    in property <string> impact: "";
     in property <bool> loaded;
     in property <bool> ignored;
     in property <bool> loadable;
@@ -1312,6 +1550,7 @@ export component ConfigFileRow inherits Rectangle {
 
         if !root.compact : VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0;
             spacing: Theme.gap-stack;
             alignment: start;
 
@@ -1343,45 +1582,63 @@ export component ConfigFileRow inherits Rectangle {
             wrap: no-wrap;
             overflow: elide;
             horizontal-stretch: 1;
+            min-width: 0;
             vertical-alignment: center;
         }
 
-        Badge {
-            text: root.status;
-            visible: root.status != "";
-            tint: root.status-tint;
-            text-color: root.status-text;
-        }
+        // Trailing cluster: impact, status, then the state's actions. It keeps its
+        // intrinsic width and stays at the row's right edge, so the buttons line up
+        // down the card instead of trailing each summary at a different x.
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            alignment: end;
+            spacing: Theme.gap-controls;
+            cross-axis-alignment: center;
 
-        ToolButton {
-            label: "Edit";
-            accessible-text: "Edit " + root.path;
-            visible: root.loaded;
-            clicked => { root.edit(root.path); }
-        }
+            if root.impact != "" : Text {
+                text: root.impact;
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-mini;
+                wrap: no-wrap;
+                overflow: elide;
+                vertical-alignment: center;
+            }
 
-        ToolButton {
-            label: "Load";
-            accessible-text: "Load " + root.path;
-            visible: !root.loaded && !root.ignored && root.loadable;
-            enabled: root.actions_enabled;
-            clicked => { root.load(root.path); }
-        }
+            if root.status != "" : Badge {
+                text: root.status;
+                tint: root.status-tint;
+                text-color: root.status-text;
+            }
 
-        ToolButton {
-            label: "Ignore";
-            accessible-text: "Ignore " + root.path;
-            visible: !root.loaded && !root.ignored;
-            enabled: root.actions_enabled;
-            clicked => { root.ignore(root.path); }
-        }
+            // `if`, not `visible`: a hidden action would still reserve its width and push
+            // the cluster past the row at the minimum window.
+            if root.loaded : ToolButton {
+                label: "Edit";
+                accessible-text: "Edit " + root.path;
+                clicked => { root.edit(root.path); }
+            }
 
-        ToolButton {
-            label: "Unignore";
-            accessible-text: "Unignore " + root.path;
-            visible: root.ignored;
-            enabled: root.actions_enabled;
-            clicked => { root.unignore(root.path); }
+            if !root.loaded && !root.ignored && root.loadable : ToolButton {
+                label: "Include";
+                accessible-text: "Include " + root.path;
+                enabled: root.actions_enabled;
+                clicked => { root.load(root.path); }
+            }
+
+            if !root.loaded && !root.ignored : ToolButton {
+                label: "Exclude";
+                accessible-text: "Exclude " + root.path;
+                enabled: root.actions_enabled;
+                clicked => { root.ignore(root.path); }
+            }
+
+            if root.ignored : ToolButton {
+                label: "Unignore";
+                accessible-text: "Unignore " + root.path;
+                enabled: root.actions_enabled;
+                clicked => { root.unignore(root.path); }
+            }
         }
     }
 }
@@ -1442,9 +1699,8 @@ export component KeybindRow inherits Rectangle {
             overflow: elide;
         }
 
-        Badge {
+        if root.conflict : Badge {
             text: "Conflict";
-            visible: root.conflict;
             tint: Theme.error;
             text-color: Theme.on-primary;
         }
@@ -2502,6 +2758,9 @@ export component SettingEntry inherits Rectangle {
     in property <string> notice_label;
     in property <string> key;
     in property <string> path;
+    // Group title, which is the output name on the Outputs page; used by controls
+    // whose fields need the surrounding context in their accessible name.
+    in property <string> context;
     in property <string> value;
     in property <string> kind;
     in property <string> type-name;
@@ -2532,6 +2791,7 @@ export component SettingEntry inherits Rectangle {
     callback set_enum(string, string);
     callback set_number(string, float);
     callback set_text(string, string);
+    callback set_position(string, string, string);
     callback set_list_item(string, int, string);
     callback add_list_item(string, string);
     callback remove_list_item(string, int);
@@ -2813,12 +3073,24 @@ export component SettingEntry inherits Rectangle {
                         label: root.label;
                         committed(value) => { root.set_text(root.key, value); }
                     }
+
+                    // A position row keeps the ordinary single-line row height: its
+                    // control is a pair of numeric fields, not a list body.
+                    if !root.inline-editor && root.editable && root.kind == "position" : PositionControl {
+                        path: root.key;
+                        x_value: root.items.length > 0 ? root.items[0] : "";
+                        y_value: root.items.length > 1 ? root.items[1] : "";
+                        context: root.context;
+                        committed(path, x, y) => { root.set_position(path, x, y); }
+                    }
                 }
             }
 
-            Text {
+            // Conditional, not `visible`: a hidden element still takes part in a layout,
+            // so an absent notice would reserve a line plus `gap-controls` that the
+            // fixed row height does not budget for.
+            if root.notice != "" : Text {
                 text: root.notice;
-                visible: root.notice != "";
                 color: Theme.secondary;
                 font-family: Theme.font-family;
                 font-size: Theme.font-caption;
@@ -2926,47 +3198,66 @@ export component DiagnosticEntry inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 }
 
-export component StatCard inherits Rectangle {
-    in property <string> title;
+// One flat label/value row in a Dashboard section card. The card owns the surface,
+// border, and padding; the row adds only its inset divider and an optional status pill.
+export component DetailRow inherits Rectangle {
+    in property <string> label;
     in property <string> value;
-    in property <string> detail;
+    // Paths and other machine text use the mono face.
+    in property <bool> mono: false;
+    in property <bool> divider: false;
+    // Short status word such as "matches"; empty hides the pill. The pill carries the
+    // word as text, so the state never depends on color alone.
+    in property <string> indicator: "";
+    in property <bool> indicator_ok: true;
 
-    height: Theme.stat-card-height;
-    border-radius: Theme.radius-xl;
-    background: Theme.surface-container;
-    border-width: Theme.stroke-thin;
-    border-color: Theme.outline-variant;
+    height: Theme.row-height-xs;
+    background: transparent;
 
-    VerticalLayout {
-        padding: Theme.panel-padding;
-        spacing: Theme.gap-stack;
-        alignment: center;
+    if root.divider : Rectangle {
+        width: 100%;
+        height: Theme.stroke-thin;
+        background: Theme.outline-variant;
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
 
         Text {
-            text: root.title;
+            text: root.label;
+            width: Theme.config-path-width;
             color: Theme.on-surface-variant;
             font-family: Theme.font-family;
-            font-size: Theme.font-mini;
-            font-weight: 600;
+            font-size: Theme.font-body;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
         }
 
         Text {
             text: root.value;
+            horizontal-stretch: 1;
+            min-width: 0;
             color: Theme.on-surface;
-            font-family: Theme.font-family;
-            font-size: Theme.font-title;
-            font-weight: 600;
+            font-family: root.mono ? Theme.font-mono : Theme.font-family;
+            font-size: Theme.font-caption;
+            vertical-alignment: center;
+            wrap: no-wrap;
             overflow: elide;
-            width: 100%;
+            // The line elides; keep the full value available to assistive technology.
+            accessible-label: root.value;
         }
 
-        Text {
-            text: root.detail;
-            color: Theme.on-surface-variant;
-            font-family: Theme.font-family;
-            font-size: Theme.font-mini;
-            overflow: elide;
-            width: 100%;
+        if root.indicator != "" : Badge {
+            text: root.indicator;
+            tint: root.indicator_ok ? Theme.primary-container : Theme.secondary-container;
+            text-color: root.indicator_ok
+                ? Theme.on-primary-container
+                : Theme.on-secondary-container;
+            horizontal-stretch: 0;
         }
     }
 }

@@ -70,6 +70,15 @@ Planned: read `~/.config/noctalia/palettes/<name>.json` for
 addition would make built-in and wallpaper palettes exact. Vespera never requires
 Noctalia to be running.
 
+The desktop UI font is adopted only when it is proportional. At startup a one-shot
+`fc-match -f '%{spacing}'` probe reads the candidate family, and a reported spacing of
+`100` means monospaced, so the UI falls back to `Sans`; any other or unknown spacing
+keeps the candidate, and a missing `fc-match`, a non-zero exit, or unparseable output
+keeps it too, so font discovery never blocks startup. No candidate also means `Sans`.
+The rule exists because a GTK UI font that is a coding font would otherwise monospace
+the whole application, sidebar included; the monospace font comes separately from
+`monospace-font-name` and is unaffected.
+
 ## 3. License and framework decision
 
 | Component | License | Consequence |
@@ -134,6 +143,15 @@ without explicit maintainer approval.
 - Not a general TOML editor; the raw editor is a fallback, not the product.
 - Not a replacement for Noctalia's own settings window.
 - No privileged operations, silent sudo, or automatic session restart.
+- No telemetry, accounts, or network services, beyond one recorded exception: a
+  read-only `GET` to this repository's public GitHub Releases API to learn the latest
+  published version. It is notify-only, user-disableable (off means no outbound request
+  at all, including the manual check), quiet on failure, and never acts on the system
+  without an explicit user action; it never downloads or executes an artifact, never
+  installs or self-replaces (`.deb`/`.rpm` installs stay with the package manager, and the
+  UI says so), and sends no identifiers, accounts, or usage data. It uses `ureq` 2.12.1
+  with rustls (no OpenSSL or native-tls), one 5 s budget for the request, and HTTPS only.
+  Trust model and the reason it may never become an installer: §13.
 
 **v1 acceptance:** a user can open Vespera in a fresh Umbriel session, change corner
 radius, blur, gaps, a keybind, and a window rule, preview scalar changes, stage rule and
@@ -329,9 +347,9 @@ for display.
    and a scalar promoted to a table keeps its original value decor.
 3. Write each candidate next to its target so relative includes resolve.
 4. Validate the staged candidate when the main config is the only changed file (field
-   saves and main-config raw saves) and block on errors. Include-only, multi-file, routed,
-   and new-include saves cannot be checked until every candidate is in place; they rely on
-   the transaction marker and the post-publish check.
+   saves and main-config raw saves) and block on blocking diagnostics. Include-only,
+   multi-file, routed, and new-include saves cannot be checked until every candidate is in
+   place; they rely on the transaction marker and the post-publish check.
 5. With backups enabled, write every target's original bytes to a private `0600` file
    under `$XDG_STATE_HOME/vespera/backups/<timestamp>/`, fsync it, and read it back before
    the first rename. A backup failure aborts the save with every target untouched. The
@@ -340,21 +358,28 @@ for display.
    exact original and published bytes, mode, and whether it existed.
 7. Publish by atomic rename, preserving mode. If a target is a symlink, resolve and write
    the target, keeping the symlink.
-8. Validate the merged configuration. On errors, or a post-publish validation that cannot
-   run, restore every published target from the marker through a same-directory temp file
-   and rename, never a plain overwrite. Warnings are reported after a successful save.
+8. Validate the merged configuration under the one policy shared by every write gate:
+   block when any diagnostic severity is not exactly `warning`, or when `valid` is false
+   with no diagnostics; report warnings after a successful save. On a blocking report, or
+   a post-publish validation that cannot run, restore every published target from the
+   recorded originals through a same-directory temp file and rename, never a plain
+   overwrite.
 9. On success, remove the marker and clear the preview override so the file value takes
    effect.
 
 Startup reconciles an interrupted save before the configuration is read. The marker records
-each target's original and published bytes and mode. If the merged config validates, the
-save is kept and the marker dropped. Otherwise a target still holding its original is left
-alone, one still matching what Vespera published is restored to its original bytes (or
-removed when the save created it), and anything else is a conflict: left untouched, the
-marker kept, and the paths reported. When validation cannot run, the marker is kept and
-recovery retries on the next start. An unreadable marker moves to
+each target's original and published bytes and mode. If the merged config has no blocking
+diagnostics, the save is kept and the marker dropped. Otherwise a target still holding its
+original is left alone, one still matching what Vespera published is restored to its
+original bytes (or removed when the save created it), and anything else is a conflict: left
+untouched, the marker kept, and the paths reported. When validation cannot run, the marker
+is kept and recovery retries on the next start. An unreadable marker moves to
 `save-transaction.corrupt.json` so saving continues; a readable marker blocks a new save
-until recovery runs.
+until recovery runs. Recovery judges the merged report only, not each target: a crash
+between publishing an include and the root rename can keep already-published include bytes
+when the merged config is warning-only. Nothing is corrupt, because the merged config is
+non-blocking. The policy trusts Umbriel's severity label; an unrecognised severity blocks,
+but an upstream downgrade of a real error to `warning` would loosen every gate.
 
 Undo/redo replays a history of the pending-edit map: every change pushes a snapshot of
 the staged values, and undo or redo restores one. Nothing reaches disk until Save, so
@@ -396,15 +421,25 @@ The merged rule list is a concatenation. Each entry tracks its source file:
 ### External changes
 
 A one-second content timer on the UI thread compares the main config, loaded includes,
-missing/optional includes, and the routing sidecar. It detects atomic replacements
-without a runtime dependency or background thread.
+missing/optional includes, the preferred user config, and the routing sidecar. It detects
+atomic replacements without a runtime dependency or background thread.
 
 - Clean editor: offer explicit Refresh (no silent reload).
 - Dirty editor: show "Config changed on disk" with Refresh / Keep mine; saves and route
   updates are blocked while stale.
+- Refresh (and Rescan, which shares it) re-resolves the main config and promotes a user
+  config that has appeared, upgrading only: a writable user root is never replaced, and
+  the selection never downgrades — a user root that disappears keeps its path so the
+  first-run card returns, deliberately unlike Umbriel's reload. `--config` and
+  `$VESPERA_CONFIG` are pinned.
+  Selection is classified as explicit, environment, user, packaged, or missing-user; the
+  chosen root is logged and a status line names it on switch.
+- While a packaged root is selected, the watcher baselines the missing preferred user
+  config, so creating that file raises the external-change banner. Reload still needs an
+  explicit Refresh.
 - Ignore events from Vespera's own writes by updating only the written files' baselines.
 - Refuse to write a packaged configuration under `/usr` and say why; a read-only-file
-  warning is planned, not implemented.
+  warning is planned, not shipped.
 
 ### Diagnostics
 
@@ -484,9 +519,13 @@ Target behavior, not a description of current state.
   session is never restarted automatically; listing the exact keys behind the badge is
   planned.
 - **Danger flags**: output mode changes, session actions, removing includes.
-- **Empty/absent states**: no user config → create a comment-only starter file after
-  validation, from the Dashboard (shipped); a create-from-example variant is planned. No
-  `umbriel` binary → locate it; no Noctalia → fallback palette.
+- **Empty/absent states**: no user config → the Dashboard creates a comment-only starter
+  file after validation (shipped). When a packaged config is selected instead, the same
+  card offers **Copy configuration** as the primary action, which copies the packaged
+  bytes exactly, validates them, and turns editing on, with **Create blank configuration**
+  as the secondary action (shipped); no offer is made over an explicit, environment-pinned,
+  or existing user selection. No `umbriel` binary → locate it; no Noctalia → fallback
+  palette.
 - **Raw editor**: syntax-highlighted TOML with exact-text writes, validation, and a
   format/preserve choice; never the primary path.
 - **Keyboard**: tab order, arrow keys in segmented controls, Esc cancels preview, Ctrl+S
@@ -524,7 +563,8 @@ The v1 acceptance sentence is in [Product scope](#4-product-scope).
 | Slint a11y gaps | Keyboard-first UI; GTK4 fallback if accessibility becomes required |
 | Noctalia palette not exactly exportable | Custom palettes exact; others approximated; propose upstream IPC |
 | AppImage needs FUSE at runtime | Document `libfuse2` and the `--appimage-extract-and-run` fallback; `.deb` and `.rpm` avoid FUSE |
-| Unsigned artifacts, no repository | Publish `SHA256SUMS` with every release; package signing, a repository, and auto-update are planned |
+| Unsigned artifacts, no repository | Publish `SHA256SUMS` with every release; package signing and a repository remain planned. Automatic update is rejected: unsigned artifacts with checksums served from the same origin give no trust anchor, so an in-app self-update would be unsafe |
+| Notify-only release check growing into an installer | The check is a read-only API `GET` with no download, execution, or self-replacement (§4); trust is TLS to GitHub plus the public API response, which is also why no automatic update path may exist; implemented with `ureq` 2.12.1 and rustls, HTTPS only, one 5 s request budget, no retries or fallback host |
 | Flatpak cannot run host `umbriel` | Deferred: needs a `flatpak-spawn --host` bridge and broad home access (`--filesystem=home`) (§4) |
 | Restart-required changes confuse users | Metadata flag, explicit banner, never auto-restart |
 | Regex/keybind semantics drift | Validate through Umbriel; test against live IPC data |

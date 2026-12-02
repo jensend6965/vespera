@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
 description = "A native settings app for the Umbriel Wayland compositor"
-repository = "https://github.com/jensend6965/vespera"
+repository = "https://github.com/jensend6965/vespera-umbriel-gui-settings"
 readme = "README.md"
 keywords = ["wayland", "compositor", "settings", "slint", "umbriel"]
 categories = ["gui", "config"]
@@ -45,7 +45,7 @@ assets = [
 name = "vespera"
 license = "GPL-3.0-or-later"
 summary = "Unofficial settings GUI for the Umbriel Wayland compositor"
-url = "https://github.com/jensend6965/vespera"
+url = "https://github.com/jensend6965/vespera-umbriel-gui-settings"
 # cargo-generate-rpm 0.21.1 renders the RPM DESCRIPTION from `summary` while
 # `summary` is set: the full no-affiliation paragraph ships in the packaged
 # README.md and CHANGELOG.md, the one-line disclaimer ships in CREDITS.md
@@ -97,6 +97,7 @@ toml = "0.9"
 toml_edit = "0.23"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = "2"
 url = "2"
 
 [build-dependencies]

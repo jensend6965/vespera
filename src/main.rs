@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use slint::ComponentHandle;
 use vespera::instance::SingleInstance;
-use vespera::{AppWindow, app};
+use vespera::{AppWindow, app, update};
 
 struct Args {
     config: Option<PathBuf>,
@@ -47,6 +47,7 @@ fn main() -> Result<()> {
     );
     let ui = AppWindow::new()?;
     app.attach(&ui);
+    update::attach_update_check(&ui, update::fetch_latest);
     ui.run()?;
     Ok(())
 }

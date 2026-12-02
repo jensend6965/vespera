@@ -287,6 +287,64 @@ mod tests {
         (sources, destinations)
     }
 
+    fn now_seconds() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0)
+    }
+
+    /// Export names are stamped from `SystemTime::now()` inside the code under
+    /// test. Claiming only the current second silently skips the collision
+    /// branch when the clock ticks between the claim and the call, so claim a
+    /// window and prove the produced name is one of those names plus a suffix.
+    fn stamp_window() -> Vec<u64> {
+        let now = now_seconds();
+        (now.saturating_sub(2)..=now + 60).collect()
+    }
+
+    fn claim_directories(
+        parent: &Path,
+        stamps: &[u64],
+        name: impl Fn(u64) -> String,
+    ) -> Vec<(u64, PathBuf)> {
+        stamps
+            .iter()
+            .map(|stamp| {
+                let directory = parent.join(name(*stamp));
+                fs::create_dir(&directory).unwrap();
+                fs::write(directory.join("keep.txt"), format!("keep {stamp}")).unwrap();
+                (*stamp, directory)
+            })
+            .collect()
+    }
+
+    fn split_collision_suffix(directory: &Path) -> Option<(String, usize)> {
+        let name = directory.file_name()?.to_str()?;
+        let (base, suffix) = name.rsplit_once('-')?;
+        Some((base.to_string(), suffix.parse().ok()?))
+    }
+
+    fn assert_claims_untouched(claimed: &[(u64, PathBuf)]) {
+        for (stamp, directory) in claimed {
+            assert_eq!(
+                fs::read_dir(directory)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                vec!["keep.txt".to_string()],
+                "{} was written into",
+                directory.display()
+            );
+            assert_eq!(
+                fs::read_to_string(directory.join("keep.txt")).unwrap(),
+                format!("keep {stamp}"),
+                "{} lost its contents",
+                directory.display()
+            );
+        }
+    }
+
     #[test]
     fn exports_main_includes_and_sidecar_with_relative_paths() {
         let env = TempEnv::new("basic");
@@ -388,12 +446,54 @@ mod tests {
         let root = env.config.join("config.toml");
         fs::write(&root, "[appearance]\ncorner_radius = 8\n").unwrap();
         let config = ConfigModel::load(&root);
+        let exports = env.state.join("vespera").join("exports");
+        fs::create_dir_all(&exports).unwrap();
+        let stamps = stamp_window();
+        let claimed = claim_directories(&exports, &stamps, |stamp| stamp.to_string());
+
         let first = export_to_exports_root(&config, &env.state).unwrap();
+        let (first_base, first_suffix) =
+            split_collision_suffix(&first.directory).unwrap_or_else(|| {
+                panic!(
+                    "{} has no collision suffix; the claimed-name collision was skipped",
+                    first.directory.display()
+                )
+            });
+        let first_stamp: u64 = first_base.parse().expect("numeric export directory");
+        assert!(
+            stamps.contains(&first_stamp),
+            "the export skipped the claimed names: {}",
+            first.directory.display()
+        );
+        assert_eq!(
+            first_suffix, 0,
+            "the first export did not take the first free suffix"
+        );
+
         let second = export_to_exports_root(&config, &env.state).unwrap();
+        let (second_base, second_suffix) = split_collision_suffix(&second.directory)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} has no collision suffix; the claimed-name collision was skipped",
+                    second.directory.display()
+                )
+            });
+        let second_stamp: u64 = second_base.parse().expect("numeric export directory");
+        assert!(stamps.contains(&second_stamp));
+        if second_base == first_base {
+            assert_eq!(
+                second_suffix, 1,
+                "a same-second export reused a claimed name"
+            );
+        } else {
+            assert_eq!(second_suffix, 0);
+        }
+
         assert_ne!(first.directory, second.directory);
         assert!(first.directory.is_dir());
         assert!(second.directory.is_dir());
         assert_eq!(first.files, second.files);
+        assert_claims_untouched(&claimed);
     }
 
     #[test]
@@ -454,12 +554,56 @@ mod tests {
         let config = ConfigModel::load(&root);
         let destination = env.dir.join("portal-export");
         fs::create_dir_all(&destination).unwrap();
+        let stamps = stamp_window();
+        let names: Vec<String> = stamps
+            .iter()
+            .map(|stamp| format!("vespera-export-{}", utc_timestamp(*stamp)))
+            .collect();
+        let claimed = claim_directories(&destination, &stamps, |stamp| {
+            format!("vespera-export-{}", utc_timestamp(stamp))
+        });
+
         let first = export_configs_to(&config, &destination).unwrap();
+        let (first_base, first_suffix) =
+            split_collision_suffix(&first.directory).unwrap_or_else(|| {
+                panic!(
+                    "{} has no collision suffix; the claimed-name collision was skipped",
+                    first.directory.display()
+                )
+            });
+        assert!(
+            names.contains(&first_base),
+            "the export skipped the claimed names: {}",
+            first.directory.display()
+        );
+        assert_eq!(
+            first_suffix, 0,
+            "the first export did not take the first free suffix"
+        );
+
         let second = export_configs_to(&config, &destination).unwrap();
+        let (second_base, second_suffix) = split_collision_suffix(&second.directory)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} has no collision suffix; the claimed-name collision was skipped",
+                    second.directory.display()
+                )
+            });
+        assert!(names.contains(&second_base));
+        if second_base == first_base {
+            assert_eq!(
+                second_suffix, 1,
+                "a same-second export reused a claimed name"
+            );
+        } else {
+            assert_eq!(second_suffix, 0);
+        }
+
         assert_ne!(first.directory, second.directory);
         assert!(first.directory.is_dir());
         assert!(second.directory.is_dir());
         assert_eq!(first.files, second.files);
+        assert_claims_untouched(&claimed);
     }
 
     #[test]
@@ -470,21 +614,52 @@ mod tests {
         let config = ConfigModel::load(&root);
         let destination = env.dir.join("portal-export");
         fs::create_dir_all(&destination).unwrap();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
-        let claimed = destination.join(format!("vespera-export-{}", utc_timestamp(stamp)));
-        fs::create_dir(&claimed).unwrap();
-        fs::write(claimed.join("keep.txt"), "keep").unwrap();
+        let stamps = stamp_window();
+        let names: Vec<String> = stamps
+            .iter()
+            .map(|stamp| format!("vespera-export-{}", utc_timestamp(*stamp)))
+            .collect();
+        let claimed = claim_directories(&destination, &stamps, |stamp| {
+            format!("vespera-export-{}", utc_timestamp(stamp))
+        });
 
         let result = export_configs_to(&config, &destination).unwrap();
 
-        assert_ne!(result.directory, claimed);
+        let (base, suffix) = split_collision_suffix(&result.directory).unwrap_or_else(|| {
+            panic!(
+                "{} has no collision suffix; the claimed-name collision was skipped",
+                result.directory.display()
+            )
+        });
+        assert!(
+            names.contains(&base),
+            "the export skipped the claimed names: {}",
+            result.directory.display()
+        );
+        assert_eq!(suffix, 0, "the export did not take the first free suffix");
         assert_eq!(result.directory.parent(), Some(destination.as_path()));
         assert!(result.directory.is_dir());
+        assert_claims_untouched(&claimed);
+    }
+
+    #[test]
+    fn create_export_directory_uses_the_first_free_suffix() {
+        let env = TempEnv::new("suffix-order");
+        let parent = env.dir.join("claims");
+        fs::create_dir_all(&parent).unwrap();
+        fs::create_dir(parent.join("vespera-export-x")).unwrap();
+        fs::write(parent.join("vespera-export-x/keep.txt"), "keep").unwrap();
+
         assert_eq!(
-            fs::read_to_string(claimed.join("keep.txt")).unwrap(),
+            create_export_directory(&parent, "vespera-export-x").unwrap(),
+            parent.join("vespera-export-x-0")
+        );
+        for suffix in 1..10 {
+            fs::create_dir(parent.join(format!("vespera-export-x-{suffix}"))).unwrap();
+        }
+        assert!(create_export_directory(&parent, "vespera-export-x").is_none());
+        assert_eq!(
+            fs::read_to_string(parent.join("vespera-export-x/keep.txt")).unwrap(),
             "keep"
         );
     }
