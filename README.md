@@ -1,5 +1,7 @@
 # Vespera
 
+![Vespera banner: gradient wordmark with slanted screenshots of the Dashboard, Colors, and Window Rules pages](docs/screenshot-hero.png)
+
 A native settings app for the [Umbriel](https://github.com/noctalia-dev/umbriel) Wayland
 compositor, written in Rust with a [Slint](https://slint.dev) UI.
 
@@ -16,8 +18,7 @@ compositor, written in Rust with a [Slint](https://slint.dev) UI.
 | --- | --- |
 | ![Appearance](docs/screenshot-appearance.png) | ![Colors](docs/screenshot-colors.png) |
 | ![Window rules](docs/screenshot-rules.png) | ![Keybinds](docs/screenshot-keybinds.png) |
-
-![Raw TOML](docs/screenshot-raw.png)
+| ![Outputs page with workspace, HDR, layout, mode, position, and scale rows for one monitor](docs/screenshot-outputs.png) | ![Raw TOML editor with syntax highlighting and line numbers](docs/screenshot-raw.png) |
 
 Screenshots are captured from a synthetic demo configuration, not a real user config.
 
@@ -70,6 +71,20 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Palette import from the system theme files, plus an About page with license and credits.
 - Notify-only update check: one request to the public GitHub Releases API, disableable,
   and it never downloads or installs anything.
+
+## Themes
+
+Vespera follows the running Noctalia palette; the same Dashboard is shown below under four
+palettes.
+
+![Montage of the Vespera Dashboard under four palettes: green top-left, light top-right, violet bottom-left, blue bottom-right](docs/screenshot-palettes.png)
+
+<details>
+<summary>Animated palette preview</summary>
+
+![Animated four-frame preview of the same Dashboard cycling through green, light, violet, and blue palettes](docs/screenshot-palettes.gif)
+
+</details>
 
 ## Requirements
 
