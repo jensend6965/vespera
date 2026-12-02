@@ -91,10 +91,11 @@ zero squares every surface. Inner radius is one step smaller.
 
 `mini` badges/paths, `caption` descriptions/buttons, `body` labels/inputs, `title` section
 titles, `header` page title. Weights 400 body, 600 labels/buttons/badges, 700 page title.
-`font-mono` values/raw TOML, from `monospace-font-name`; `font-family` adopts the system
-UI font only when fontconfig reports proportional spacing (`fc-match -f '%{spacing}'`
-answer other than `100`), otherwise `Sans`. Icons 12/16/20/24 px;
-borders `stroke-thin` 1 px.
+`font-family` always follows the system font, resolved from `gsettings
+org.gnome.desktop.interface font-name`, else GTK `settings.ini` `gtk-font-name=`, else
+`Sans`; Vespera never ships, forces, or falls back to a separate UI font. `font-mono`
+stays a separate family for paths, raw TOML, and code, from `monospace-font-name`.
+Icons 12/16/20/24 px; borders `stroke-thin` 1 px.
 
 | Token | Value | | Token | Value |
 | --- | --- | --- | --- | --- |

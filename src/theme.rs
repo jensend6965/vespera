@@ -181,34 +181,13 @@ pub fn apply_window_radius(ui: &AppWindow, radius: f32) {
 }
 
 fn ui_font() -> String {
-    let candidate = gsettings_font("font-name").or_else(gtk_settings_font);
-    resolve_ui_font(candidate, font_spacing)
-}
-
-fn resolve_ui_font(candidate: Option<String>, spacing: impl Fn(&str) -> Option<i32>) -> String {
-    candidate
-        .filter(|family| accepts_ui_font(spacing(family)))
-        .unwrap_or_else(|| "Sans".to_string())
-}
-
-fn accepts_ui_font(spacing: Option<i32>) -> bool {
-    spacing != Some(100)
-}
-
-fn parse_font_spacing(output: &str) -> Option<i32> {
-    output.trim().parse().ok()
-}
-
-fn font_spacing(family: &str) -> Option<i32> {
-    let output = Command::new("fc-match")
-        .args(["-f", "%{spacing}", family])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout))
-        .and_then(|stdout| parse_font_spacing(&stdout))
+    if let Some(font) = gsettings_font("font-name") {
+        return font;
+    }
+    if let Some(font) = gtk_settings_font() {
+        return font;
+    }
+    "Sans".to_string()
 }
 
 fn mono_font() -> String {
@@ -504,73 +483,6 @@ mod tests {
         assert_eq!(gtk_font_family("Sans").as_deref(), Some("Sans"));
         assert_eq!(gtk_font_family("   "), None);
     }
-
-    // ---- UI font guard -------------------------------------------------
-    // The helpers above are resolved against fontconfig; these tests stay pure.
-
-    #[test]
-    fn parse_font_spacing_reads_fontconfig_output() {
-        assert_eq!(parse_font_spacing("100"), Some(100));
-        assert_eq!(parse_font_spacing("0"), Some(0));
-        assert_eq!(parse_font_spacing(" 90 "), Some(90));
-        assert_eq!(parse_font_spacing(""), None);
-        assert_eq!(parse_font_spacing("   "), None);
-        assert_eq!(parse_font_spacing("abc"), None);
-        // Negative values never come from fc-match, but the parser is
-        // syntax-only: the monospace policy lives in accepts_ui_font, and
-        // -1 is not 100, so it parses and is accepted as unknown spacing.
-        assert_eq!(parse_font_spacing("-1"), Some(-1));
-    }
-
-    #[test]
-    fn accepts_ui_font_rejects_monospace_only() {
-        // Unknown spacing must not discard a valid font when fontconfig is
-        // unavailable, so it is accepted.
-        assert!(accepts_ui_font(None));
-        assert!(accepts_ui_font(Some(0)));
-        assert!(accepts_ui_font(Some(90)));
-        assert!(accepts_ui_font(Some(110)));
-        // Only fontconfig spacing 100 is monospaced.
-        assert!(!accepts_ui_font(Some(100)));
-        // Every other value is not 100, so it is accepted: the rule is
-        // complete with 100 as the sole rejection.
-        assert!(accepts_ui_font(Some(120)));
-        assert!(accepts_ui_font(Some(-1)));
-        assert!(accepts_ui_font(Some(i32::MAX)));
-    }
-
-    #[test]
-    fn resolve_ui_font_keeps_a_proportional_family() {
-        assert_eq!(
-            resolve_ui_font(Some("Noto Sans".to_string()), |_| Some(0)),
-            "Noto Sans"
-        );
-        // A failed probe is not evidence of monospace.
-        assert_eq!(
-            resolve_ui_font(Some("Noto Sans".to_string()), |_| None),
-            "Noto Sans"
-        );
-    }
-
-    #[test]
-    fn resolve_ui_font_falls_back_for_a_monospace_family() {
-        let candidate = "JetBrainsMonoNL Nerd Font Mono";
-        assert_eq!(
-            resolve_ui_font(Some(candidate.to_string()), |family| {
-                assert_eq!(family, candidate);
-                Some(100)
-            }),
-            "Sans"
-        );
-    }
-
-    #[test]
-    fn resolve_ui_font_falls_back_when_no_candidate() {
-        assert_eq!(resolve_ui_font(None, |_| Some(0)), "Sans");
-        assert_eq!(resolve_ui_font(None, |_| Some(100)), "Sans");
-    }
-
-    // ---- end UI font guard ---------------------------------------------
 
     #[test]
     fn defaults_match_theme_tokens() {

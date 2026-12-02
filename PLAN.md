@@ -70,14 +70,10 @@ Planned: read `~/.config/noctalia/palettes/<name>.json` for
 addition would make built-in and wallpaper palettes exact. Vespera never requires
 Noctalia to be running.
 
-The desktop UI font is adopted only when it is proportional. At startup a one-shot
-`fc-match -f '%{spacing}'` probe reads the candidate family, and a reported spacing of
-`100` means monospaced, so the UI falls back to `Sans`; any other or unknown spacing
-keeps the candidate, and a missing `fc-match`, a non-zero exit, or unparseable output
-keeps it too, so font discovery never blocks startup. No candidate also means `Sans`.
-The rule exists because a GTK UI font that is a coding font would otherwise monospace
-the whole application, sidebar included; the monospace font comes separately from
-`monospace-font-name` and is unaffected.
+The UI font always follows the system font: `gsettings
+org.gnome.desktop.interface font-name`, else GTK `settings.ini` `gtk-font-name=`, else
+`Sans`. Vespera never ships, forces, or falls back to a separate UI font. The monospace
+family comes separately from `monospace-font-name` for paths, raw TOML, and code.
 
 ## 3. License and framework decision
 

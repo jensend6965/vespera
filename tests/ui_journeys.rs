@@ -195,6 +195,65 @@ fn scroll_dashboard_to_inventory(app: &TestApp) {
     settle(300);
 }
 
+/// The vertical extent of an element in window coordinates.
+fn vertical_band(element: &ElementHandle) -> (f32, f32) {
+    let top = element.absolute_position().y;
+    (top, top + element.size().height)
+}
+
+/// A Dashboard `DetailRow` that draws a divider: its divider band and the
+/// bands occupied by its label and value texts.
+struct DetailRowBands {
+    label: String,
+    row_top: f32,
+    divider: (f32, f32),
+    label_text: (f32, f32),
+    value_text: (f32, f32),
+}
+
+/// Reads every materialized DetailRow that has a divider. A clipped row is
+/// absent from the testing backend's tree, so callers collect at more than one
+/// scroll position. The label and value are the first two texts in x order;
+/// an optional indicator Badge follows them.
+fn dashboard_detail_row_bands(app: &TestApp) -> Vec<DetailRowBands> {
+    let mut bands = Vec::new();
+    for row in ElementHandle::find_by_element_type_name(&app.ui, "DetailRow") {
+        let row_width = row.size().width;
+        let divider = row
+            .query_descendants()
+            .match_type_name("Rectangle")
+            .find_all()
+            .into_iter()
+            .find(|element| {
+                let size = element.size();
+                size.height <= 1.5 && (size.width - row_width).abs() <= 0.5
+            });
+        let Some(divider) = divider else { continue };
+        let mut texts = row
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all();
+        texts.sort_by(|left, right| {
+            left.absolute_position()
+                .x
+                .total_cmp(&right.absolute_position().x)
+        });
+        let label = texts.first().expect("a DetailRow renders its label");
+        let value = texts.get(1).expect("a DetailRow renders its value");
+        bands.push(DetailRowBands {
+            label: label
+                .accessible_label()
+                .expect("the label text has an accessible name")
+                .to_string(),
+            row_top: row.absolute_position().y,
+            divider: vertical_band(&divider),
+            label_text: vertical_band(label),
+            value_text: vertical_band(value),
+        });
+    }
+    bands
+}
+
 /// The rules editor pane, inside the editor card on the right of the list.
 fn rule_editor_scroll(app: &TestApp) -> ElementHandle {
     ElementHandle::find_by_element_id(&app.ui, "AppWindow::rule-scroll")
@@ -18429,6 +18488,74 @@ fn informational_prerequisite_notices_have_no_badge() {
         scrolling_note,
     );
     assert_accessible_notice(&output, scrolling_note);
+}
+
+#[test]
+fn dashboard_detail_rows_do_not_overlap_their_dividers() {
+    // The system UI font is adopted unconditionally now, so pin the reported
+    // monospaced family instead of inheriting whatever the test host uses.
+    const FAMILY: &str = "Monospace";
+    for (width, height) in [(1180u32, 780u32), (920, 600)] {
+        let app = TestApp::new(
+            "dashboard-detail-dividers",
+            "[appearance]\ncorner_radius = 8\n",
+            SCHEMA,
+        );
+        app.ui
+            .global::<vespera::Theme>()
+            .set_font_family(FAMILY.into());
+        set_window_size(&app, width, height);
+        app.click_sidebar("Dashboard");
+        settle(300);
+
+        // At 600 px the Updates card starts below the viewport, so gather the
+        // upper cards first and the lower ones after scrolling.
+        let mut bands = dashboard_detail_row_bands(&app);
+        scroll_dashboard_to_inventory(&app);
+        for band in dashboard_detail_row_bands(&app) {
+            if !bands.iter().any(|known| known.label == band.label) {
+                bands.push(band);
+            }
+        }
+
+        for expected in [
+            "Source", "Includes", "Pending", "Metadata", "Schema", "Live", "Latest",
+        ] {
+            assert!(
+                bands.iter().any(|band| band.label == expected),
+                "at {}x{}, {expected:?} must render a divider; measured {:?}",
+                width,
+                height,
+                bands
+                    .iter()
+                    .map(|band| band.label.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        for band in &bands {
+            for (kind, text) in [("label", band.label_text), ("value", band.value_text)] {
+                let clear = band.divider.1 <= text.0 + 0.5 || band.divider.0 >= text.1 - 0.5;
+                assert!(
+                    clear,
+                    "{} {kind} text in {:?} overlaps its divider at {}x{}: \
+                     divider band {:.1}..{:.1}, text band {:.1}..{:.1}, row top {:.1}, \
+                     divider offset {:.1}",
+                    FAMILY,
+                    band.label,
+                    width,
+                    height,
+                    band.divider.0,
+                    band.divider.1,
+                    text.0,
+                    text.1,
+                    band.row_top,
+                    band.divider.0 - band.row_top
+                );
+            }
+        }
+        drop(app);
+    }
 }
 
 #[test]
