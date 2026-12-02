@@ -65,9 +65,17 @@ jobs:
     # Ubuntu 22.04 supplies the glibc 2.35 baseline advertised for the artifacts.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    # Only this job publishes, so only this job needs write access; the workflow
+    # default above stays read-only for the check job.
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        # This job alone can write a release, so its token must never be stored
+        # in the workspace where a build script could read it.
+        with:
+          persist-credentials: false
 
       # Keep this list in step with release.yml: the same dependencies build and
       # verify the artifacts in both workflows, and the packaging tests
@@ -154,3 +162,47 @@ jobs:
             target/package/*_amd64.deb
             target/package/*-1.x86_64.rpm
           if-no-files-found: error
+
+      # Publishing runs from main only: a branch push or a pull request still
+      # builds, tests, and verifies, but must never write a release. The
+      # `continuous` tag is a rolling prerelease, so it is never GitHub Latest
+      # and never mutates a version release published from a `v<version>` tag.
+      # It also runs after `Verify packages`, so an unverified build cannot
+      # refresh the assets.
+      - name: Publish continuous prerelease
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/package
+          sha256sum -- *-x86_64.AppImage *_amd64.deb *-1.x86_64.rpm > SHA256SUMS
+          notes="Automated unsigned build of main at $GITHUB_SHA. Verify SHA256SUMS before use. Stable releases use version tags."
+          # `gh release create` fails once the release exists, so probe first;
+          # later main pushes refresh the assets and notes below.
+          if ! gh release view continuous > /dev/null 2>&1; then
+            gh release create continuous \
+              --prerelease \
+              --title "Continuous build" \
+              --target "$GITHUB_SHA" \
+              --notes "$notes"
+          fi
+          # Artifacts first, manifest last: a canceled upload must never leave a
+          # fresh SHA256SUMS beside stale artifacts.
+          gh release upload continuous *-x86_64.AppImage *_amd64.deb *-1.x86_64.rpm --clobber
+          gh release upload continuous SHA256SUMS --clobber
+          gh release edit continuous --notes "$notes"
+          # Drop stale assets only once the new assets and manifest are live, so
+          # the old manifest never names files that are already gone. The keep
+          # list holds exact basenames: a glob pattern here would keep an older
+          # version's artifacts instead of replacing them.
+          keep="SHA256SUMS"
+          for artifact in *-x86_64.AppImage *_amd64.deb *-1.x86_64.rpm; do
+            keep="$keep $artifact"
+          done
+          gh release view continuous --json assets --jq '.assets[].name' |
+            while IFS= read -r asset; do
+              case " $keep " in
+                *" $asset "*) ;;
+                *) gh release delete-asset continuous "$asset" --yes ;;
+              esac
+            done

@@ -459,6 +459,63 @@ fn run_scripts(block: &[&str]) -> String {
     scripts
 }
 
+/// The CI job that builds the packages, found by what it runs rather than by
+/// its name, so a renamed job still has to publish from the building job.
+fn ci_package_job<'a>(lines: &[&'a str]) -> (String, Vec<&'a str>) {
+    let jobs = yaml_entry(lines, 0, "jobs").expect("ci.yml has no `jobs:` section");
+    yaml_entries(&jobs, 2)
+        .into_iter()
+        .find(|(_, job)| run_scripts(job).contains("tools/package-local.sh"))
+        .unwrap_or_else(|| {
+            panic!("ci.yml has no job that builds packages with tools/package-local.sh")
+        })
+}
+
+/// One block per step in a job's `steps:` list, including a step's own fields.
+fn ci_job_steps<'a>(job: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let steps =
+        yaml_entry(job, 4, "steps").unwrap_or_else(|| panic!("CI job has no `steps:` list"));
+    let indent = steps
+        .iter()
+        .find(|line| indent_width(line) > 4 && line.trim_start().starts_with("- "))
+        .map(|line| indent_width(line))
+        .unwrap_or_else(|| panic!("CI job `steps:` list is empty"));
+    yaml_entries(&steps, indent)
+        .into_iter()
+        .map(|(_, step)| step)
+        .collect()
+}
+
+/// The step that publishes with the `gh` CLI, which must live in the packaging
+/// job so it can only run after the tests and package verification pass.
+fn ci_publish_step<'a>(job: &[&'a str]) -> Vec<&'a str> {
+    ci_job_steps(job)
+        .into_iter()
+        .find(|step| run_scripts(step).contains("gh release"))
+        .unwrap_or_else(|| panic!("CI packaging job has no step that publishes with the `gh` CLI"))
+}
+
+/// Whether a CI step runs `uses: <prefix>...`, so a step is found by the action
+/// it invokes rather than by a name a rename could move.
+fn ci_step_uses(step: &[&str], prefix: &str) -> bool {
+    step.iter().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed
+            .strip_prefix("- ")
+            .unwrap_or(trimmed)
+            .starts_with(prefix)
+    })
+}
+
+/// A YAML scalar with whitespace and quotes folded away, so a workflow `if:`
+/// expression compares independent of spacing and quoting.
+fn yaml_expression(entry: &[&str]) -> String {
+    yaml_scalar(entry)
+        .chars()
+        .filter(|character| !character.is_whitespace() && !matches!(character, '\'' | '"'))
+        .collect()
+}
+
 /// Package names from every `apt-get install` command in a workflow, following
 /// backslash continuations and dropping flags, so lists compare as names.
 fn apt_packages(body: &str) -> Vec<String> {
@@ -1536,6 +1593,253 @@ fn ci_workflow_tests_every_branch_and_builds_packages_on_push() {
         publish_gate.contains("github.event_name==push")
             && publish_gate.contains("github.ref_type==tag"),
         "release.yml's `publish` job must publish only for a tag push, never a dispatch; its `if:` normalizes to `{publish_gate}`"
+    );
+}
+
+#[test]
+fn ci_package_job_publishes_the_continuous_prerelease_only_from_main() {
+    let ci = text(".github/workflows/ci.yml");
+    let lines: Vec<&str> = ci.lines().collect();
+
+    // Publishing is the only job that needs write access; the workflow default
+    // must stay read-only so a new job cannot publish by accident.
+    let permissions =
+        yaml_entry(&lines, 0, "permissions").expect("ci.yml has no top-level `permissions:` block");
+    let contents = yaml_entry(&permissions, 2, "contents")
+        .expect("ci.yml top-level `permissions` does not set `contents:`");
+    assert_eq!(
+        yaml_scalar(&contents),
+        "read",
+        "ci.yml top-level permissions must stay `contents: read`; only the packaging job may write a release"
+    );
+
+    let (package_name, package) = ci_package_job(&lines);
+    let job_permissions = yaml_entry(&package, 4, "permissions").unwrap_or_else(|| {
+        panic!(
+            "ci.yml job `{package_name}` has no job-level `permissions:`, so `gh` cannot create or update the continuous release"
+        )
+    });
+    let job_contents = yaml_entry(&job_permissions, 6, "contents").unwrap_or_else(|| {
+        panic!(
+            "ci.yml job `{package_name}` does not set `contents:` under its job-level `permissions:`"
+        )
+    });
+    assert_eq!(
+        yaml_scalar(&job_contents),
+        "write",
+        "ci.yml job `{package_name}` must grant `contents: write`; the top-level `contents: read` would otherwise block publishing"
+    );
+
+    // The write-scoped job token must not stay in the workspace's git config,
+    // where a build script could read it: the checkout in this job disables it.
+    let checkout = ci_job_steps(&package)
+        .into_iter()
+        .find(|step| ci_step_uses(step, "uses: actions/checkout"))
+        .unwrap_or_else(|| {
+            panic!(
+                "ci.yml job `{package_name}` has no `actions/checkout` step, so the build has no source"
+            )
+        });
+    let checkout_first = checkout.first().expect("checkout step is empty");
+    let checkout_indent = indent_width(checkout_first);
+    let checkout_with = yaml_entry(&checkout, checkout_indent + 2, "with").unwrap_or_else(|| {
+        panic!(
+            "the `actions/checkout` step in ci.yml job `{package_name}` has no `with:` block, so it cannot disable persisted credentials"
+        )
+    });
+    let persist = yaml_entry(&checkout_with, checkout_indent + 4, "persist-credentials")
+        .unwrap_or_else(|| {
+            panic!(
+                "the `actions/checkout` step in ci.yml job `{package_name}` does not set `with.persist-credentials`, so the write-scoped job token is stored in the workspace"
+            )
+        });
+    assert_eq!(
+        yaml_scalar(&persist),
+        "false",
+        "the `actions/checkout` step in ci.yml job `{package_name}` must set `persist-credentials: false`; otherwise the write-scoped token is stored in the workspace before the build runs"
+    );
+
+    // Publishing must come after verification, so an unverified build can never
+    // refresh the assets.
+    let steps = ci_job_steps(&package);
+    let verify_at = steps
+        .iter()
+        .position(|step| yaml_scalar(step) == "Verify packages")
+        .unwrap_or_else(|| {
+            panic!("ci.yml job `{package_name}` has no step named `Verify packages`")
+        });
+    let publish_at = steps
+        .iter()
+        .position(|step| run_scripts(step).contains("gh release"))
+        .unwrap_or_else(|| {
+            panic!("ci.yml packaging job has no step that publishes with the `gh` CLI")
+        });
+    assert!(
+        verify_at < publish_at,
+        "the continuous-release publish step must run after `Verify packages`, but `Verify packages` is position {verify_at} and publishing is position {publish_at}"
+    );
+
+    let publish = ci_publish_step(&package);
+    let gate = yaml_entry(&publish, 8, "if").unwrap_or_else(|| {
+        panic!(
+            "the continuous-release step has no `if:` gate, so every push, including a branch push, would publish"
+        )
+    });
+    let expected_gate = yaml_expression(&["if: github.ref == 'refs/heads/main'"]);
+    let gate = yaml_expression(&gate);
+    assert_eq!(
+        gate, expected_gate,
+        "the continuous-release step must gate on `github.ref == 'refs/heads/main'`; its `if:` normalizes to `{gate}`"
+    );
+
+    let env = yaml_entry(&publish, 8, "env")
+        .unwrap_or_else(|| panic!("the continuous-release step has no `env:` block"));
+    let token = yaml_entry(&env, 10, "GH_TOKEN").unwrap_or_else(|| {
+        panic!(
+            "the continuous-release step does not set `GH_TOKEN`, so the preinstalled `gh` cannot authenticate"
+        )
+    });
+    assert_eq!(
+        yaml_scalar(&token),
+        "${{ github.token }}",
+        "the continuous-release step must authenticate as `GH_TOKEN: ${{{{ github.token }}}}`"
+    );
+
+    let script = run_scripts(&publish);
+    let create = shell_command_text(&script, "gh release create");
+    assert!(
+        !create.trim().is_empty(),
+        "the continuous-release step never creates a release with `gh release create`: {script}"
+    );
+    for required in ["continuous", "--prerelease", "Continuous build"] {
+        assert!(
+            create.contains(required),
+            "the continuous release must carry `{required}`: {create}"
+        );
+    }
+
+    // `gh release create` fails once the tag exists, so a main push that finds
+    // the release must update it instead of creating a second one.
+    let commands = shell_command_text(&script, "gh release");
+    let view_at = commands.find("gh release view").unwrap_or_else(|| {
+        panic!(
+            "the continuous release is created without first checking whether it exists: {script}"
+        )
+    });
+    let create_at = commands
+        .find("gh release create")
+        .expect("`gh release create` disappeared after it was found");
+    assert!(
+        view_at < create_at,
+        "the continuous release must be probed with `gh release view` before `gh release create`: {script}"
+    );
+}
+
+#[test]
+fn ci_continuous_prerelease_refreshes_the_same_assets_with_checksums() {
+    let ci = text(".github/workflows/ci.yml");
+    let lines: Vec<&str> = ci.lines().collect();
+    let (package_name, package) = ci_package_job(&lines);
+    let job_scripts = run_scripts(&package);
+
+    let checksums = shell_command_text(&job_scripts, "sha256sum");
+    assert!(
+        checksums.contains("SHA256SUMS"),
+        "ci.yml job `{package_name}` never writes a SHA256SUMS manifest for the release assets: {job_scripts}"
+    );
+    for artifact in ["*-x86_64.AppImage", "*_amd64.deb", "*-1.x86_64.rpm"] {
+        assert!(
+            checksums.contains(artifact),
+            "the continuous release checksum step does not hash `{artifact}`: {checksums}"
+        );
+    }
+    assert!(
+        checksums.contains("target/package")
+            || job_scripts
+                .lines()
+                .any(|line| line.contains("cd target/package")),
+        "the continuous release checksums must be generated from the artifacts inside `target/package`: {checksums}"
+    );
+
+    let publish = ci_publish_step(&package);
+    let script = run_scripts(&publish);
+    let upload = shell_command_text(&script, "gh release upload");
+    assert!(
+        !upload.trim().is_empty(),
+        "the continuous-release step never uploads assets with `gh release upload`: {script}"
+    );
+    for required in [
+        "continuous",
+        "SHA256SUMS",
+        "*-x86_64.AppImage",
+        "*_amd64.deb",
+        "*-1.x86_64.rpm",
+        "--clobber",
+    ] {
+        assert!(
+            upload.contains(required),
+            "the continuous release upload must include `{required}`: {upload}"
+        );
+    }
+
+    // A canceled upload must never leave a fresh manifest beside stale assets,
+    // so `SHA256SUMS` goes last, after every artifact glob.
+    let upload_words = shell_words(&upload);
+    let artifacts = ["*-x86_64.AppImage", "*_amd64.deb", "*-1.x86_64.rpm"];
+    let upload_position = |needle: &str| {
+        upload_words
+            .iter()
+            .position(|word| *word == needle)
+            .unwrap_or_else(|| {
+                panic!("the continuous release upload does not name `{needle}`: {upload}")
+            })
+    };
+    let manifest_at = upload_position("SHA256SUMS");
+    for artifact in artifacts {
+        assert!(
+            upload_position(artifact) < manifest_at,
+            "the continuous release upload must send `SHA256SUMS` after `{artifact}`, so a canceled upload never leaves a fresh manifest ahead of older assets: {upload}"
+        );
+    }
+    assert!(
+        upload_words[manifest_at + 1..]
+            .iter()
+            .all(|word| !artifacts.contains(word)),
+        "`SHA256SUMS` must be the last asset in the continuous release upload, after every artifact glob: {upload}"
+    );
+
+    // Stale assets from an earlier build must go, and the notes must refresh on
+    // every run, so a tag left behind by a renamed artifact cannot linger.
+    let view = shell_command_text(&script, "gh release view");
+    assert!(
+        view.contains("--json") && view.contains("assets"),
+        "the continuous-release step must read the existing assets with `gh release view continuous --json assets` before deleting stale ones: {script}"
+    );
+
+    let delete_asset = shell_command_text(&script, "gh release delete-asset");
+    assert!(
+        delete_asset.contains("continuous") && delete_asset.contains("--yes"),
+        "the continuous-release step must delete stale assets with `gh release delete-asset continuous <name> --yes`: {script}"
+    );
+
+    let edit = shell_command_text(&script, "gh release edit");
+    assert!(
+        edit.contains("continuous") && edit.contains("--notes"),
+        "the continuous-release step must refresh the release notes on every run with `gh release edit continuous --notes ...`: {script}"
+    );
+
+    let upload_artifact = ci_job_steps(&package).iter().any(|step| {
+        step.iter().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed
+                .strip_prefix("- ")
+                .unwrap_or(trimmed)
+                .starts_with("uses: actions/upload-artifact")
+        })
+    });
+    assert!(
+        upload_artifact,
+        "ci.yml job `{package_name}` no longer keeps the `actions/upload-artifact` push artifact; publishing must not replace it"
     );
 }
 

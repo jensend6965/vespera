@@ -25,11 +25,12 @@ descriptor-aware output selectors; cast-target/startup flagged as not evaluated)
 layer-scoped keybind conflict details, routing and discovery, raw TOML with display-only
 syntax highlighting, option prerequisites, first-run creation of a missing user config,
 and generated metadata for Umbriel 0.1.0 revision `2ccaa789a1fd` (301 descriptions of 484
-leaves, 62%). M4 is in progress: tag-triggered releases publish prebuilt x86_64 AppImage,
-Debian `.deb`, and RPM `.rpm` artifacts with SHA-256 checksums, while the theme preview
-canvas, accessibility pass, AUR/Nix, and Flatpak remain open. Distribution is a public
-GitHub repository with downloadable releases and a source installer; issues are welcome,
-but pull requests are not accepted for now.
+leaves, 62%). M4 is in progress: tag-triggered stable releases publish prebuilt x86_64
+AppImage, Debian `.deb`, and RPM `.rpm` artifacts with SHA-256 checksums, and a rolling
+`continuous` prerelease is refreshed from successful `main` builds, while the theme
+preview canvas, accessibility pass, AUR/Nix, and Flatpak remain open. Distribution is a
+public GitHub repository with downloadable releases and a source installer; issues are
+welcome, but pull requests are not accepted for now.
 
 ## 1. What Umbriel exposes
 
@@ -118,8 +119,9 @@ without explicit maintainer approval.
 - Output cards from live output queries; window/layer match testers against live lists.
 - Effects preset/pool browser; keybind recorder, action catalog, conflict detection.
 - Noctalia palette import; own visual identity, desktop file, icon, About page.
-- Prebuilt x86_64 AppImage, `.deb`, and `.rpm` artifacts from tag-triggered releases,
-  with SHA-256 checksums.
+- Prebuilt x86_64 AppImage, `.deb`, and `.rpm` artifacts from tag-triggered stable
+  releases, with SHA-256 checksums. A rolling `continuous` prerelease is refreshed from
+  `main` builds with `SHA256SUMS`; it is unsigned and never GitHub Latest.
 
 ### Later
 
@@ -542,7 +544,8 @@ Target behavior, not a description of current state.
 - **M3 — Real-world pages (done, first pass).** Input, Outputs, Keybinds, Window/Layer
   Rules, Workspaces, Effects, routing, discovery, raw editor, prerequisites.
 - **M4 — Polish and distribution (in progress).** Prebuilt x86_64 AppImage, `.deb`, and
-  `.rpm` artifacts from tag-triggered releases landed, each shipping the project licence,
+  `.rpm` artifacts from tag-triggered stable releases landed, plus a rolling `continuous`
+  prerelease refreshed from successful `main` builds, each shipping the project licence,
   `CREDITS.md`, and the third-party MIT notices. Theme preview canvas, conflict handling,
   accessibility pass, AUR/Nix, and Flatpak remain open.
 
