@@ -9,19 +9,22 @@ headless UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releas
 
 ## Checkpoint
 
-Checkpoint at `25b3f7b` (2026-12-03): HEAD with a clean working tree, level with
-`origin/main`. Both `083905a` (README palette captures, the rolling `continuous` prerelease
-and its hardening, and the tracked agent configuration and handoff files) and `25b3f7b`
-(this checkpoint) are pushed. Earlier pushed commits are `57599ad` (system UI font and
-`DetailRow` dividers), `812ac52` (CI on every branch push with a push-only package job),
-`82cbbed` (distinct Outputs row labels), `72077e1` (README hero, Outputs gallery image, and
-palette section), and `3464ed8` (hero refresh). GitHub repository is
+Checkpoint at `af44093` (2026-12-03): the last pushed commit before this docs-only
+update, level with `origin/main` per `git ls-remote`. The checkpoint commit that follows
+`af44093` updates this file and `README.md` only. `af44093` ("Record the live continuous
+release") is a docs-only commit on top of `25b3f7b` that records the published
+`continuous` prerelease. Both `083905a` (README palette captures, the rolling `continuous`
+prerelease and its hardening, and the tracked agent configuration and handoff files) and
+`25b3f7b` (the previous checkpoint) are pushed. Earlier pushed commits are `57599ad` (system
+UI font and `DetailRow` dividers), `812ac52` (CI on every branch push with a push-only
+package job), `82cbbed` (distinct Outputs row labels), `72077e1` (README hero, Outputs
+gallery image, and palette section), and `3464ed8` (hero refresh). GitHub repository is
 `vespera-umbriel-gui-settings`; `origin` uses that slug, and the release-check endpoint
 built from it returns HTTP 200.
 
-Gate at `083905a`: 765 tests (404 unit, 3 metadata-description, 24 packaging consistency,
-334 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
-`cargo clippy --all-targets -- -D warnings` clean. Commit `3464ed8` carried 763 tests
+Gate at `af44093`, re-verified on the new host: 765 tests (404 unit, 3 metadata-description,
+24 packaging consistency, 334 headless journeys), 0 failed, 0 ignored; `cargo fmt --check`
+and `cargo clippy --all-targets -- -D warnings` clean. Commit `3464ed8` carried 763 tests
 (404 unit, 3 metadata-description, 22 packaging consistency, 334 headless journeys).
 
 CI run `46984264784` on `25b3f7b` passed: the `fmt, clippy, build, test` job took 7m16s,
@@ -51,6 +54,16 @@ Release notes for that commit state user-facing changes and required actions onl
 install steps and platform requirements stay in `README.md` (`CONTRIBUTING.md`,
 `AGENTS.md`).
 
+Environment at `af44093`: the project host is RakuOS 45 (Fedora 45 base, immutable bootc
+image, packages layered with `rum`); the toolchain and build-dependency install is in the
+Landed table. `/usr/bin/umbriel` is Umbriel 0.1.0 built without git metadata, so
+`umbriel config schema --json` reports `revision: null`. The schema shape still matches the
+documented pinned shape — 580 entries / 484 leaves / 23 sections — and all 301 generated
+descriptions resolve to installed paths, so no schema path moved. Because this build
+reports `revision: null`, description text cannot be revision-checked; regeneration
+remains unverified. On this build the Dashboard **Metadata** pill reads "differs" and the
+**Umbriel** row is blank; accepted as-is per maintainer decision.
+
 ## Where it lives
 
 - Project: this repository root (git).
@@ -77,6 +90,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Date | Item |
 | --- | --- |
+| 2026-12-03 | Project host moved to RakuOS 45. RakuOS 45 is a Fedora 45 base delivered as an immutable bootc image, with packages layered with `rum`. Rust 1.100.1 stable with rustfmt 1.11.0 and clippy 0.1.100 was installed through the Fedora `rustup` package's `/usr/bin/rustup-init`, because that package ships no `rustup` binary; `fontconfig-devel` 2.18.3 and `freetype-devel` 2.14.3 are layered with `rum`, and `pkgconf-pkg-config` is present. The README source-build dependencies now name those Fedora/RakuOS packages. The gate was re-verified at `af44093`: `cargo fmt --check` clean, `cargo clippy --all-targets -- -D warnings` clean, `cargo test` 765 passed (404 unit, 3 metadata-description integration, 24 packaging consistency, 334 headless UI journeys), 0 failed, 0 ignored. |
 | 2026-12-03 | Rolling `continuous` prerelease from `main`. The `package` job gains job-level `permissions: contents: write` while the workflow default stays `contents: read`; a new publish step gated on `github.ref == 'refs/heads/main'` writes `SHA256SUMS` from the AppImage, `.deb`, and `.rpm` globs and creates the `continuous` prerelease when missing (`--prerelease`, title `Continuous build`, target `$GITHUB_SHA`) or refreshes its assets with `gh release upload ... --clobber`. Publishing is main-only because branch pushes and pull requests must never write a release, and the `continuous` tag is a rolling prerelease that is never GitHub Latest and never mutates a version release. Branch pushes still build, verify, and upload the `vespera-x86_64` workflow artifact, and `v<version>` tags still publish stable releases. `ci_package_job_publishes_the_continuous_prerelease_only_from_main` and `ci_continuous_prerelease_refreshes_the_same_assets_with_checksums` pin the gates, token, probe-before-create order, globs, and checksums. Hardening: the job's checkout sets `persist-credentials: false` so the write-scoped token is never stored in the workspace before the build, publishing runs only after `Verify packages`, `SHA256SUMS` uploads last so a canceled upload never leaves a fresh manifest beside stale assets, assets from earlier builds are deleted through an exact-basename keep list rather than a glob, and the notes refresh on every run; the tests pin the credentials, publish-after-verify ordering, manifest-last upload, asset probe, deletion, and notes refresh. |
 | 2026-12-03 | README screenshots and CI wording. The middle screenshot gallery is removed: the standalone Dashboard image and the 2x3 table of Appearance, Colors, Window Rules, Keybinds, Outputs, and Raw captures are gone. The hero banner stays, and the Themes section keeps `docs/screenshot-palettes.png` above four new full-resolution 1180x780 Dashboard captures, one per palette: `docs/screenshot-dashboard-green.png`, `-light.png`, `-violet.png`, and `-blue.png`, copied byte-for-byte from the verified palette renders with matching SHA-256 sums, followed by the existing collapsed `docs/screenshot-palettes.gif` disclosure. The seven unused gallery screenshots are deleted from `docs/`. The Testing section now describes the real CI: every push runs the `check` job, then a `package` job builds and verifies the AppImage, `.deb`, and `.rpm` and keeps `vespera-x86_64` as a three-day workflow artifact; pull requests run checks only, and a GitHub Release is published only from a `v<version>` tag matching `Cargo.toml`. Push run `46956240377` on `main` passed both jobs. Test counts refreshed to 763 (404 unit, 3 metadata-description integration, 22 packaging consistency, 334 headless UI journeys). |
 | 2026-12-03 | README hero and palette gallery. The page opens with `docs/screenshot-hero.png`, a gradient wordmark banner carrying slanted Dashboard, Colors, and Window Rules panels; the feature gallery gains `docs/screenshot-outputs.png` beside Raw TOML and gives every image descriptive alt text. A new Themes section shows the same Dashboard under four palettes as `docs/screenshot-palettes.png`, with the animated `docs/screenshot-palettes.gif` inside a collapsed disclosure block so motion is opt-in. 763 tests (404 unit, 3 metadata-description integration, 22 packaging consistency, 334 headless journeys), 0 failed, 0 ignored. |
@@ -222,6 +236,10 @@ Unit and journey names are in the suites; limits: [Known gaps](#known-gaps-and-i
   distributable release.
 - CI artifacts are not byte-identical to release artifacts because the CI and release
   runner images differ; compare versions and payloads, not hashes.
+- Local packaging tools are absent on the current RakuOS 45 host: `cargo-deb` 3.8.0,
+  `cargo-generate-rpm` 0.21.1, `appimagetool` 1.9.1, and `dpkg-deb` are not installed, so
+  `tools/package-local.sh` cannot build artifacts here. CI packaging and the test suite are
+  unaffected.
 
 ### Save safety
 

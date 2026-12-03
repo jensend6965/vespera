@@ -174,7 +174,8 @@ Flatpak is planned for later: the sandbox cannot execute the host `umbriel` bina
 
 Requires Rust 1.95 or newer (edition 2024; see
 [`rust-toolchain.toml`](rust-toolchain.toml)), plus `pkg-config`, `libfontconfig1-dev`, and
-`libfreetype-dev` on Debian/Ubuntu; `pkgconf`, `fontconfig`, and `freetype2` on Arch.
+`libfreetype-dev` on Debian/Ubuntu; `pkgconf`, `fontconfig`, and `freetype2` on Arch;
+`pkgconf-pkg-config`, `fontconfig-devel`, and `freetype-devel` on Fedora and RakuOS.
 
 ```sh
 tools/install-local.sh
