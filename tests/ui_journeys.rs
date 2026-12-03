@@ -2821,7 +2821,7 @@ fn assert_route_row_inside_page(app: &TestApp) {
 }
 
 #[test]
-fn file_routing_suggests_main_config_for_a_later_noctalia_rule() {
+fn file_routing_warns_that_later_noctalia_rules_win() {
     let app = main_route_app("route-main-notice", Some("window-rules.toml"), true);
     app.click_sidebar("File Routing");
     settle(250);
@@ -2833,13 +2833,27 @@ fn file_routing_suggests_main_config_for_a_later_noctalia_rule() {
         .expect("Window Rules route");
     assert_eq!(window_route.destination.as_str(), "window-rules.toml");
     assert!(!window_route.is_main);
-    assert!(
-        window_route
-            .notice
-            .contains("A later Window Rules rule lives in")
-    );
     assert!(window_route.notice.contains("noctalia.toml"));
-    assert!(window_route.notice.contains("use the main config"));
+    assert!(
+        window_route.notice.contains("ordered before"),
+        "the notice must explain the rule order: {:?}",
+        window_route.notice
+    );
+    assert!(
+        window_route.notice.contains("same keys"),
+        "the notice must say later rules win for the same keys: {:?}",
+        window_route.notice
+    );
+    assert!(
+        window_route.notice.to_lowercase().contains("win"),
+        "the notice must say later rules win: {:?}",
+        window_route.notice
+    );
+    assert!(
+        !window_route.notice.contains("use the main config"),
+        "the old imperative wording must be gone: {:?}",
+        window_route.notice
+    );
     assert!(
         app.find_button_opt("Use main config for Window Rules")
             .is_some()
@@ -2991,7 +3005,7 @@ fn use_main_config_routes_window_rules_to_the_main_file() {
         app.find_button_opt("Use main config for Window Rules")
             .is_none()
     );
-    assert!(find_accessible_text_containing(&app, "A later Window Rules rule").is_none());
+    assert!(find_accessible_text_containing(&app, "same keys").is_none());
     assert_eq!(std::fs::read_to_string(&app.config).unwrap(), original);
     let parsed: toml::Value = toml::from_str(&original).unwrap();
     assert_eq!(
@@ -3359,6 +3373,132 @@ fn new_window_rule_saves_into_the_main_config_after_noctalia() {
 }
 
 #[test]
+fn add_rule_with_unsafe_route_saves_with_a_rule_order_warning() {
+    let app = main_route_app("route-add-order-warning", Some("window-rules.toml"), true);
+    let main_before = std::fs::read_to_string(&app.config).unwrap();
+    let rules_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    let noctalia_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^new$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "a rule routed before a later rule must save, not show the error banner: {:?}",
+        app.ui.get_error_message()
+    );
+    let status = app.ui.get_status_left().to_string();
+    assert!(
+        status.starts_with("Saved"),
+        "the status line must report the save: {status:?}"
+    );
+    assert!(status.contains("noctalia.toml"), "{status:?}");
+    assert!(status.contains("window-rules.toml"), "{status:?}");
+    assert!(
+        status.contains("override"),
+        "the status line must warn that later rules override the routed ones: {status:?}"
+    );
+    assert!(
+        status.contains("same keys"),
+        "the status line must limit the warning to the same keys: {status:?}"
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&app.config).unwrap(),
+        main_before,
+        "the main config must stay byte-identical"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
+        noctalia_before,
+        "the later rule file must stay byte-identical"
+    );
+    let rules_after =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    assert_ne!(
+        rules_after, rules_before,
+        "the routed file must gain the new rule"
+    );
+    assert!(
+        rules_after.contains("match.app_id = \"kitty\""),
+        "{rules_after}"
+    );
+    let rules: toml::Value = toml::from_str(&rules_after).unwrap();
+    let added = rules["window_rule"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["match"]["app_id"].as_str() == Some("^new$"))
+        .unwrap_or_else(|| panic!("the routed file must gain the new rule: {rules_after}"));
+    assert!(added.is_table(), "{rules_after}");
+    let sidecar =
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap();
+    assert!(
+        sidecar.contains("window_rule = \"window-rules.toml\""),
+        "the route must be unchanged: {sidecar}"
+    );
+}
+
+#[test]
+fn add_rule_with_unsafe_route_reports_the_note_with_a_validation_warning() {
+    let app = main_route_app(
+        "route-add-order-warning-mixed",
+        Some("window-rules.toml"),
+        true,
+    );
+    std::fs::write(
+        app.fixture_dir().join("validate.json"),
+        r#"{"valid":false,"diagnostics":[{"severity":"warning","message":"include not found: later.toml"}]}"#,
+    )
+    .unwrap();
+
+    app.click_sidebar("Window Rules");
+    app.find_button("Add").invoke_accessible_default_action();
+    settle(250);
+    let app_id = app.find_text_input("Application ID");
+    app_id.mock_single_click(slint::platform::PointerEventButton::Left);
+    app_id.set_accessible_value("^mixed$");
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "\n".into() });
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    settle(250);
+
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "a warning-only validation plus a rule-order note is a success: {:?}",
+        app.ui.get_error_message()
+    );
+    let status = app.ui.get_status_left().to_string();
+    assert!(
+        status.contains("1 warning"),
+        "the status line must keep the validation warning count: {status:?}"
+    );
+    assert!(status.contains("noctalia.toml"), "{status:?}");
+    assert!(
+        status.contains("override"),
+        "the status line must keep the rule-order note: {status:?}"
+    );
+    assert!(
+        status.contains("same keys"),
+        "the status line must keep the rule-order note: {status:?}"
+    );
+}
+
+#[test]
 fn main_config_route_clear_restores_the_old_destination() {
     let app = main_route_app("route-main-clear", Some("config.toml"), true);
     app.click_sidebar("File Routing");
@@ -3403,7 +3543,27 @@ fn main_config_route_clear_restores_the_old_destination() {
         .expect("Window Rules non-main route");
     assert_eq!(route.destination.as_str(), "window-rules.toml");
     assert!(!route.is_main);
-    assert!(route.notice.contains("A later Window Rules rule lives in"));
+    assert!(route.notice.contains("noctalia.toml"), "{:?}", route.notice);
+    assert!(
+        route.notice.contains("ordered before"),
+        "the notice must explain the rule order: {:?}",
+        route.notice
+    );
+    assert!(
+        route.notice.contains("same keys"),
+        "the notice must say later rules win for the same keys: {:?}",
+        route.notice
+    );
+    assert!(
+        route.notice.to_lowercase().contains("win"),
+        "the notice must say later rules win: {:?}",
+        route.notice
+    );
+    assert!(
+        !route.notice.contains("use the main config"),
+        "the old imperative wording must be gone: {:?}",
+        route.notice
+    );
     assert!(
         app.find_button_opt("Use main config for Window Rules")
             .is_some()
@@ -3414,29 +3574,61 @@ fn main_config_route_clear_restores_the_old_destination() {
         std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
     let noctalia_before =
         std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap();
+    let sidecar_before =
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap();
     app.click_sidebar("Window Rules");
     app.find_button("Add").invoke_accessible_default_action();
     settle(250);
     app.find_button("Save config")
         .invoke_accessible_default_action();
     settle(250);
-    let error = app.ui.get_error_message();
-    assert!(error.contains("later window_rule rule lives in"), "{error}");
-    assert!(error.contains("Use Main config in File Routing"), "{error}");
-    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), main_before);
+    assert!(
+        app.ui.get_error_message().is_empty(),
+        "a rule routed before a later rule must save with a warning, not refuse: {:?}",
+        app.ui.get_error_message()
+    );
+    let status = app.ui.get_status_left().to_string();
+    assert!(status.contains("noctalia.toml"), "{status:?}");
+    assert!(
+        status.contains("override"),
+        "the status line must warn that later rules override the routed ones: {status:?}"
+    );
+    assert!(
+        status.contains("same keys"),
+        "the status line must limit the warning to the same keys: {status:?}"
+    );
     assert_eq!(
-        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap(),
-        rules_before
+        std::fs::read_to_string(&app.config).unwrap(),
+        main_before,
+        "the main config must stay byte-identical"
     );
     assert_eq!(
         std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
-        noctalia_before
+        noctalia_before,
+        "the later rule file must stay byte-identical"
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap(),
+        sidecar_before,
+        "the route sidecar must stay unchanged"
+    );
+    let rules_after =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    assert_ne!(
+        rules_after, rules_before,
+        "the routed file must gain the new rule"
+    );
+    let rules: toml::Value = toml::from_str(&rules_after).unwrap();
+    assert_eq!(
+        rules["window_rule"].as_array().unwrap().len(),
+        2,
+        "the routed file must keep its rule and gain the new one: {rules_after}"
     );
 }
 
 #[test]
-fn non_main_route_before_a_later_rule_still_refuses() {
-    let app = main_route_app("route-later-refuse", Some("window-rules.toml"), true);
+fn non_main_route_before_a_later_rule_saves_with_a_rule_order_warning() {
+    let app = main_route_app("route-later-warn", Some("window-rules.toml"), true);
     let main_before = std::fs::read_to_string(&app.config).unwrap();
     let rules_before =
         std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
@@ -3452,24 +3644,43 @@ fn non_main_route_before_a_later_rule_still_refuses() {
         .invoke_accessible_default_action();
     settle(250);
 
-    let error = app.ui.get_error_message();
     assert!(
-        error.contains("A later window_rule rule lives in"),
-        "{error}"
+        app.ui.get_error_message().is_empty(),
+        "a rule routed before a later rule must save with a warning, not show the error banner: {:?}",
+        app.ui.get_error_message()
     );
-    assert!(error.contains("Use Main config in File Routing"), "{error}");
-    assert_eq!(std::fs::read_to_string(&app.config).unwrap(), main_before);
+    let status = app.ui.get_status_left().to_string();
+    assert!(status.contains("noctalia.toml"), "{status:?}");
+    assert!(status.contains("window-rules.toml"), "{status:?}");
+    assert!(
+        status.contains("override"),
+        "the status line must warn that later rules override the routed ones: {status:?}"
+    );
+    assert!(
+        status.contains("same keys"),
+        "the status line must limit the warning to the same keys: {status:?}"
+    );
+
     assert_eq!(
-        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap(),
-        rules_before
+        std::fs::read_to_string(&app.config).unwrap(),
+        main_before,
+        "the main config must stay byte-identical"
     );
     assert_eq!(
         std::fs::read_to_string(app.config.parent().unwrap().join("noctalia.toml")).unwrap(),
-        noctalia_before
+        noctalia_before,
+        "the later rule file must stay byte-identical"
     );
     assert_eq!(
         std::fs::read_to_string(app.config.parent().unwrap().join(MAIN_ROUTE_SIDECAR)).unwrap(),
-        sidecar_before
+        sidecar_before,
+        "the route sidecar must stay unchanged"
+    );
+    let rules_after =
+        std::fs::read_to_string(app.config.parent().unwrap().join("window-rules.toml")).unwrap();
+    assert_ne!(
+        rules_after, rules_before,
+        "the routed file must gain the new rule"
     );
 }
 
@@ -3641,7 +3852,16 @@ fn drafting_a_non_main_destination_from_a_main_route_shows_the_notice() {
         .expect("Window Rules route draft");
     assert_eq!(draft.destination.as_str(), "window-rules.toml");
     assert!(draft.is_main, "the persisted route is still main");
-    assert!(draft.notice.contains("A later Window Rules rule lives in"));
+    assert!(
+        draft.notice.contains("ordered before"),
+        "the draft notice must explain the rule order: {:?}",
+        draft.notice
+    );
+    assert!(
+        draft.notice.contains("same keys"),
+        "the draft notice must say later rules win for the same keys: {:?}",
+        draft.notice
+    );
     assert!(
         app.find_button_opt("Use main config for Window Rules")
             .is_some()
@@ -3659,9 +3879,14 @@ fn drafting_a_non_main_destination_from_a_main_route_shows_the_notice() {
     assert_eq!(committed.destination.as_str(), "window-rules.toml");
     assert!(!committed.is_main);
     assert!(
-        committed
-            .notice
-            .contains("A later Window Rules rule lives in")
+        committed.notice.contains("ordered before"),
+        "the committed notice must explain the rule order: {:?}",
+        committed.notice
+    );
+    assert!(
+        committed.notice.contains("same keys"),
+        "the committed notice must say later rules win for the same keys: {:?}",
+        committed.notice
     );
     assert!(find_accessible_text(&app, "Main config").is_none());
 
@@ -3729,10 +3954,10 @@ fn main_badge_and_notice_row_fit_at_minimum_window() {
             .match_predicate(|element| {
                 element
                     .accessible_label()
-                    .is_some_and(|label| label.contains("A later Window Rules rule lives in"))
+                    .is_some_and(|label| label.contains("ordered before"))
             })
             .find_first()
-            .expect("later-rule notice");
+            .expect("rule-order notice");
         let use_main = app.find_button("Use main config for Window Rules");
         let field = app.find_text_input("File for Window Rules");
         let browse = app.find_button("Browse file for Window Rules");
@@ -12443,6 +12668,82 @@ fn autostart_picker_adds_a_running_application() {
             toml::Value::String("kitty".into()),
             toml::Value::String("firefox".into())
         ]
+    );
+}
+
+/// Mirrors the app's private `shell_quote` helper: an already-safe token is
+/// returned as is, and anything else is single-quoted with embedded quotes
+/// escaped. The journey uses it to pin *which* command the picker stages; the
+/// quoting rule itself is unit-tested in `src/app.rs`.
+fn quoted_launch_command(command: &str) -> String {
+    if !command.is_empty()
+        && command
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_./:@".contains(character))
+    {
+        command.to_string()
+    } else {
+        format!("'{}'", command.replace('\'', "'\\''"))
+    }
+}
+
+/// Coverage, not a regression: the existing picker journey seeds `pid: 0`, so
+/// the PID branch is otherwise untested. A native app must keep the host
+/// executable from `/proc/<pid>/exe`; this passes before and after the Flatpak
+/// fix, which only adds an earlier Flatpak-identity check.
+#[test]
+fn autostart_picker_pid_branch_uses_the_host_executable() {
+    let app = TestApp::new(
+        "autostart-picker-pid",
+        "[general]\nautostart = [\"kitty\"]\n",
+        SCHEMA,
+    );
+    // The test process itself stands in for the running application: its
+    // `/proc/<pid>/exe` is this test binary, a real host executable.
+    std::fs::write(
+        app.config.parent().unwrap().join("windows.json"),
+        format!(
+            r#"[{{"app_id": "firefox", "title": "Docs", "pid": {}}}]"#,
+            std::process::id()
+        ),
+    )
+    .unwrap();
+
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("General");
+    settle(500);
+    app.find_button("Pick app…")
+        .invoke_accessible_default_action();
+    assert!(app.ui.get_picker_open());
+    assert!(app.ui.get_picker_autostart());
+    assert_eq!(app.ui.get_picker_items().row_count(), 1);
+
+    app.find_button("firefox Docs")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_picker_open());
+    assert!(app.ui.get_dirty());
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    let items = saved
+        .get("general")
+        .and_then(|table| table.get("autostart"))
+        .and_then(toml::Value::as_array)
+        .unwrap();
+    let exe = std::env::current_exe().expect("the test process has an executable path");
+    let exe = exe
+        .to_str()
+        .expect("the test executable path is UTF-8 in this build");
+    let expected = quoted_launch_command(exe);
+    assert!(
+        items
+            .iter()
+            .any(|item| item.as_str() == Some(expected.as_str())),
+        "the picker's PID branch must save the host executable {expected:?}, got {items:?}"
     );
 }
 

@@ -30,6 +30,9 @@ pub struct EditSession {
 pub struct SaveOutcome {
     pub warnings: usize,
     pub written: Vec<PathBuf>,
+    /// Non-blocking rule-order warnings, one per routed rule that a later file
+    /// can override for the same keys.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -425,6 +428,7 @@ fn save_raw_with(
         return Ok(SaveOutcome {
             warnings: 0,
             written: Vec::new(),
+            notes: Vec::new(),
         });
     }
     if let Some(expected) = config.hashes.get(&target)
@@ -577,6 +581,7 @@ fn save_raw_with(
     Ok(SaveOutcome {
         warnings,
         written: vec![target],
+        notes: Vec::new(),
     })
 }
 
@@ -860,6 +865,122 @@ fn later_rule_clear(config: &ConfigModel, kind: &str, target: &Path) -> Option<P
     })
 }
 
+/// The first file that would define `kind` rules after `target` in merge order
+/// once a new rule is routed there. `None` means the new rule would land last,
+/// where no later file can override it for the same keys.
+///
+/// A target that is already loaded keeps its place. A declared include keeps
+/// its declared position even when the file is still missing. An undeclared
+/// target is appended to `[include].files`, so it loads after every required
+/// include but before every optional include and the main file.
+pub(crate) fn later_rule_file(config: &ConfigModel, kind: &str, target: &Path) -> Option<PathBuf> {
+    let entries = config.rule_entries(kind);
+    if entries.is_empty() {
+        return None;
+    }
+    let target = config::resolve_missing_path(target);
+    let mut order = merge_order_for(config, None);
+    if !order.contains(&target) {
+        // An undeclared target is appended to `[include].files`, after every
+        // required include and before every optional include and the main file.
+        order = merge_order_for(config, Some(&target));
+    }
+    let target_position = order.iter().position(|file| *file == target)?;
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let file = config::resolve_missing_path(&entry.file);
+            let position = order.iter().position(|loaded| *loaded == file)?;
+            (position > target_position).then_some((position, entry.file))
+        })
+        .min_by_key(|(position, _)| *position)
+        .map(|(_, file)| file)
+}
+
+/// The merge order Umbriel uses: a file's required includes, then its optional
+/// includes, then the file itself. Missing declared includes keep their place:
+/// the routed destination is written before the merged view is read again.
+fn merge_order_for(config: &ConfigModel, extra_required: Option<&Path>) -> Vec<PathBuf> {
+    let mut order = Vec::new();
+    let mut visited = HashSet::new();
+    collect_merge_order(&config.root, extra_required, true, &mut order, &mut visited);
+    order
+}
+
+fn collect_merge_order(
+    path: &Path,
+    extra_required: Option<&Path>,
+    root: bool,
+    order: &mut Vec<PathBuf>,
+    visited: &mut HashSet<PathBuf>,
+) {
+    let canonical = config::resolve_missing_path(path);
+    if !visited.insert(canonical.clone()) {
+        return;
+    }
+    let include = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("include")
+                .and_then(toml::Value::as_table)
+                .cloned()
+        });
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    if let Some(include) = include {
+        if let Some(files) = include.get("files").and_then(toml::Value::as_array) {
+            for raw in files.iter().filter_map(toml::Value::as_str) {
+                let target = config::expand_path(raw, base);
+                collect_merge_order(&target, None, false, order, visited);
+            }
+        }
+        if root && let Some(extra) = extra_required {
+            let extra = config::resolve_missing_path(extra);
+            if visited.insert(extra.clone()) {
+                order.push(extra);
+            }
+        }
+        if let Some(files) = include
+            .get("optional")
+            .and_then(toml::Value::as_table)
+            .and_then(|table| table.get("files"))
+            .and_then(toml::Value::as_array)
+        {
+            for raw in files.iter().filter_map(toml::Value::as_str) {
+                let target = config::expand_path(raw, base);
+                collect_merge_order(&target, None, false, order, visited);
+            }
+        }
+    } else if root && let Some(extra) = extra_required {
+        let extra = config::resolve_missing_path(extra);
+        if visited.insert(extra.clone()) {
+            order.push(extra);
+        }
+    }
+    order.push(canonical);
+}
+
+fn rule_order_note(config: &ConfigModel, kind: &str, target: &Path, later: &Path) -> String {
+    format!(
+        "Added the new {kind} rule to {}; later rules in {} can override it for the same keys.",
+        route_file_label(config, target),
+        route_file_label(config, later)
+    )
+}
+
+fn route_file_label(config: &ConfigModel, path: &Path) -> String {
+    let base = config
+        .root
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    path.strip_prefix(&base)
+        .map(|relative| relative.display().to_string())
+        .unwrap_or_else(|_| path.display().to_string())
+}
+
 #[cfg(test)]
 fn save_with(
     config: &ConfigModel,
@@ -881,10 +1002,12 @@ fn save_with_routes(
         return Ok(SaveOutcome {
             warnings: 0,
             written: Vec::new(),
+            notes: Vec::new(),
         });
     }
 
     let mut groups: BTreeMap<PathBuf, Vec<DocEdit>> = BTreeMap::new();
+    let mut notes = Vec::new();
     let mut includes = BTreeMap::new();
     let mut routed_rules = Vec::new();
     for (path, value) in pending {
@@ -909,28 +1032,16 @@ fn save_with_routes(
                     file.display()
                 )));
             }
-            if routing.get(kind).is_some()
-                && let Some(last) = entries.last()
-                && last.file != target
-            {
-                let target_order = config.loaded.iter().position(|file| *file == target);
-                let last_order = config.loaded.iter().position(|file| *file == last.file);
-                if target_order.is_some_and(|order| last_order.is_some_and(|last| order < last))
-                    || (target_order.is_none()
-                        && last.file == canonical_target(config.root.clone()))
-                {
-                    return Err(SaveError::Message(format!(
-                        "A later {kind} rule lives in {}. Put new rules in that file or move the older rules manually before routing to {}. Use Main config in File Routing to add new rules after every include.",
-                        last.file.display(),
-                        target.display()
-                    )));
-                }
-            }
             if !config::is_user_config_path(&target) {
                 return Err(SaveError::Message(format!(
                     "Refusing to edit packaged configuration at {}.",
                     target.display()
                 )));
+            }
+            if routing.get(kind).is_some()
+                && let Some(later) = later_rule_file(config, kind, &target)
+            {
+                notes.push(rule_order_note(config, kind, &target, &later));
             }
             if routing.get(kind).is_some() {
                 routed_rules.push((kind.to_string(), target.clone()));
@@ -1278,6 +1389,7 @@ fn save_with_routes(
         return Ok(SaveOutcome {
             warnings: 0,
             written: Vec::new(),
+            notes: Vec::new(),
         });
     }
     let root = canonical_target(config.root.clone());
@@ -1400,15 +1512,6 @@ fn save_with_routes(
                 ));
                 return Err(rollback_save(&changes, &committed, &transaction, error));
             }
-            if let Some(last) = entries.last()
-                && last.file != target
-            {
-                let error = SaveError::Message(format!(
-                    "A later {kind} rule lives in {}. Put new rules in that file, choose a later include, or use Main config in File Routing to add new rules after every include.",
-                    last.file.display()
-                ));
-                return Err(rollback_save(&changes, &committed, &transaction, error));
-            }
         }
     }
 
@@ -1421,6 +1524,7 @@ fn save_with_routes(
     Ok(SaveOutcome {
         warnings,
         written: changes.into_iter().map(|change| change.target).collect(),
+        notes,
     })
 }
 
@@ -4043,7 +4147,13 @@ mod tests {
             "rule_add::window_rule::0".to_string(),
             Some(toml::from_str("match.app_id = \"^discord$\"\n").unwrap()),
         );
-        save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing).unwrap();
+        let outcome =
+            save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing).unwrap();
+        assert!(
+            outcome.notes.is_empty(),
+            "a route whose target becomes the last rule file must not warn: {:?}",
+            outcome.notes
+        );
         assert_eq!(fs::read_to_string(&main).unwrap(), original);
         assert!(
             fs::read_to_string(home.path("rules/window-rules.toml"))
@@ -4183,10 +4293,294 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn routed_rule_addition_preserves_rule_precedence() {
+    fn routed_rule_add_before_a_later_rule_warns_and_keeps_the_route() {
+        let home = TempHome::new("route-rule-order-warn");
+        let main = home.path("config.toml");
+        let main_text = "# keep the main header\n[include]\nfiles = [\"window-rules.toml\"]\n\n[include.optional]\nfiles = [\"noctalia.toml\"]\n";
+        fs::write(&main, main_text).unwrap();
+        let rules_before = "# keep the earlier rule\n[[window_rule]]\nmatch.app_id = \"^kitty$\"\n";
+        fs::write(home.path("window-rules.toml"), rules_before).unwrap();
+        let noctalia_before =
+            "# keep the noctalia rule\n[[window_rule]]\nmatch.app_id = \"^noctalia$\"\n";
+        fs::write(home.path("noctalia.toml"), noctalia_before).unwrap();
+        let valid = home.path("umbriel-ok");
+        valid_umbriel(&valid);
+        let mut routing = Routing::default();
+        routing
+            .set(&main, "window_rule", "window-rules.toml")
+            .unwrap();
+        let sidecar_before = fs::read_to_string(crate::routing::sidecar(&main)).unwrap();
+        let mut pending = PendingMap::new();
+        pending.insert(
+            "rule_add::window_rule::0".to_string(),
+            Some(toml::from_str("match.app_id = \"^new$\"\n").unwrap()),
+        );
+
+        let outcome = save_with_routes(&ConfigModel::load(&main), &pending, &valid, true, &routing)
+            .expect("a routed rule before a later rule must save with a warning, not refuse");
+        assert_eq!(outcome.warnings, 0);
+        assert!(
+            outcome
+                .written
+                .iter()
+                .any(|path| path.file_name().and_then(|name| name.to_str())
+                    == Some("window-rules.toml")),
+            "the routed target must be written: {:?}",
+            outcome.written
+        );
+        assert!(
+            !outcome.written.iter().any(
+                |path| path.file_name().and_then(|name| name.to_str()) == Some("noctalia.toml")
+            ),
+            "the later rule file must not be written: {:?}",
+            outcome.written
+        );
+        assert_eq!(
+            outcome.notes.len(),
+            1,
+            "the save must surface exactly one rule-order note: {:?}",
+            outcome.notes
+        );
+        let note = &outcome.notes[0];
+        assert!(
+            note.contains("window-rules.toml"),
+            "the note must name the routed target: {note:?}"
+        );
+        assert!(
+            note.contains("noctalia.toml"),
+            "the note must name the later rule file: {note:?}"
+        );
+        assert!(
+            note.contains("override"),
+            "the note must say later rules override the routed ones for the same keys: {note:?}"
+        );
+        assert!(
+            note.contains("same keys"),
+            "the note must limit the warning to the same keys: {note:?}"
+        );
+
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            main_text,
+            "the main config must stay byte-identical"
+        );
+        assert_eq!(
+            fs::read_to_string(home.path("noctalia.toml")).unwrap(),
+            noctalia_before,
+            "the later rule file must stay byte-identical"
+        );
+        assert_eq!(
+            fs::read_to_string(crate::routing::sidecar(&main)).unwrap(),
+            sidecar_before,
+            "the route sidecar must stay unchanged"
+        );
+        let rules_text = fs::read_to_string(home.path("window-rules.toml")).unwrap();
+        assert!(
+            rules_text.contains("# keep the earlier rule"),
+            "{rules_text}"
+        );
+        let rules: toml::Value = toml::from_str(&rules_text).unwrap();
+        let entries = rules["window_rule"].as_array().unwrap();
+        assert_eq!(
+            entries.len(),
+            2,
+            "the routed file must keep its rule and gain the new one: {rules_text}"
+        );
+        assert_eq!(entries[0]["match"]["app_id"].as_str(), Some("^kitty$"));
+        assert_eq!(entries[1]["match"]["app_id"].as_str(), Some("^new$"));
+
+        let merged = ConfigModel::load(&main);
+        let entries = merged.rule_entries("window_rule");
+        assert_eq!(
+            entries.last().map(|entry| entry.file.clone()),
+            Some(fs::canonicalize(home.path("noctalia.toml")).unwrap()),
+            "the later optional rule must stay last in merged order"
+        );
+        let new_index = entries
+            .iter()
+            .position(|entry| {
+                entry
+                    .value
+                    .get("match")
+                    .and_then(|match_| match_.get("app_id"))
+                    .and_then(toml::Value::as_str)
+                    == Some("^new$")
+            })
+            .expect("the new rule must be in the merged list");
+        assert!(
+            new_index + 1 < entries.len(),
+            "the new rule must be ordered before the later rule"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn routed_rule_add_to_an_unloaded_file_before_a_later_rule_warns_and_keeps_the_route() {
+        let home = TempHome::new("route-rule-order-unloaded");
+        let main = home.path("config.toml");
+        let main_text =
+            "# keep the optional include\n[include.optional]\nfiles = [\"noctalia.toml\"]\n";
+        fs::write(&main, main_text).unwrap();
+        let noctalia_before =
+            "# keep the noctalia rule\n[[window_rule]]\nmatch.app_id = \"^noctalia$\"\n";
+        fs::write(home.path("noctalia.toml"), noctalia_before).unwrap();
+        let valid = home.path("umbriel-ok");
+        valid_umbriel(&valid);
+        let mut routing = Routing::default();
+        routing
+            .set(&main, "window_rule", "window-rules.toml")
+            .unwrap();
+        let sidecar_before = fs::read_to_string(crate::routing::sidecar(&main)).unwrap();
+        let mut pending = PendingMap::new();
+        pending.insert(
+            "rule_add::window_rule::0".to_string(),
+            Some(toml::from_str("match.app_id = \"^new$\"\n").unwrap()),
+        );
+
+        let outcome =
+            save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing).expect(
+                "an unloaded routed file added as a required include must warn, not refuse",
+            );
+        assert!(
+            outcome
+                .written
+                .iter()
+                .any(|path| path.file_name().and_then(|name| name.to_str())
+                    == Some("window-rules.toml")),
+            "the routed target must be created: {:?}",
+            outcome.written
+        );
+        assert_eq!(
+            outcome.notes.len(),
+            1,
+            "the save must surface exactly one rule-order note: {:?}",
+            outcome.notes
+        );
+        let note = &outcome.notes[0];
+        assert!(
+            note.contains("window-rules.toml"),
+            "the note must name the routed target: {note:?}"
+        );
+        assert!(
+            note.contains("noctalia.toml"),
+            "the note must name the later rule file: {note:?}"
+        );
+        assert!(
+            note.contains("override"),
+            "the note must say later rules override the routed ones for the same keys: {note:?}"
+        );
+        assert!(
+            note.contains("same keys"),
+            "the note must limit the warning to the same keys: {note:?}"
+        );
+
+        let main_after = fs::read_to_string(&main).unwrap();
+        let parsed: toml::Value = toml::from_str(&main_after).unwrap();
+        assert_eq!(
+            parsed["include"]["files"].as_array().unwrap(),
+            &[toml::Value::String("window-rules.toml".to_string())],
+            "the routed file must be added as a required include: {main_after}"
+        );
+        assert_eq!(
+            parsed["include"]["optional"]["files"].as_array().unwrap(),
+            &[toml::Value::String("noctalia.toml".to_string())],
+            "the optional include must stay optional: {main_after}"
+        );
+        assert_eq!(
+            fs::read_to_string(home.path("noctalia.toml")).unwrap(),
+            noctalia_before,
+            "the later rule file must stay byte-identical"
+        );
+        assert_eq!(
+            fs::read_to_string(crate::routing::sidecar(&main)).unwrap(),
+            sidecar_before,
+            "the route sidecar must stay unchanged"
+        );
+        let created: toml::Value =
+            toml::from_str(&fs::read_to_string(home.path("window-rules.toml")).unwrap()).unwrap();
+        assert_eq!(
+            created["window_rule"][0]["match"]["app_id"].as_str(),
+            Some("^new$"),
+            "the created routed file must hold the new rule"
+        );
+
+        let merged = ConfigModel::load(&main);
+        assert_eq!(
+            merged
+                .rule_entries("window_rule")
+                .last()
+                .map(|entry| entry.file.clone()),
+            Some(fs::canonicalize(home.path("noctalia.toml")).unwrap()),
+            "the later optional rule must stay last after the required include is added"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn routed_rule_add_to_the_main_config_has_no_rule_order_note() {
+        let home = TempHome::new("route-rule-main-no-note");
+        let main = home.path("config.toml");
+        let main_text = "[include.optional]\nfiles = [\"noctalia.toml\"]\n";
+        fs::write(&main, main_text).unwrap();
+        fs::write(
+            home.path("noctalia.toml"),
+            "[[window_rule]]\nmatch.app_id = \"^noctalia$\"\n",
+        )
+        .unwrap();
+        let valid = home.path("umbriel-ok");
+        valid_umbriel(&valid);
+        let mut routing = Routing::default();
+        routing.set(&main, "window_rule", "config.toml").unwrap();
+        let mut pending = PendingMap::new();
+        pending.insert(
+            "rule_add::window_rule::0".to_string(),
+            Some(toml::from_str("match.app_id = \"^new$\"\n").unwrap()),
+        );
+
+        let outcome =
+            save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing)
+                .expect("routing new rules to the main config must save");
+        assert!(
+            outcome.notes.is_empty(),
+            "the main config loads after every include, so no rule-order note applies: {:?}",
+            outcome.notes
+        );
+        let parsed: toml::Value = toml::from_str(&fs::read_to_string(&main).unwrap()).unwrap();
+        assert_eq!(
+            parsed["window_rule"][0]["match"]["app_id"].as_str(),
+            Some("^new$"),
+            "the new rule must be appended to the main config"
+        );
+        let entries = ConfigModel::load(&main).rule_entries("window_rule");
+        assert_eq!(
+            entries.last().map(|entry| entry.file.clone()),
+            Some(fs::canonicalize(&main).unwrap()),
+            "the main config's new rule must be last in merged order"
+        );
+        assert_eq!(
+            entries.last().and_then(|entry| entry
+                .value
+                .get("match")
+                .and_then(|match_| match_.get("app_id"))
+                .and_then(toml::Value::as_str)),
+            Some("^new$")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn routed_rule_addition_before_a_later_rule_warns_and_preserves_precedence() {
         let home = TempHome::new("route-rule-order");
         let main = home.path("config.toml");
-        fs::write(&main, "[[window_rule]]\nmatch.app_id = \"^kitty$\"\n").unwrap();
+        let main_before = "# keep the later rule\n[include]\nfiles = [\"window-rules.toml\"]\n\n[[window_rule]]\nmatch.app_id = \"^kitty$\"\n";
+        fs::write(&main, main_before).unwrap();
+        fs::write(
+            home.path("window-rules.toml"),
+            "# keep the earlier rule\n[[window_rule]]\nmatch.app_id = \"^earlier$\"\n",
+        )
+        .unwrap();
+        let valid = home.path("umbriel-ok");
+        valid_umbriel(&valid);
         let mut routing = Routing::default();
         routing
             .set(&main, "window_rule", "window-rules.toml")
@@ -4194,23 +4588,82 @@ mod tests {
         let mut pending = PendingMap::new();
         pending.insert(
             "rule_add::window_rule::0".to_string(),
-            Some(toml::from_str("match.app_id = \"discord\"\n").unwrap()),
+            Some(toml::from_str("match.app_id = \"^discord$\"\n").unwrap()),
         );
-        let error = save_with_routes(
-            &ConfigModel::load(&main),
-            &pending,
-            Path::new("umbriel"),
-            false,
-            &routing,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("later window_rule rule"));
+        let outcome =
+            save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing)
+                .expect("a routed rule before the main config's later rule must warn, not refuse");
+        assert_eq!(
+            outcome.notes.len(),
+            1,
+            "the save must surface exactly one rule-order note: {:?}",
+            outcome.notes
+        );
+        let note = &outcome.notes[0];
         assert!(
-            error
-                .to_string()
-                .contains("Use Main config in File Routing")
+            note.contains("window-rules.toml"),
+            "the note must name the routed target: {note:?}"
         );
-        assert!(!home.path("window-rules.toml").exists());
+        assert!(
+            note.contains("config.toml"),
+            "the note must name the later rule file: {note:?}"
+        );
+        assert!(
+            note.contains("override"),
+            "the note must say later rules override the routed ones for the same keys: {note:?}"
+        );
+        assert!(
+            note.contains("same keys"),
+            "the note must limit the warning to the same keys: {note:?}"
+        );
+
+        assert_eq!(
+            fs::read_to_string(&main).unwrap(),
+            main_before,
+            "the later rule file must stay byte-identical"
+        );
+        let rules_text = fs::read_to_string(home.path("window-rules.toml")).unwrap();
+        assert!(
+            rules_text.contains("# keep the earlier rule"),
+            "{rules_text}"
+        );
+        assert!(
+            rules_text.contains("match.app_id = \"^earlier$\""),
+            "{rules_text}"
+        );
+        assert!(
+            rules_text.contains("match.app_id = \"^discord$\""),
+            "{rules_text}"
+        );
+        let entries = ConfigModel::load(&main).rule_entries("window_rule");
+        assert_eq!(
+            entries.last().map(|entry| entry.file.clone()),
+            Some(fs::canonicalize(&main).unwrap()),
+            "the later main-config rule must stay last and still win for the same keys"
+        );
+        assert_eq!(
+            entries.last().and_then(|entry| entry
+                .value
+                .get("match")
+                .and_then(|match_| match_.get("app_id"))
+                .and_then(toml::Value::as_str)),
+            Some("^kitty$")
+        );
+        let new_index = entries
+            .iter()
+            .position(|entry| {
+                entry
+                    .value
+                    .get("match")
+                    .and_then(|match_| match_.get("app_id"))
+                    .and_then(toml::Value::as_str)
+                    == Some("^discord$")
+            })
+            .expect("the new rule must be in the merged list");
+        assert!(
+            new_index + 1 < entries.len(),
+            "the new rule must be ordered before the later rule"
+        );
     }
 
     #[cfg(unix)]
@@ -4239,6 +4692,10 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("clears window_rule = []"));
         assert_eq!(fs::read_to_string(&main).unwrap(), original);
+        assert!(
+            !home.path("window-rules.toml").exists(),
+            "the later empty list must refuse before the routed file is created"
+        );
     }
 
     #[cfg(unix)]
@@ -4272,7 +4729,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn optional_include_with_later_rules_rejects_a_new_required_route() {
+    fn optional_include_with_later_rules_warns_about_a_new_required_route() {
         let home = TempHome::new("route-optional-rule-order");
         let main = home.path("config.toml");
         let original =
@@ -4286,10 +4743,7 @@ mod tests {
         let optional = "[[window_rule]]\nmatch.app_id = \"optional\"\n";
         fs::write(home.path("optional.toml"), optional).unwrap();
         let valid = home.path("umbriel-ok");
-        fake_umbriel(
-            &valid,
-            "#!/bin/sh\nprintf '{\"valid\":true,\"diagnostics\":[]}\\n'\nexit 0\n",
-        );
+        valid_umbriel(&valid);
         let mut routing = Routing::default();
         routing
             .set(&main, "window_rule", "window-rules.toml")
@@ -4299,15 +4753,70 @@ mod tests {
             "rule_add::window_rule::0".to_string(),
             Some(toml::from_str("match.app_id = \"new\"\n").unwrap()),
         );
-        let error = save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing)
-            .unwrap_err();
-        assert!(error.to_string().contains("later window_rule rule"));
-        assert_eq!(fs::read_to_string(&main).unwrap(), original);
+        let outcome =
+            save_with_routes(&ConfigModel::load(&main), &pending, &valid, false, &routing).expect(
+                "an unloaded required route before a later optional rule must warn, not refuse",
+            );
+        assert_eq!(
+            outcome.notes.len(),
+            1,
+            "the save must surface exactly one rule-order note: {:?}",
+            outcome.notes
+        );
+        let note = &outcome.notes[0];
+        assert!(
+            note.contains("window-rules.toml"),
+            "the note must name the routed target: {note:?}"
+        );
+        assert!(
+            note.contains("optional.toml"),
+            "the note must name the later rule file: {note:?}"
+        );
+        assert!(
+            note.contains("override"),
+            "the note must say later rules override the routed ones for the same keys: {note:?}"
+        );
+        assert!(
+            note.contains("same keys"),
+            "the note must limit the warning to the same keys: {note:?}"
+        );
+
+        let main_after = fs::read_to_string(&main).unwrap();
+        let parsed: toml::Value = toml::from_str(&main_after).unwrap();
+        assert_eq!(
+            parsed["include"]["files"].as_array().unwrap(),
+            &[
+                toml::Value::String("base.toml".to_string()),
+                toml::Value::String("window-rules.toml".to_string()),
+            ],
+            "the routed file must be appended as a required include after the existing one: {main_after}"
+        );
+        assert_eq!(
+            parsed["include"]["optional"]["files"].as_array().unwrap(),
+            &[toml::Value::String("optional.toml".to_string())],
+            "the optional include must stay optional: {main_after}"
+        );
         assert_eq!(
             fs::read_to_string(home.path("optional.toml")).unwrap(),
-            optional
+            optional,
+            "the later optional rule file must stay byte-identical"
         );
-        assert!(!home.path("window-rules.toml").exists());
+        let created: toml::Value =
+            toml::from_str(&fs::read_to_string(home.path("window-rules.toml")).unwrap()).unwrap();
+        assert_eq!(
+            created["window_rule"][0]["match"]["app_id"].as_str(),
+            Some("new"),
+            "the created routed file must hold the new rule"
+        );
+        let merged = ConfigModel::load(&main);
+        assert_eq!(
+            merged
+                .rule_entries("window_rule")
+                .last()
+                .map(|entry| entry.file.clone()),
+            Some(fs::canonicalize(home.path("optional.toml")).unwrap()),
+            "the later optional rule must stay last after the required include is added"
+        );
     }
 
     #[cfg(unix)]

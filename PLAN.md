@@ -389,6 +389,18 @@ The merged rule list is a concatenation. Each entry tracks its source file:
 
 - Edit/delete writes to the source file.
 - Add appends to the chosen target.
+- A new rule routed to a file that loads before a later rule file saves there with a
+  precedence note in the status line: later rules in that file can override the new rule
+  for the same keys. The route sidecar is unchanged, no existing include is reordered, and
+  the later file is never written. Hard refusals remain for a later empty list such as
+  `window_rule = []` that would erase the rule, a packaged or read-only target, and a target
+  missing from the merged entries after save.
+- Include reordering is not the fix. Noctalia's Umbriel apply script removes its entry and
+  appends `noctalia.toml` last in `[include.optional]` on every theme apply, explicitly so
+  it overrides earlier includes, and Umbriel loads required includes, then optional
+  includes, then the main config. Only the main config is always after Noctalia, so
+  **Use main config** stays the way to get last precedence. Existing rules in a routed file
+  keep their old precedence.
 - Reordering across files is ambiguous. v1 refuses it with an explanation; the planned
   follow-up is "consolidate into one file" with a diff preview.
 
@@ -495,6 +507,12 @@ minimum), so Change action, Change chord, and Delete stay reachable at the minim
 Keybind writes stay in `toml_edit`: regular tables, inline tables, and scalar bindings are
 updated in place, and a scalar promoted to a table keeps the original decor, so comments
 and formatting survive an edit, rename, or delete.
+
+The live window list also feeds the General → Autostart app picker. A sandboxed window is
+staged as `flatpak run <app-id>` from `/proc/<pid>/root/.flatpak-info`, because its
+`/proc/<pid>/exe` is the sandbox path; a native window keeps its resolved host executable.
+Both are shell-quoted, and an empty identity keeps the `That window has no launch command.`
+error.
 
 Planned push integration: `$UMBRIEL_SOCKET` (fallback
 `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`, JSONL) for updates instead of

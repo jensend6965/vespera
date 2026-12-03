@@ -65,9 +65,11 @@ own padding.
   Open folder, Export copy), the **Compositor** card (Umbriel, Metadata, Schema, Live),
   the **Updates** card (Version, Latest; Check now, Release page), and the **Config
   files** card in the page column. File Routing uses
-  `file-route-label-width` 190 px and a **Use main config** notice before a later
-  same-kind rule; banners use `page-gutter`, and the **Config files** card validates only
-  on Include.
+  `file-route-label-width` 190 px; a notice names the destination and the later same-kind
+  rule file, says new rules there will be ordered before the later file and that its later
+  rules win for the same keys, and keeps the **Use main config** button for last
+  precedence; banners use `page-gutter`, and the **Config files** card validates only on
+  Include.
 
 ### Radius
 

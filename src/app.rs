@@ -3657,15 +3657,19 @@ impl App {
                     state.selected_rule = usize::MAX;
                 }
                 state.diagnostics = build_diagnostics(&state);
-                state.status_message = if outcome.warnings > 0 {
-                    format!(
-                        "Saved · {} warning{}",
+                let mut status = String::from("Saved");
+                if outcome.warnings > 0 {
+                    status.push_str(&format!(
+                        " · {} warning{}",
                         outcome.warnings,
                         if outcome.warnings == 1 { "" } else { "s" }
-                    )
-                } else {
-                    "Saved".to_string()
-                };
+                    ));
+                }
+                for note in &outcome.notes {
+                    status.push_str(" · ");
+                    status.push_str(note);
+                }
+                state.status_message = status;
                 drop(state);
                 self.render(ui);
             }
@@ -4769,30 +4773,14 @@ fn route_notice(state: &State, section: &str, destination: &str) -> String {
         .unwrap_or_else(|| Path::new("."));
     let target = base.join(destination);
     let target = fs::canonicalize(&target).unwrap_or(target);
-    let Some(target_order) = state.config.loaded.iter().position(|file| *file == target) else {
+    let Some(later) = edit::later_rule_file(&state.config, section, &target) else {
         return String::new();
     };
-    let later = state
-        .config
-        .rule_entries(section)
-        .into_iter()
-        .find(|entry| {
-            let file = fs::canonicalize(&entry.file).unwrap_or_else(|_| entry.file.clone());
-            state
-                .config
-                .loaded
-                .iter()
-                .position(|loaded| *loaded == file)
-                .is_some_and(|order| order > target_order)
-        });
-    match later {
-        Some(entry) => format!(
-            "A later {} rule lives in {}. New rules routed to {destination} would be ordered before it; use the main config.",
-            metadata::section_label(section),
-            shorten_path(&entry.file)
-        ),
-        None => String::new(),
-    }
+    format!(
+        "New {} rules routed to {destination} will be ordered before {}; later rules there win for the same keys.",
+        metadata::section_label(section),
+        shorten_path(&later)
+    )
 }
 
 fn is_main_route(state: &State, section: &str) -> bool {
@@ -6725,16 +6713,104 @@ fn build_window_pick_items(state: &State) -> Vec<WindowPickItem> {
         .collect()
 }
 
-fn autostart_command(window: &umbriel::WindowInfo) -> String {
-    if window.pid > 0
-        && let Some(path) = fs::read_link(format!("/proc/{}/exe", window.pid)).ok()
-        && let Some(path) = path.to_str()
-        && !path.is_empty()
-        && !path.ends_with(" (deleted)")
-    {
-        return shell_quote(path);
+/// The Flatpak app ID that owns a window, if its process runs in a sandbox.
+/// Only the application identity is accepted: Flatpak's info file also carries
+/// instance-only metadata, which must never become a launch command.
+fn parse_flatpak_info(text: &str) -> Option<String> {
+    let mut in_application = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_application = section == "Application";
+            continue;
+        }
+        if !in_application {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            let id = value.trim();
+            return flatpak_app_id(id).then(|| id.to_string());
+        }
     }
-    window.app_id.clone()
+    None
+}
+
+/// Whether `id` is a Flatpak application ID safe to pass to `flatpak run`.
+fn flatpak_app_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 255
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && matches!(id.as_bytes().first(), Some(first) if first.is_ascii_alphanumeric() || *first == b'_')
+        && id.contains('.')
+        && !id.split('.').any(str::is_empty)
+}
+
+/// Reads `<proc_root>/<pid>/root/.flatpak-info`, refusing anything that is not
+/// a regular file of at most 64 KiB so a hostile or racing proc tree cannot
+/// make the picker read an unbounded amount or follow a symlink.
+fn flatpak_app_id_at(proc_root: &Path, pid: u32) -> Option<String> {
+    use std::io::Read;
+
+    const LIMIT: u64 = 64 * 1024;
+    let path = proc_root
+        .join(pid.to_string())
+        .join("root")
+        .join(".flatpak-info");
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    parse_flatpak_info(std::str::from_utf8(&bytes).ok()?)
+}
+
+/// Picks the launch command for a picked window: the Flatpak identity first
+/// (its sandbox executable cannot run on the host), then the host executable,
+/// then the app ID, always shell-quoted.
+fn autostart_command_for(app_id: &str, host_exe: Option<&str>, flatpak_id: Option<&str>) -> String {
+    if let Some(id) = flatpak_id.filter(|id| flatpak_app_id(id)) {
+        return format!("flatpak run {}", shell_quote(id));
+    }
+    if let Some(exe) = host_exe.filter(|exe| !exe.is_empty()) {
+        return shell_quote(exe);
+    }
+    if !app_id.is_empty() {
+        return shell_quote(app_id);
+    }
+    String::new()
+}
+
+fn autostart_command_at(proc_root: &Path, window: &umbriel::WindowInfo) -> String {
+    let mut flatpak_id = None;
+    let mut host_exe = None;
+    if window.pid > 0 {
+        flatpak_id = flatpak_app_id_at(proc_root, window.pid);
+        let exe = proc_root.join(window.pid.to_string()).join("exe");
+        if let Ok(path) = fs::read_link(exe)
+            && let Some(path) = path.to_str()
+            && !path.is_empty()
+            && !path.ends_with(" (deleted)")
+            && Path::new(path).exists()
+        {
+            host_exe = Some(path.to_string());
+        }
+    }
+    autostart_command_for(&window.app_id, host_exe.as_deref(), flatpak_id.as_deref())
+}
+
+fn autostart_command(window: &umbriel::WindowInfo) -> String {
+    autostart_command_at(Path::new("/proc"), window)
 }
 
 fn shell_quote(command: &str) -> String {
@@ -9602,6 +9678,272 @@ mod tests {
     }
 
     #[test]
+    fn parse_flatpak_info_reads_the_application_name() {
+        let info = "[Application]\nname=com.discordapp.Discord\nruntime=org.freedesktop.Platform/x86_64/24.08\n";
+        assert_eq!(
+            super::parse_flatpak_info(info),
+            Some("com.discordapp.Discord".to_string())
+        );
+        // The value is trimmed, and an underscore in a component is allowed.
+        let spaced = "[Application]\nname=  app.zen_browser.zen  \n";
+        assert_eq!(
+            super::parse_flatpak_info(spaced),
+            Some("app.zen_browser.zen".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_flatpak_info_requires_the_application_section() {
+        // No `[Application]` section at all.
+        assert_eq!(
+            super::parse_flatpak_info("[Instance]\ninstance-id=abc\n"),
+            None
+        );
+        // `name` outside the application section is not the app ID.
+        assert_eq!(
+            super::parse_flatpak_info("[Instance]\nname=com.discordapp.Discord\n"),
+            None
+        );
+        // The application section has no `name` key.
+        assert_eq!(
+            super::parse_flatpak_info("[Application]\nruntime=org.freedesktop.Platform\n"),
+            None
+        );
+        // An empty or whitespace-only value is not a name.
+        assert_eq!(super::parse_flatpak_info("[Application]\nname=\n"), None);
+        assert_eq!(super::parse_flatpak_info("[Application]\nname=   \n"), None);
+    }
+
+    #[test]
+    fn parse_flatpak_info_rejects_unsafe_app_ids() {
+        for name in [
+            "--user",
+            "foo;bar",
+            "../../x",
+            "foo bar",
+            "",
+            "firefox",
+            ".com.discordapp.Discord",
+            "com..discordapp.Discord",
+            "com.discordapp.Discord.",
+        ] {
+            let info = format!("[Application]\nname={name}\n");
+            assert_eq!(
+                super::parse_flatpak_info(&info),
+                None,
+                "unsafe Flatpak app id {name:?} must be rejected"
+            );
+        }
+        // IDs are at most 255 bytes; this one is 256.
+        let oversized = format!(
+            "[Application]\nname={}.{}\n",
+            "a".repeat(127),
+            "b".repeat(128)
+        );
+        assert_eq!(super::parse_flatpak_info(&oversized), None);
+    }
+
+    #[test]
+    fn autostart_command_for_prefers_the_flatpak_id_over_the_sandbox_exe() {
+        // Regression: a Flatpak app's window PID resolves to the sandbox
+        // executable (`/app/...`), which cannot run on the host. The app ID is
+        // the launchable command.
+        assert_eq!(
+            super::autostart_command_for(
+                "com.discordapp.Discord",
+                Some("/app/discord/Discord"),
+                Some("com.discordapp.Discord"),
+            ),
+            "flatpak run com.discordapp.Discord"
+        );
+    }
+
+    #[test]
+    fn autostart_command_for_uses_the_flatpak_id_when_the_window_app_id_differs() {
+        assert_eq!(
+            super::autostart_command_for("spotify", None, Some("com.spotify.Client")),
+            "flatpak run com.spotify.Client"
+        );
+    }
+
+    #[test]
+    fn autostart_command_for_uses_the_host_executable_for_native_apps() {
+        assert_eq!(
+            super::autostart_command_for("firefox", Some("/usr/bin/firefox"), None),
+            "/usr/bin/firefox"
+        );
+        assert_eq!(
+            super::autostart_command_for("firefox", Some("/opt/My App/app"), None),
+            "'/opt/My App/app'"
+        );
+    }
+
+    #[test]
+    fn autostart_command_for_falls_back_to_the_app_id() {
+        assert_eq!(
+            super::autostart_command_for("firefox", None, None),
+            "firefox"
+        );
+    }
+
+    #[test]
+    fn autostart_command_for_quotes_an_unsafe_app_id() {
+        assert_eq!(
+            super::autostart_command_for("firefox; touch /tmp/x", None, None),
+            "'firefox; touch /tmp/x'"
+        );
+    }
+
+    #[test]
+    fn autostart_command_for_rejects_an_empty_app_id() {
+        assert_eq!(super::autostart_command_for("", None, None), "");
+        assert_eq!(super::autostart_command_for("", Some(""), None), "");
+    }
+
+    /// A throwaway `/proc`-shaped tree: `<root>/<pid>/root/.flatpak-info` and
+    /// `<root>/<pid>/exe`. Removed on drop, so a failed assertion leaves no
+    /// fixture behind, and every test gets its own root.
+    struct ProcFixture {
+        root: std::path::PathBuf,
+    }
+
+    impl ProcFixture {
+        fn new(test: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "vespera-proc-fixture-{}-{test}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            // Canonicalize so the exe symlink target and the expected host
+            // path stay identical even when the system temp dir is a link.
+            let root = std::fs::canonicalize(root).unwrap();
+            Self { root }
+        }
+
+        fn root(&self) -> &std::path::Path {
+            &self.root
+        }
+
+        /// Creates and returns `<root>/<pid>/root`.
+        fn process_root(&self, pid: u32) -> std::path::PathBuf {
+            let dir = self.root.join(pid.to_string()).join("root");
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn write_flatpak_info(&self, pid: u32, text: &str) {
+            let path = self.process_root(pid).join(".flatpak-info");
+            std::fs::write(path, text).unwrap();
+        }
+
+        /// Creates `<root>/<pid>/exe` as an absolute symlink to `target`.
+        fn link_exe(&self, pid: u32, target: &std::path::Path) {
+            let dir = self.root.join(pid.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::os::unix::fs::symlink(target, dir.join("exe")).unwrap();
+        }
+
+        /// A regular file that exists on the host, for the exe symlink target.
+        fn host_file(&self) -> std::path::PathBuf {
+            let path = self.root.join("host-executable");
+            std::fs::write(&path, "").unwrap();
+            path
+        }
+    }
+
+    impl Drop for ProcFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn autostart_command_at_prefers_a_fixture_flatpak_identity_over_the_fixture_exe() {
+        // End-to-end regression: the wrapper reads the Flatpak identity from
+        // the proc root instead of staging the sandbox executable.
+        let fixture = ProcFixture::new("flatpak-identity");
+        fixture.write_flatpak_info(4242, "[Application]\nname=com.discordapp.Discord\n");
+        let host_file = fixture.host_file();
+        fixture.link_exe(4242, &host_file);
+        let window = crate::umbriel::WindowInfo {
+            app_id: "com.discordapp.Discord".to_string(),
+            pid: 4242,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::autostart_command_at(fixture.root(), &window),
+            "flatpak run com.discordapp.Discord"
+        );
+    }
+
+    #[test]
+    fn autostart_command_at_uses_the_fixture_host_executable_without_a_flatpak_identity() {
+        let fixture = ProcFixture::new("host-executable");
+        let host_file = fixture.host_file();
+        fixture.link_exe(4242, &host_file);
+        let window = crate::umbriel::WindowInfo {
+            app_id: "firefox".to_string(),
+            pid: 4242,
+            ..Default::default()
+        };
+        let expected =
+            super::shell_quote(host_file.to_str().expect("the fixture host path is UTF-8"));
+        assert_eq!(
+            super::autostart_command_at(fixture.root(), &window),
+            expected
+        );
+    }
+
+    #[test]
+    fn flatpak_app_id_at_reads_the_application_name() {
+        let fixture = ProcFixture::new("reads-name");
+        fixture.write_flatpak_info(
+            4242,
+            "[Application]\nname=com.discordapp.Discord\nruntime=org.freedesktop.Platform\n",
+        );
+        assert_eq!(
+            super::flatpak_app_id_at(fixture.root(), 4242),
+            Some("com.discordapp.Discord".to_string())
+        );
+    }
+
+    #[test]
+    fn flatpak_app_id_at_rejects_a_missing_file_and_a_directory() {
+        let fixture = ProcFixture::new("missing-and-directory");
+        // No pid tree at all: the `.flatpak-info` path is absent.
+        assert_eq!(super::flatpak_app_id_at(fixture.root(), 4242), None);
+        // `.flatpak-info` exists but is a directory, not a regular file.
+        let directory = fixture.process_root(4243).join(".flatpak-info");
+        std::fs::create_dir(directory).unwrap();
+        assert_eq!(super::flatpak_app_id_at(fixture.root(), 4243), None);
+    }
+
+    #[test]
+    fn flatpak_app_id_at_rejects_a_symlinked_flatpak_info() {
+        let fixture = ProcFixture::new("symlinked-info");
+        let target = fixture.root().join("valid-flatpak-info");
+        std::fs::write(&target, "[Application]\nname=com.discordapp.Discord\n").unwrap();
+        let link = fixture.process_root(4242).join(".flatpak-info");
+        std::os::unix::fs::symlink(&target, link).unwrap();
+        assert_eq!(super::flatpak_app_id_at(fixture.root(), 4242), None);
+    }
+
+    #[test]
+    fn flatpak_app_id_at_rejects_an_oversized_file() {
+        let fixture = ProcFixture::new("oversized-info");
+        // The first lines still parse as a valid identity, so only the 64 KiB
+        // limit can reject this file.
+        let oversized = format!(
+            "[Application]\nname=com.discordapp.Discord\n{}",
+            "x".repeat(64 * 1024)
+        );
+        assert!(oversized.len() > 64 * 1024);
+        fixture.write_flatpak_info(4242, &oversized);
+        assert_eq!(super::flatpak_app_id_at(fixture.root(), 4242), None);
+    }
+
+    #[test]
     fn merge_match_value_appends_without_duplicates() {
         let incoming = toml::Value::String("firefox".to_string());
         assert_eq!(
@@ -12121,9 +12463,23 @@ name = ""
             .set(&main, "window_rule", "window-rules.toml")
             .unwrap();
         let notice = super::route_notice(&state, "window_rule", "window-rules.toml");
-        assert!(notice.contains("A later Window Rules rule lives in"));
         assert!(notice.contains("noctalia.toml"));
-        assert!(notice.contains("use the main config"));
+        assert!(
+            notice.contains("ordered before"),
+            "the notice must explain the rule order: {notice:?}"
+        );
+        assert!(
+            notice.contains("same keys"),
+            "the notice must say later rules win for the same keys: {notice:?}"
+        );
+        assert!(
+            notice.to_lowercase().contains("win"),
+            "the notice must say later rules win: {notice:?}"
+        );
+        assert!(
+            !notice.contains("use the main config"),
+            "the old imperative wording must be gone: {notice:?}"
+        );
         assert!(!super::is_main_route(&state, "window_rule"));
 
         state
@@ -12139,6 +12495,61 @@ name = ""
             ""
         );
         assert!(super::is_main_route(&state, "window_rule"));
+    }
+
+    #[test]
+    fn route_notice_flags_an_unloaded_destination_before_a_later_rule() {
+        let home = crate::test_support::TempHome::new("app-route-notice-unloaded");
+        let main = home.path("config.toml");
+        std::fs::write(&main, "[include.optional]\nfiles = [\"noctalia.toml\"]\n").unwrap();
+        std::fs::write(
+            home.path("noctalia.toml"),
+            "[[window_rule]]\nmatch.app_id = \"^noctalia$\"\n",
+        )
+        .unwrap();
+
+        let mut state = keybind_state("");
+        state.config = super::ConfigModel::load(&main);
+        state
+            .routing
+            .set(&main, "window_rule", "window-rules.toml")
+            .unwrap();
+
+        let notice = super::route_notice(&state, "window_rule", "window-rules.toml");
+        assert!(
+            !notice.is_empty(),
+            "a destination added as a required include loads before the later optional rule, so it must warn: {notice:?}"
+        );
+        assert!(notice.contains("noctalia.toml"), "{notice:?}");
+        assert!(notice.contains("window-rules.toml"), "{notice:?}");
+        assert!(
+            notice.contains("same keys"),
+            "the notice must say later rules win for the same keys: {notice:?}"
+        );
+        assert!(
+            notice.to_lowercase().contains("win"),
+            "the notice must say later rules win: {notice:?}"
+        );
+    }
+
+    #[test]
+    fn route_notice_does_not_warn_for_an_unloaded_destination_without_later_rules() {
+        let home = crate::test_support::TempHome::new("app-route-notice-unloaded-quiet");
+        let main = home.path("config.toml");
+        std::fs::write(&main, "# no rules yet\n").unwrap();
+
+        let mut state = keybind_state("");
+        state.config = super::ConfigModel::load(&main);
+        state
+            .routing
+            .set(&main, "window_rule", "window-rules.toml")
+            .unwrap();
+
+        assert_eq!(
+            super::route_notice(&state, "window_rule", "window-rules.toml"),
+            "",
+            "an unloaded destination with no later rules must not warn"
+        );
     }
 
     #[test]

@@ -6,6 +6,36 @@ interface.
 
 > Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.
 
+## [Unreleased]
+
+### Fixed
+
+- **Autostart now adds a launchable command for Flatpak applications.** The
+  General → Autostart app picker reads a sandboxed application's ID and adds
+  `flatpak run <app-id>` (for example `flatpak run com.discordapp.Discord`) instead of the
+  sandbox executable (`/app/discord/Discord`), which the host cannot run. Native
+  applications keep their host executable, and every staged command is shell-quoted. The
+  Flatpak app ID can differ from the window's app ID.
+  - **Action required:** saved entries are not migrated. Remove an existing `/app/...` path
+    or an incorrect `flatpak run ...` value from General → Autostart and add the
+    application again with **Pick app…**.
+- **Window Rules routed before a later rule file now save with a precedence warning.**
+  Adding a Window Rule to a routed file that loads before a later rule file writes the rule
+  there instead of refusing. The route is unchanged and no existing include is reordered;
+  the later file is never written, and the status line says that its later rules can
+  override the new rule for the same keys. This includes a Noctalia-managed `noctalia.toml`
+  loaded later; the main config is the only target always after it. A later empty
+  `window_rule = []`, a packaged target, or a target dropped from the merged configuration
+  still blocks the save.
+
+### Changed
+
+- The File Routing notice for a destination before a later same-kind rule now says new
+  rules there will be ordered before that file and that its later rules win for the same
+  keys. **Use main config** remains available when last precedence is wanted.
+- The save status line appends such rule-order notes after `Saved` and any
+  validation-warning count.
+
 ## [0.1.0] — 2026-11-30
 
 First public preview, licensed GPL-3.0-or-later, with prebuilt x86_64 AppImage, Debian
