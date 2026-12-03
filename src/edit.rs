@@ -2243,7 +2243,7 @@ fn sync_directory(path: &Path) {
     }
 }
 
-fn backup_root_result() -> Result<PathBuf> {
+pub(crate) fn backup_root_result() -> Result<PathBuf> {
     let state = ensure_state_dir()?;
     let parent = state.join("backups");
     reject_symlink(&parent, "use the backup directory")?;

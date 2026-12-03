@@ -72,6 +72,7 @@ install -m644 -- "$root/LICENSE" "$appdir/usr/share/licenses/vespera/LICENSE"
 install -m644 -- "$root/CREDITS.md" "$appdir/usr/share/doc/vespera/CREDITS.md"
 install -m644 -- "$root/LICENSES/Noctalia-MIT.txt" "$appdir/usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt"
 install -m644 -- "$root/LICENSES/Umbriel-MIT.txt" "$appdir/usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt"
+install -m644 -- "$root/LICENSES/freedesktop-desktop-entry-MPL-2.0.txt" "$appdir/usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt"
 
 awk -v version="$version" '
     $0 == "[Desktop Entry]" {

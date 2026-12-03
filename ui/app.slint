@@ -3313,7 +3313,7 @@ export component AppWindow inherits Window {
 
                         Text {
                             text: root.picker_autostart
-                                ? "Pick a running application to add its launch command to General → Autostart."
+                                ? "Pick a running application to add its app ID to General → Autostart. Flatpak apps are inserted as flatpak run <app-id>."
                                 : "Pick a live window to add its values to the selected rule's match fields. Regex metacharacters are escaped.";
                             color: Theme.on-surface-variant;
                             font-family: Theme.font-family;

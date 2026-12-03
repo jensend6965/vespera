@@ -39,6 +39,7 @@ assets = [
     ["CREDITS.md", "usr/share/doc/vespera/", "644"],
     ["LICENSES/Noctalia-MIT.txt", "usr/share/doc/vespera/LICENSES/", "644"],
     ["LICENSES/Umbriel-MIT.txt", "usr/share/doc/vespera/LICENSES/", "644"],
+    ["LICENSES/freedesktop-desktop-entry-MPL-2.0.txt", "usr/share/doc/vespera/", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -67,6 +68,7 @@ assets = [
     { source = "CREDITS.md", dest = "/usr/share/licenses/vespera/CREDITS.md", mode = "644" },
     { source = "LICENSES/Noctalia-MIT.txt", dest = "/usr/share/licenses/vespera/LICENSES/Noctalia-MIT.txt", mode = "644" },
     { source = "LICENSES/Umbriel-MIT.txt", dest = "/usr/share/licenses/vespera/LICENSES/Umbriel-MIT.txt", mode = "644" },
+    { source = "LICENSES/freedesktop-desktop-entry-MPL-2.0.txt", dest = "/usr/share/licenses/vespera/freedesktop-desktop-entry-MPL-2.0.txt", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/vespera/README.md", mode = "644" },
     { source = "CHANGELOG.md", dest = "/usr/share/doc/vespera/CHANGELOG.md", mode = "644" },
 ]
@@ -79,6 +81,7 @@ libgcc = "*"
 [dependencies]
 anyhow = "1"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "open_uri"] }
+freedesktop-desktop-entry = { version = "0.8.4", default-features = false }
 fuzzy-matcher = "0.3"
 futures = "0.3"
 regex = "1"

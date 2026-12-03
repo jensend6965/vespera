@@ -158,6 +158,13 @@ impl TempHome {
         self.config_dirs().join("umbriel").join("config.toml")
     }
 
+    /// Overrides or removes one environment variable for the rest of the
+    /// guard. The guard keeps `ENV_LOCK` until drop, which restores every
+    /// changed value; tests must keep it alive while they rely on the override.
+    pub(crate) fn set_env(&mut self, key: &'static str, value: Option<OsString>) {
+        override_env(&mut self.previous, key, value);
+    }
+
     /// Sets `VESPERA_CONFIG` for the rest of the guard; drop restores the value
     /// that predated construction.
     pub(crate) fn set_explicit_config(&self, path: &Path) {

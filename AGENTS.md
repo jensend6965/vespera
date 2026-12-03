@@ -120,6 +120,8 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `src/app.rs` | UI state |
 | `src/edit.rs` | Writes |
 | `src/dependencies.rs` | Prereqs |
+| `src/mimeapps.rs` | XDG mimeapps reader/writer |
+| `src/desktop_entries.rs` | Desktop-entry/MIME discovery |
 | `src/config.rs` | Merge |
 | `src/discovery.rs` | Discovery |
 | `src/routing.rs` | Routes |
@@ -157,9 +159,12 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `PLAN.md` | Architecture |
 | `.opencode/STATUS.md` | State |
 | `CREDITS.md` | Credits |
-| `LICENSES/` | Third-party MIT notices |
+| `LICENSES/` | Third-party MIT/MPL notices |
 | `opencode.json` | Manager agent |
 | `.opencode/agents/` | Subagents |
+
+The Default Apps backend (`src/mimeapps.rs`, `src/desktop_entries.rs`) is landed, approved,
+and uncommitted; the page is not built.
 
 ## Build, run, and check
 

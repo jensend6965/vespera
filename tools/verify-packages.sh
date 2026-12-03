@@ -186,12 +186,14 @@ check_tree() {
             deb:usr/share/doc/vespera/LICENSES) ;;
             deb:usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt) ;;
             deb:usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt) ;;
+            deb:usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt) ;;
             # RPM licence directory, plus the documentation it also ships.
             rpm:usr/share/licenses | rpm:usr/share/licenses/vespera) ;;
             rpm:usr/share/licenses/vespera/LICENSE | rpm:usr/share/licenses/vespera/CREDITS.md) ;;
             rpm:usr/share/licenses/vespera/LICENSES) ;;
             rpm:usr/share/licenses/vespera/LICENSES/Noctalia-MIT.txt) ;;
             rpm:usr/share/licenses/vespera/LICENSES/Umbriel-MIT.txt) ;;
+            rpm:usr/share/licenses/vespera/freedesktop-desktop-entry-MPL-2.0.txt) ;;
             rpm:usr/share/doc/vespera/README.md | rpm:usr/share/doc/vespera/CHANGELOG.md) ;;
             # AppImage AppDir entry points, licences, and documentation.
             appimage:AppRun | appimage:.DirIcon) ;;
@@ -202,6 +204,7 @@ check_tree() {
             appimage:usr/share/doc/vespera/LICENSES) ;;
             appimage:usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt) ;;
             appimage:usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt) ;;
+            appimage:usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt) ;;
             *)
                 failed "$label" "unexpected $kind payload path: $path (not part of the Vespera package layout)"
                 ;;
@@ -250,6 +253,7 @@ verify_deb() {
     expect_path "$listing" usr/share/doc/vespera/CREDITS.md "$label"
     expect_path "$listing" usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt "$label"
     expect_path "$listing" usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt "$label"
+    expect_path "$listing" usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt "$label"
     if ! dpkg-deb -x "$artifact" "$extract" 2> "$work/deb-extract.err"; then
         failed "$label" "dpkg-deb -x failed"
         sed -e 's/^/  /' "$work/deb-extract.err" >&2
@@ -331,6 +335,7 @@ verify_rpm() {
     expect_path "$listing" usr/share/licenses/vespera/CREDITS.md "$label"
     expect_path "$listing" usr/share/licenses/vespera/LICENSES/Noctalia-MIT.txt "$label"
     expect_path "$listing" usr/share/licenses/vespera/LICENSES/Umbriel-MIT.txt "$label"
+    expect_path "$listing" usr/share/licenses/vespera/freedesktop-desktop-entry-MPL-2.0.txt "$label"
     if ! tar -xf "$payload" -C "$extract" 2> "$work/rpm-extract.err"; then
         failed "$label" "tar could not extract the RPM payload"
         sed -e 's/^/  /' "$work/rpm-extract.err" >&2
@@ -373,6 +378,7 @@ verify_appimage() {
     expect_path "$work/appimage-tree" usr/share/doc/vespera/CREDITS.md "$label"
     expect_path "$work/appimage-tree" usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt "$label"
     expect_path "$work/appimage-tree" usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt "$label"
+    expect_path "$work/appimage-tree" usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt "$label"
     check_tree appimage "$label" "$work/appimage-tree"
     expect_version "$label" "$extract/squashfs-root/usr/bin/vespera" usr/bin/vespera
 }

@@ -126,8 +126,9 @@ same three artifacts and `SHA256SUMS`. Stale assets from earlier builds are remo
 carries only the current build. It is an unsigned automated build of the latest `main`
 commit, not a stable release; versioned releases stay tag-triggered.
 
-Each artifact carries the project licence, `CREDITS.md`, and the third-party MIT notices
-for the Umbriel-derived descriptions and the Noctalia design language.
+Each artifact carries the project licence, `CREDITS.md`, and the third-party MIT and MPL
+notices, covering the Umbriel-derived descriptions, the Noctalia design language, and the
+Default Apps backend.
 
 Download the artifacts and `SHA256SUMS` from the same release, then check them from that
 directory:
@@ -193,7 +194,7 @@ cargo build
 cargo test
 ```
 
-788 tests: 424 unit, 3 metadata-description integration, 24 packaging consistency, and 337
+875 tests: 506 unit, 3 metadata-description integration, 29 packaging consistency, and 337
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on every push, pull request, and manual dispatch. On a push, a second job builds the
 AppImage, `.deb`, and `.rpm`, verifies them with `tools/verify-packages.sh`, and uploads

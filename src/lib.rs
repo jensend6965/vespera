@@ -1,6 +1,7 @@
 pub mod app;
 mod config;
 mod dependencies;
+pub mod desktop_entries;
 mod discovery;
 mod edit;
 mod export;
@@ -8,6 +9,7 @@ mod file_picker;
 pub use file_picker::open_uri;
 pub mod instance;
 mod metadata;
+pub mod mimeapps;
 mod routing;
 mod schema;
 #[cfg(test)]

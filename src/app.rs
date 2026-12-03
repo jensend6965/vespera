@@ -1984,7 +1984,7 @@ impl App {
     fn pick_autostart_window(&self, ui: &AppWindow, window: &umbriel::WindowInfo) {
         let command = autostart_command(window);
         if command.is_empty() {
-            self.inner.borrow_mut().picker_error = "That window has no launch command.".to_string();
+            self.inner.borrow_mut().picker_error = "That window has no app ID.".to_string();
             self.render(ui);
             return;
         }
@@ -6775,15 +6775,15 @@ fn flatpak_app_id_at(proc_root: &Path, pid: u32) -> Option<String> {
     parse_flatpak_info(std::str::from_utf8(&bytes).ok()?)
 }
 
-/// Picks the launch command for a picked window: the Flatpak identity first
-/// (its sandbox executable cannot run on the host), then the host executable,
-/// then the app ID, always shell-quoted.
-fn autostart_command_for(app_id: &str, host_exe: Option<&str>, flatpak_id: Option<&str>) -> String {
+/// Picks the autostart entry for a picked window: the Flatpak identity as
+/// `flatpak run <id>` when one is present (the window app ID can differ, and
+/// its sandbox executable cannot run on the host), otherwise the bare app ID
+/// from `umbriel windows`, shell-quoted. Native IDs are identifiers reported
+/// by the application, not a guaranteed shell command; do not resolve an
+/// executable or desktop `Exec` here.
+fn autostart_command_for(app_id: &str, flatpak_id: Option<&str>) -> String {
     if let Some(id) = flatpak_id.filter(|id| flatpak_app_id(id)) {
         return format!("flatpak run {}", shell_quote(id));
-    }
-    if let Some(exe) = host_exe.filter(|exe| !exe.is_empty()) {
-        return shell_quote(exe);
     }
     if !app_id.is_empty() {
         return shell_quote(app_id);
@@ -6792,21 +6792,10 @@ fn autostart_command_for(app_id: &str, host_exe: Option<&str>, flatpak_id: Optio
 }
 
 fn autostart_command_at(proc_root: &Path, window: &umbriel::WindowInfo) -> String {
-    let mut flatpak_id = None;
-    let mut host_exe = None;
-    if window.pid > 0 {
-        flatpak_id = flatpak_app_id_at(proc_root, window.pid);
-        let exe = proc_root.join(window.pid.to_string()).join("exe");
-        if let Ok(path) = fs::read_link(exe)
-            && let Some(path) = path.to_str()
-            && !path.is_empty()
-            && !path.ends_with(" (deleted)")
-            && Path::new(path).exists()
-        {
-            host_exe = Some(path.to_string());
-        }
-    }
-    autostart_command_for(&window.app_id, host_exe.as_deref(), flatpak_id.as_deref())
+    let flatpak_id = (window.pid > 0)
+        .then(|| flatpak_app_id_at(proc_root, window.pid))
+        .flatten();
+    autostart_command_for(&window.app_id, flatpak_id.as_deref())
 }
 
 fn autostart_command(window: &umbriel::WindowInfo) -> String {
@@ -9744,60 +9733,51 @@ mod tests {
     }
 
     #[test]
-    fn autostart_command_for_prefers_the_flatpak_id_over_the_sandbox_exe() {
-        // Regression: a Flatpak app's window PID resolves to the sandbox
-        // executable (`/app/...`), which cannot run on the host. The app ID is
-        // the launchable command.
+    fn autostart_command_for_uses_the_window_app_id_for_native_apps() {
+        // The bare app ID reported by `umbriel windows` is the launch command;
+        // no `/proc/<pid>/exe` lookup and no desktop `Exec` resolution.
         assert_eq!(
-            super::autostart_command_for(
-                "com.discordapp.Discord",
-                Some("/app/discord/Discord"),
-                Some("com.discordapp.Discord"),
-            ),
+            super::autostart_command_for("dev.noctalia.luciole", None),
+            "dev.noctalia.luciole"
+        );
+        assert_eq!(
+            super::autostart_command_for("dev.vespera.Vespera", None),
+            "dev.vespera.Vespera"
+        );
+        assert_eq!(super::autostart_command_for("steam", None), "steam");
+    }
+
+    #[test]
+    fn autostart_command_for_prefers_the_flatpak_id_over_the_window_app_id() {
+        // The window app ID can differ from the Flatpak ID (Spotify's window is
+        // `spotify`), and only `flatpak run <id>` is launchable on the host.
+        assert_eq!(
+            super::autostart_command_for("spotify", Some("com.spotify.Client")),
+            "flatpak run com.spotify.Client"
+        );
+        assert_eq!(
+            super::autostart_command_for("com.discordapp.Discord", Some("com.discordapp.Discord")),
             "flatpak run com.discordapp.Discord"
         );
     }
 
     #[test]
-    fn autostart_command_for_uses_the_flatpak_id_when_the_window_app_id_differs() {
-        assert_eq!(
-            super::autostart_command_for("spotify", None, Some("com.spotify.Client")),
-            "flatpak run com.spotify.Client"
-        );
-    }
-
-    #[test]
-    fn autostart_command_for_uses_the_host_executable_for_native_apps() {
-        assert_eq!(
-            super::autostart_command_for("firefox", Some("/usr/bin/firefox"), None),
-            "/usr/bin/firefox"
-        );
-        assert_eq!(
-            super::autostart_command_for("firefox", Some("/opt/My App/app"), None),
-            "'/opt/My App/app'"
-        );
-    }
-
-    #[test]
     fn autostart_command_for_falls_back_to_the_app_id() {
-        assert_eq!(
-            super::autostart_command_for("firefox", None, None),
-            "firefox"
-        );
+        assert_eq!(super::autostart_command_for("firefox", None), "firefox");
     }
 
     #[test]
     fn autostart_command_for_quotes_an_unsafe_app_id() {
         assert_eq!(
-            super::autostart_command_for("firefox; touch /tmp/x", None, None),
+            super::autostart_command_for("firefox; touch /tmp/x", None),
             "'firefox; touch /tmp/x'"
         );
     }
 
     #[test]
     fn autostart_command_for_rejects_an_empty_app_id() {
-        assert_eq!(super::autostart_command_for("", None, None), "");
-        assert_eq!(super::autostart_command_for("", Some(""), None), "");
+        assert_eq!(super::autostart_command_for("", None), "");
+        assert_eq!(super::autostart_command_for("", Some("")), "");
     }
 
     /// A throwaway `/proc`-shaped tree: `<root>/<pid>/root/.flatpak-info` and
@@ -9861,7 +9841,7 @@ mod tests {
     #[test]
     fn autostart_command_at_prefers_a_fixture_flatpak_identity_over_the_fixture_exe() {
         // End-to-end regression: the wrapper reads the Flatpak identity from
-        // the proc root instead of staging the sandbox executable.
+        // the proc root and ignores the fixture exe.
         let fixture = ProcFixture::new("flatpak-identity");
         fixture.write_flatpak_info(4242, "[Application]\nname=com.discordapp.Discord\n");
         let host_file = fixture.host_file();
@@ -9878,20 +9858,20 @@ mod tests {
     }
 
     #[test]
-    fn autostart_command_at_uses_the_fixture_host_executable_without_a_flatpak_identity() {
-        let fixture = ProcFixture::new("host-executable");
+    fn autostart_command_at_uses_the_window_app_id_for_native_apps() {
+        // The fixture `/proc/<pid>/exe` points at a real host file; the native
+        // path must ignore it and use the app ID reported by `umbriel windows`.
+        let fixture = ProcFixture::new("native-app-id");
         let host_file = fixture.host_file();
         fixture.link_exe(4242, &host_file);
         let window = crate::umbriel::WindowInfo {
-            app_id: "firefox".to_string(),
+            app_id: "dev.noctalia.luciole".to_string(),
             pid: 4242,
             ..Default::default()
         };
-        let expected =
-            super::shell_quote(host_file.to_str().expect("the fixture host path is UTF-8"));
         assert_eq!(
             super::autostart_command_at(fixture.root(), &window),
-            expected
+            "dev.noctalia.luciole"
         );
     }
 

@@ -12687,19 +12687,17 @@ fn quoted_launch_command(command: &str) -> String {
     }
 }
 
-/// Coverage, not a regression: the existing picker journey seeds `pid: 0`, so
-/// the PID branch is otherwise untested. A native app must keep the host
-/// executable from `/proc/<pid>/exe`; this passes before and after the Flatpak
-/// fix, which only adds an earlier Flatpak-identity check.
+/// The picker's PID branch must stage the bare app ID reported by
+/// `umbriel windows`, not the process's `/proc/<pid>/exe`.
 #[test]
-fn autostart_picker_pid_branch_uses_the_host_executable() {
+fn autostart_picker_pid_branch_uses_the_window_app_id() {
     let app = TestApp::new(
         "autostart-picker-pid",
         "[general]\nautostart = [\"kitty\"]\n",
         SCHEMA,
     );
-    // The test process itself stands in for the running application: its
-    // `/proc/<pid>/exe` is this test binary, a real host executable.
+    // The test process itself stands in for the running application. Its
+    // `/proc/<pid>/exe` is this test binary, but the picker must not read it.
     std::fs::write(
         app.config.parent().unwrap().join("windows.json"),
         format!(
@@ -12734,16 +12732,24 @@ fn autostart_picker_pid_branch_uses_the_host_executable() {
         .and_then(|table| table.get("autostart"))
         .and_then(toml::Value::as_array)
         .unwrap();
+    assert_eq!(
+        items,
+        &[
+            toml::Value::String("kitty".into()),
+            toml::Value::String("firefox".into())
+        ],
+        "the picker's PID branch must save the window app ID"
+    );
     let exe = std::env::current_exe().expect("the test process has an executable path");
     let exe = exe
         .to_str()
         .expect("the test executable path is UTF-8 in this build");
-    let expected = quoted_launch_command(exe);
+    let host_exe = quoted_launch_command(exe);
     assert!(
-        items
+        !items
             .iter()
-            .any(|item| item.as_str() == Some(expected.as_str())),
-        "the picker's PID branch must save the host executable {expected:?}, got {items:?}"
+            .any(|item| item.as_str() == Some(host_exe.as_str())),
+        "the picker must not save the host executable {host_exe:?}, got {items:?}"
     );
 }
 

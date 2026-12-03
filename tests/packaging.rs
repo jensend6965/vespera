@@ -32,6 +32,19 @@ const PACKAGE_SCOPE_MARKER: &str = "^\\[package\\]$";
 const NOTICE_NOCTALIA: &str = "LICENSES/Noctalia-MIT.txt";
 const NOTICE_UMBRIEL: &str = "LICENSES/Umbriel-MIT.txt";
 
+/// MPL-2.0 notice for the statically linked `freedesktop-desktop-entry` crate.
+/// Unlike the MIT notices, the pinned paths keep it beside `CREDITS.md` in the
+/// `.deb` and AppImage and directly in the RPM licence directory, so each
+/// artifact name is pinned separately and must match the metadata, the
+/// AppImage script, and the verifier allowlist.
+const NOTICE_DESKTOP_ENTRY: &str = "LICENSES/freedesktop-desktop-entry-MPL-2.0.txt";
+const NOTICE_DESKTOP_ENTRY_DEB: &str =
+    "usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt";
+const NOTICE_DESKTOP_ENTRY_RPM: &str =
+    "usr/share/licenses/vespera/freedesktop-desktop-entry-MPL-2.0.txt";
+const NOTICE_DESKTOP_ENTRY_APPIMAGE: &str =
+    "usr/share/doc/vespera/freedesktop-desktop-entry-MPL-2.0.txt";
+
 /// Exact independence disclaimer in `README.md`; the About page pins the same
 /// sentence. Keep the wording in step with `ui/app.slint`.
 const INDEPENDENCE_DISCLAIMER: &str = "Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.";
@@ -73,17 +86,20 @@ const INDEPENDENCE_CLAIM_PATTERNS: [(&str, &str); 6] = [
 
 /// Third-party notices each artifact must install beside its credits. The MIT
 /// notices cover the design language and the descriptions compiled into the
-/// binary from `assets/metadata.generated.json`, so dropping them is a licence
-/// regression, not a documentation tidy-up.
-const DEB_NOTICES: [&str; 3] = [
+/// binary from `assets/metadata.generated.json`, and the MPL notice covers the
+/// statically linked `freedesktop-desktop-entry` crate, so dropping any of them
+/// is a licence regression, not a documentation tidy-up.
+const DEB_NOTICES: [&str; 4] = [
     "usr/share/doc/vespera/CREDITS.md",
     "usr/share/doc/vespera/LICENSES/Noctalia-MIT.txt",
     "usr/share/doc/vespera/LICENSES/Umbriel-MIT.txt",
+    NOTICE_DESKTOP_ENTRY_DEB,
 ];
-const RPM_NOTICES: [&str; 3] = [
+const RPM_NOTICES: [&str; 4] = [
     "usr/share/licenses/vespera/CREDITS.md",
     "usr/share/licenses/vespera/LICENSES/Noctalia-MIT.txt",
     "usr/share/licenses/vespera/LICENSES/Umbriel-MIT.txt",
+    NOTICE_DESKTOP_ENTRY_RPM,
 ];
 
 fn manifest_dir() -> PathBuf {
@@ -192,6 +208,32 @@ fn assert_install_path(dest: &str) {
     assert!(
         !trimmed.split('/').any(str::is_empty),
         "destination {dest} has an empty component"
+    );
+}
+
+/// Asserts a `[package.metadata.*]` asset entry ships `source` at `installed`
+/// with the shared `644` documentation mode. The source is pinned too, so a
+/// differently named copy cannot stand in for the upstream notice.
+fn assert_notice_asset(metadata_key: &str, source: &str, installed: &str) {
+    let manifest = cargo_manifest();
+    let metadata = table(&manifest, "package");
+    let metadata = table(metadata, "metadata");
+    let entries = assets(table(metadata, metadata_key));
+    let entry = entries
+        .iter()
+        .find(|asset| asset.source == source)
+        .unwrap_or_else(|| {
+            let sources: Vec<&str> = entries.iter().map(|asset| asset.source.as_str()).collect();
+            panic!("{metadata_key} assets do not ship {source}: {sources:?}")
+        });
+    assert_eq!(
+        entry.installed_path(),
+        format!("/{installed}"),
+        "{metadata_key} must install {source} at /{installed}"
+    );
+    assert_eq!(
+        entry.mode, "644",
+        "{metadata_key} notice {source} must be mode 644 like the other documentation"
     );
 }
 
@@ -926,6 +968,95 @@ fn credits_reference_the_packaged_mit_notices_and_appimage_runtime() {
     assert!(
         credits.contains("https://github.com/AppImage/type2-runtime"),
         "CREDITS.md no longer names the AppImage type-2 runtime source"
+    );
+}
+
+#[test]
+fn deb_metadata_installs_the_desktop_entry_mpl_notice() {
+    assert_notice_asset("deb", NOTICE_DESKTOP_ENTRY, NOTICE_DESKTOP_ENTRY_DEB);
+}
+
+#[test]
+fn rpm_metadata_installs_the_desktop_entry_mpl_notice() {
+    assert_notice_asset(
+        "generate-rpm",
+        NOTICE_DESKTOP_ENTRY,
+        NOTICE_DESKTOP_ENTRY_RPM,
+    );
+}
+
+#[test]
+fn appimage_script_installs_the_desktop_entry_mpl_notice() {
+    let body = text("tools/package-appimage.sh");
+    let source = format!("$root/{NOTICE_DESKTOP_ENTRY}");
+    let destination = format!("\"$appdir/{NOTICE_DESKTOP_ENTRY_APPIMAGE}\"");
+    assert!(
+        body.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("install ")
+                && line.contains(&format!("\"{source}\""))
+                && line.contains(&destination)
+        }),
+        "tools/package-appimage.sh does not install `{source}` to `{destination}` in the AppDir"
+    );
+}
+
+#[test]
+fn desktop_entry_mpl_notice_carries_the_upstream_license_text() {
+    let path = manifest_dir().join(NOTICE_DESKTOP_ENTRY);
+    let metadata =
+        fs::metadata(&path).unwrap_or_else(|error| panic!("read {NOTICE_DESKTOP_ENTRY}: {error}"));
+    assert!(
+        metadata.is_file(),
+        "{NOTICE_DESKTOP_ENTRY} is not a regular file"
+    );
+    assert!(
+        metadata.len() > 0,
+        "{NOTICE_DESKTOP_ENTRY} is empty; a placeholder must not pass"
+    );
+
+    let body = text(NOTICE_DESKTOP_ENTRY);
+    for clause in [
+        "Mozilla Public License Version 2.0",
+        "This Source Code Form is subject to the terms of the Mozilla Public",
+        "MPL",
+    ] {
+        assert!(
+            body.contains(clause),
+            "{NOTICE_DESKTOP_ENTRY} lost `{clause}`; the packaged MPL notice must be the upstream text, not a placeholder"
+        );
+    }
+    assert!(
+        body.contains("Exhibit A") && body.contains("Exhibit B"),
+        "{NOTICE_DESKTOP_ENTRY} is not the complete MPL-2.0 text with both exhibits"
+    );
+}
+
+#[test]
+fn credits_and_plan_record_the_desktop_entry_mpl_dependency() {
+    let credits = text("CREDITS.md");
+    for required in [
+        "freedesktop-desktop-entry",
+        "0.8.4",
+        "MPL-2.0",
+        NOTICE_DESKTOP_ENTRY,
+    ] {
+        assert!(
+            credits.contains(required),
+            "CREDITS.md does not name `{required}`; the packaged MPL notice would be unreferenced"
+        );
+    }
+
+    let plan = text("PLAN.md");
+    let row = plan
+        .lines()
+        .find(|line| line.contains("freedesktop-desktop-entry") && line.contains("MPL-2.0"))
+        .unwrap_or_else(|| {
+            panic!("PLAN.md has no freedesktop-desktop-entry MPL-2.0 row in its dependency table")
+        });
+    assert!(
+        row.contains("0.8.4"),
+        "PLAN.md's MPL row does not pin the dependency version: {row}"
     );
 }
 

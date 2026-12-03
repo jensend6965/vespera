@@ -53,6 +53,12 @@ MIT/Apache-2.0 licenses. `ashpd` (MIT; https://github.com/bilelmoussaoui/ashpd)
 opens the XDG desktop file chooser portal. See `Cargo.lock` for the exact
 dependency set.
 
+`freedesktop-desktop-entry` 0.8.4 is used unmodified as a Rust dependency
+(`default-features = false`) for the Default Apps backend, not as copied source. It is
+MPL-2.0 (https://github.com/pop-os/freedesktop-desktop-entry), statically linked, and
+MPL-2.0 is compatible with Vespera's GPL-3.0-or-later license. The upstream notice is in
+`LICENSES/freedesktop-desktop-entry-MPL-2.0.txt`.
+
 `png` 0.18 (MIT OR Apache-2.0) is a **dev-only** dependency: `examples/screenshot.rs`
 uses it to encode the README screenshots. It is not linked into the application.
 
@@ -71,10 +77,15 @@ Umbriel logos or application artwork.
 - `cargo-deb` 3.8.0, `cargo-generate-rpm` 0.21.1, and `appimagetool` 1.9.1 are build-time
   tools run by `tools/package-local.sh` and `.github/workflows/release.yml`. No code from
   them is copied into Vespera, and each remains under its own license.
-- Every artifact carries `CREDITS.md` and both MIT notices. The `.deb` installs them
-  under `/usr/share/doc/vespera/` with the licence as `copyright`; the RPM installs them
-  under `/usr/share/licenses/vespera/`; the AppImage keeps `CREDITS.md` and the notices
-  under `usr/share/doc/vespera/` and the licence at `usr/share/licenses/vespera/LICENSE`.
+- Every artifact carries `CREDITS.md` and the third-party notices. The `.deb` installs
+  the MIT notices under `/usr/share/doc/vespera/` with the licence as `copyright`; the
+  RPM installs them under `/usr/share/licenses/vespera/`; the AppImage keeps `CREDITS.md`
+  and the MIT notices under `usr/share/doc/vespera/` and the licence at
+  `usr/share/licenses/vespera/LICENSE`.
+- The `freedesktop-desktop-entry` MPL-2.0 notice ships as
+  `freedesktop-desktop-entry-MPL-2.0.txt` beside `CREDITS.md`: in the `.deb` and AppImage
+  under `/usr/share/doc/vespera/`, and in the RPM under `/usr/share/licenses/vespera/`.
+  The repository source remains `LICENSES/freedesktop-desktop-entry-MPL-2.0.txt`.
 - No Noctalia, Umbriel, or AppImage logos or wordmarks are used in the packaging.
 
 Upstream runtime notice:

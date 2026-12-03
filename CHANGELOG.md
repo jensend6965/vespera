@@ -10,15 +10,16 @@ interface.
 
 ### Fixed
 
-- **Autostart now adds a launchable command for Flatpak applications.** The
-  General → Autostart app picker reads a sandboxed application's ID and adds
-  `flatpak run <app-id>` (for example `flatpak run com.discordapp.Discord`) instead of the
-  sandbox executable (`/app/discord/Discord`), which the host cannot run. Native
-  applications keep their host executable, and every staged command is shell-quoted. The
-  Flatpak app ID can differ from the window's app ID.
-  - **Action required:** saved entries are not migrated. Remove an existing `/app/...` path
-    or an incorrect `flatpak run ...` value from General → Autostart and add the
-    application again with **Pick app…**.
+- **Autostart uses the native app ID and `flatpak run` for Flatpak.** The General →
+  Autostart app picker now adds the bare app ID reported by `umbriel windows` for a native
+  window (for example `dev.noctalia.luciole`, `dev.vespera.Vespera`, or `steam`) instead
+  of a resolved host executable. A Flatpak window still adds `flatpak run <flatpak-id>`
+  from `.flatpak-info`, because the window app ID can differ and the sandbox executable
+  cannot run on the host. Native app IDs are identifiers, not guaranteed shell commands.
+  Every entry is shell-quoted.
+  - **Action required:** saved entries are not migrated. Remove an old host executable,
+    an existing `/app/...` path, or an incorrect `flatpak run ...` value from
+    General → Autostart and add the application again with **Pick app…**.
 - **Window Rules routed before a later rule file now save with a precedence warning.**
   Adding a Window Rule to a routed file that loads before a later rule file writes the rule
   there instead of refusing. The route is unchanged and no existing include is reordered;

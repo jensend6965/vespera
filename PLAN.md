@@ -1,8 +1,9 @@
 # Vespera — a native settings app for Umbriel
 
 Status: M0–M3 first pass implemented; M4 packaging (prebuilt AppImage, Debian `.deb`,
-RPM `.rpm`) landed. This file owns architecture, decisions, milestones, and the
-implementation summary.
+RPM `.rpm`) landed; M5 desktop integration is in progress (Default Apps backend approved,
+page pending). This file owns architecture, decisions, milestones, and the implementation
+summary.
 
 Vespera is a Rust GUI for configuring [Umbriel](https://github.com/noctalia-dev/umbriel)
 without hand-editing TOML. It borrows the visual language of Noctalia v5's settings
@@ -30,7 +31,12 @@ AppImage, Debian `.deb`, and RPM `.rpm` artifacts with SHA-256 checksums, and a 
 `continuous` prerelease is refreshed from successful `main` builds, while the theme
 preview canvas, accessibility pass, AUR/Nix, and Flatpak remain open. Distribution is a
 public GitHub repository with downloadable releases and a source installer; issues are
-welcome, but pull requests are not accepted for now.
+welcome, but pull requests are not accepted for now. The native autostart picker now
+stages the bare `umbriel windows` app ID, with `flatpak run` for Flatpak windows. M5
+desktop integration is in progress: the Default Apps backend preserves and atomically
+writes the XDG `mimeapps.list`, discovers desktop entries through
+`freedesktop-desktop-entry` 0.8.4 (MPL-2.0), and ships the notice; the page is not built
+yet.
 
 ## 1. What Umbriel exposes
 
@@ -87,6 +93,7 @@ family comes separately from `monospace-font-name` for paths, raw TOML, and code
 | GTK4 + libadwaita | LGPL-2.1+ | Permissive; dynamic linking |
 | egui | MIT/Apache-2.0 | Permissive alternative |
 | toml_edit, serde, ashpd, etc. | MIT/Apache-2.0 | No issue |
+| freedesktop-desktop-entry 0.8.4 | MPL-2.0 | GPL-3.0-or-later compatible; ship the upstream notice |
 | Tabler Icons | MIT | Icon-language reference; shipped icons are original |
 | Fonts | system / OFL if bundled | Never bundle proprietary fonts |
 
@@ -112,6 +119,10 @@ without explicit maintainer approval.
 - Curated pages: General, Appearance, Colors, Animation, Layout, Input, Outputs,
   Keybinds, Window Rules, Layer Rules, Workspaces, Effects, Overview/Hot Corners,
   Scratchpads, Session/Environment, Security, Include/DRM, Diagnostics, Raw TOML.
+- Default Apps page for the XDG `mimeapps.list`: curated categories (Web, Mail, Files,
+  Terminal, Text Editor, Images, Video, Music, Calendar, PDF), immediate atomic save with
+  backup and undo, and `freedesktop-desktop-entry` discovery. In progress: the backend
+  is approved and the packaging is landed in the working tree; the page is pending.
 - Read, edit, reset, undo/redo, comment-preserving writes.
 - Live preview through `umbriel config set`, with safe cancel/restore.
 - Validate before save with inline diagnostics (file, line, column).
@@ -191,11 +202,13 @@ src/
   edit.rs          preview, save, raw save, journal, rollback, doc edits
   config.rs        discovery, include merge, provenance
   dependencies.rs  option prerequisite table and gating
+  desktop_entries.rs .desktop discovery and curated default-app categories
   discovery.rs     unloaded-file discovery and ignore manifest
   export.rs        Dashboard export and folder opening
   file_picker.rs   XDG portal pickers
   instance.rs      single-instance advisory lock
   metadata.rs      curated labels/descriptions, keybind metadata
+  mimeapps.rs      XDG mimeapps.list reader/writer, atomic save, backup, undo
   routing.rs       route sidecar and validation
   schema.rs        Umbriel schema types
   theme.rs         Noctalia palette import, M3 roles
@@ -214,8 +227,8 @@ Cargo.toml       package metadata for the .deb and .rpm
 ```
 
 Indicative dependencies: `slint` 1.19 (winit/femtovg/accessibility), `serde`/`serde_json`,
-`toml_edit`, `ashpd`, `thiserror`, `anyhow`, `tracing`. The actual manifest
-is authoritative.
+`toml_edit`, `ashpd`, `freedesktop-desktop-entry` 0.8.4 (`default-features = false`,
+MPL-2.0), `thiserror`, `anyhow`, `tracing`. The actual manifest is authoritative.
 
 ## 6. Schema-driven UI
 
@@ -508,11 +521,12 @@ Keybind writes stay in `toml_edit`: regular tables, inline tables, and scalar bi
 updated in place, and a scalar promoted to a table keeps the original decor, so comments
 and formatting survive an edit, rename, or delete.
 
-The live window list also feeds the General → Autostart app picker. A sandboxed window is
-staged as `flatpak run <app-id>` from `/proc/<pid>/root/.flatpak-info`, because its
-`/proc/<pid>/exe` is the sandbox path; a native window keeps its resolved host executable.
-Both are shell-quoted, and an empty identity keeps the `That window has no launch command.`
-error.
+The live window list also feeds the General → Autostart app picker. A Flatpak window is
+staged as `flatpak run <flatpak-id>` from `/proc/<pid>/root/.flatpak-info`; a native window
+is staged as its bare `umbriel windows` app ID (for example `dev.noctalia.luciole`,
+`dev.vespera.Vespera`, or `steam`), not a resolved `/proc/<pid>/exe`. Native app IDs are
+identifiers, not guaranteed shell commands. Both are shell-quoted, and an empty app ID
+keeps the `That window has no app ID.` error.
 
 Planned push integration: `$UMBRIEL_SOCKET` (fallback
 `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`, JSONL) for updates instead of
@@ -564,8 +578,15 @@ Target behavior, not a description of current state.
 - **M4 — Polish and distribution (in progress).** Prebuilt x86_64 AppImage, `.deb`, and
   `.rpm` artifacts from tag-triggered stable releases landed, plus a rolling `continuous`
   prerelease refreshed from successful `main` builds, each shipping the project licence,
-  `CREDITS.md`, and the third-party MIT notices. Theme preview canvas, conflict handling,
-  accessibility pass, AUR/Nix, and Flatpak remain open.
+  `CREDITS.md`, and the third-party MIT and MPL notices. Theme preview canvas, conflict
+  handling, accessibility pass, AUR/Nix, and Flatpak remain open.
+- **M5 — Desktop integration (in progress).** Default Apps page for the XDG
+  `mimeapps.list`: curated categories (Web, Mail, Files, Terminal, Text Editor, Images,
+  Video, Music, Calendar, PDF), immediate atomic save with private backup and undo, and
+  `.desktop`/MIME discovery through `freedesktop-desktop-entry` 0.8.4
+  (`default-features = false`, MPL-2.0). The comment-preserving backend, hardening, MPL
+  notice, and packaging paths landed in the working tree; the backend review is approved,
+  and the page is not built yet.
 
 The v1 acceptance sentence is in [Product scope](#4-product-scope).
 
@@ -576,6 +597,9 @@ The v1 acceptance sentence is in [Product scope](#4-product-scope).
 | Schema drift between Umbriel releases | Version metadata, unknown-key display, manual revision check, CI check planned |
 | TOML edits corrupt user config | `toml_edit`, candidate validation, backups, atomic writes, undo |
 | Includes make writes ambiguous | Provenance per leaf/rule; cross-file reorder refused; consolidation planned |
+| Shared `mimeapps.list` | Freshness check before save, private backup, atomic rename, and undo; another desktop tool can still change the file after a save, so reload before editing |
+| Conservative desktop-ID filter | Discovery and the writer reject IDs with whitespace, `#`, or `..` (and other unsafe characters), so a valid app such as `My App.desktop` is not offered. First-pass choice; a future relaxation could allow internal ASCII spaces while still rejecting leading/trailing whitespace and `#` |
+| Native app IDs are not launch commands | Picker copy names the app ID and the changelog says it is not a guaranteed command; Flatpak uses `flatpak run`; saved entries are not migrated |
 | Slint license forces GPLv3 | Decided up front; iced/GTK4 are permissive fallbacks |
 | Slint a11y gaps | Keyboard-first UI; GTK4 fallback if accessibility becomes required |
 | Noctalia palette not exactly exportable | Custom palettes exact; others approximated; propose upstream IPC |
