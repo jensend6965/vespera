@@ -7,14 +7,19 @@ desktop integration: the Default Apps backend and page are landed and approved. 
 515 unit, 3 metadata-description integration, 36 packaging consistency, and 358 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
 architecture and decisions. `30b6904` (dist profile), `3072831` (Default Apps `#`-value and
-no-op-save corrections), and `f20746a` (documentation) are committed on `main` and pending
-push; `origin/main` is still `ff8073c` at the time of writing. The Portals page
+no-op-save corrections), and `f20746a` (documentation) are pushed; `origin/main` is
+`f20746a`. `73f80b0` (process discipline and the 912-test gate) is committed on local
+`main` and is the only unpushed commit at the time of writing. The Portals page
 was dropped and is parked with no milestone ([Parked work](#parked-work)).
 
 ## Checkpoint
 
-Checkpoint at `ff8073c` (2026-12-04): the pushed "Add Default Apps page" commit, level
-with `origin/main` per `git ls-remote`. It follows `2ddfc04` (2026-12-04), the pushed
+Checkpoint at `f20746a` (2026-12-04): the pushed "Record dist profile, Default Apps
+corrections, parked Portals" documentation commit, level with `origin/main` per
+`git ls-remote`. It follows `3072831` (Default Apps `#`-value and no-op-save corrections,
+plus the journey-harness changes), which follows `30b6904` (build-speed profile split),
+which follows `ff8073c` (2026-12-04), the pushed "Add Default Apps page" commit. `ff8073c`
+follows `2ddfc04` (2026-12-04), the pushed
 "Add native autostart app IDs and Default Apps backend" commit, which follows `f4df38d`
 (2026-12-04), the pushed "Fix Flatpak autostart IDs and routed rule precedence" commit,
 which follows `2543c3c` (2026-12-03), the RakuOS 45 host checkpoint. `2543c3c` follows
@@ -28,20 +33,22 @@ branch push with a push-only package job), `82cbbed` (distinct Outputs row label
 refresh). GitHub repository is `vespera-umbriel-gui-settings`; `origin` uses that slug, and
 the release-check endpoint built from it returns HTTP 200.
 
-`ff8073c` is the last pushed commit. Three commits sit on local `main` and are pending
-push: `30b6904` (build-speed profile split), `3072831` (Default Apps `#`-value and no-op-save
-corrections, plus the journey-harness changes), and `f20746a` (documentation for the dist
-profile, Default Apps corrections, and parked Portals). `origin/main` is still `ff8073c` at
-the time of writing, and the push has not happened. The current edits to this file,
-`README.md`, and `AGENTS.md` are uncommitted on top of `f20746a`. The split moves packaged
-builds to `--profile dist` and adds sccache and `lld` to both compiling CI jobs, so the
-next `main` push refresh of the `continuous` prerelease is the first run that measures the
-cache; its result is not recorded here yet.
+`f20746a` is the last pushed commit. `73f80b0` ("docs: add process discipline rules and
+correct the gate to 912 tests") is committed on local `main` and is the only unpushed
+commit at the time of writing; it is not pushed. `git log --oneline -1` reports
+`73f80b0 docs: add process discipline rules and correct the gate to 912 tests`, and
+`git ls-remote origin main` reports
+`f20746a296de783d8900e382fb1c38dc4c219a5c	refs/heads/main`. The working tree is
+otherwise clean, and `~/.local/bin/vespera` corresponds to `73f80b0`, built locally from
+the fast `release` profile (46,348,080 B), not from `dist` and not installed by CI. The
+`30b6904` split moves packaged builds to `--profile dist` and adds sccache and `lld` to
+both compiling CI jobs, so the next `main` push refresh of the `continuous` prerelease is
+the first run that measures the cache; its result is not recorded here yet.
 
 Gate on the current working tree: 912 tests (515 unit, 3 metadata-description, 36 packaging
 consistency, 358 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
-`cargo clippy --all-targets -- -D warnings` clean. `ff8073c` on `origin/main` predates the
-seven packaging tests that `30b6904` adds; `2ddfc04` carried 875 tests
+`cargo clippy --all-targets -- -D warnings` clean. `origin/main` at `f20746a` carries the
+seven packaging tests added by `30b6904`; `2ddfc04` carried 875 tests
 (506 unit, 3 metadata-description, 29 for packaging consistency, 337 headless journeys).
 `f4df38d` carried 788 tests (424 unit, 3 metadata-description, 24 packaging consistency,
 337 headless journeys). `2543c3c` carried the `af44093` gate: 765 tests (404 unit, 3
@@ -67,7 +74,9 @@ The earlier `72077e1` run (`46947805652`, 13m46s) passed both jobs and predates 
 | `vespera-0.1.0-1.x86_64.rpm` | `b597323c6822f46f6d160b140952b01092389f40f483f08688a5f0c6990f14dd` | 11,129,480 |
 
 Artifacts sit in `target/package/`; `~/.local/bin/vespera` reports `vespera 0.1.0`
-(binary SHA-256 `eac14ffc361a961618d125a33510252c15b6a1ad1597aba880ff0761cea03626`). They
+(binary SHA-256
+`2ce15e8a42c9fab0d264cf7b91ebe31bbd9f79d5e96776904b83e19ba27994e9`, the local `release`
+build of `73f80b0`, 46,348,080 B). They
 describe `72077e1` and were not rebuilt for `3464ed8`; they remain valid there because
 that commit changes only a docs screenshot. The table predates `2ddfc04`, so it does not
 include the fixes. Rebuild them after any code, manifest, or packaging change.
