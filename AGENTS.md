@@ -163,8 +163,8 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `opencode.json` | Manager agent |
 | `.opencode/agents/` | Subagents |
 
-The Default Apps backend (`src/mimeapps.rs`, `src/desktop_entries.rs`) is landed, approved,
-and uncommitted; the page is not built.
+The Default Apps backend and page (`src/mimeapps.rs`, `src/desktop_entries.rs`,
+`ui/app.slint`) are landed, approved, and uncommitted; the page is user-visible.
 
 ## Build, run, and check
 

@@ -64,6 +64,13 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Notify-only update check: one request to the public GitHub Releases API, disableable,
   and it never downloads or installs anything.
 
+**Desktop**
+
+- Default Apps page for the XDG `mimeapps.list`: ten curated categories, an installed-app
+  chooser with search and a Current badge, immediate atomic saves with backups and
+  page-local **Undo last change**, and external-edit protection. The page has no global
+  Save or preview.
+
 ## Themes
 
 Vespera follows the running Noctalia palette; the same Dashboard is shown below under four
@@ -128,7 +135,7 @@ commit, not a stable release; versioned releases stay tag-triggered.
 
 Each artifact carries the project licence, `CREDITS.md`, and the third-party MIT and MPL
 notices, covering the Umbriel-derived descriptions, the Noctalia design language, and the
-Default Apps backend.
+Default Apps page.
 
 Download the artifacts and `SHA256SUMS` from the same release, then check them from that
 directory:
@@ -194,7 +201,7 @@ cargo build
 cargo test
 ```
 
-875 tests: 506 unit, 3 metadata-description integration, 29 packaging consistency, and 337
+901 tests: 512 unit, 3 metadata-description integration, 29 packaging consistency, and 357
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on every push, pull request, and manual dispatch. On a push, a second job builds the
 AppImage, `.deb`, and `.rpm`, verifies them with `tools/verify-packages.sh`, and uploads

@@ -153,6 +153,49 @@ impl MimeAppsList {
         Ok(())
     }
 
+    /// Append `desktop_id` as a fallback to an existing default line, keeping
+    /// the leading whitespace, inline comment, and trailing-semicolon style.
+    fn append_default_fallback(&mut self, mime: &str, desktop_id: &str) -> Result<()> {
+        validate_mime(mime)?;
+        validate_desktop_id(desktop_id)?;
+        let Some((start, end)) = self.group_range("Default Applications") else {
+            return Ok(());
+        };
+        for line in &mut self.lines[start + 1..end] {
+            let Some((key, _, _)) = entry_parts(&line.content) else {
+                continue;
+            };
+            if key != mime {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&line.content) else {
+                return Ok(());
+            };
+            let Some(eq) = text.find('=') else {
+                return Ok(());
+            };
+            let after = &text[eq + 1..];
+            let leading_len = after.len() - after.trim_start().len();
+            let leading = &after[..leading_len];
+            let (body, comment) = split_inline_comment(&after[leading_len..]);
+            let core = body.trim_end();
+            let gap = &body[core.len()..];
+            if value_tokens(core).contains(&desktop_id) {
+                return Ok(());
+            }
+            let value = if core.is_empty() {
+                desktop_id.to_string()
+            } else if core.ends_with(';') {
+                format!("{core}{desktop_id};")
+            } else {
+                format!("{core};{desktop_id}")
+            };
+            line.content = format!("{}{leading}{value}{gap}{comment}", &text[..=eq]).into_bytes();
+            return Ok(());
+        }
+        Ok(())
+    }
+
     /// Refuse a write that could lose data: a BOM, non-UTF-8 bytes, or an
     /// ambiguous duplicate group, key, or removed association.
     fn validate_writable(&self) -> Result<()> {
@@ -564,6 +607,33 @@ impl MimeAppsFile {
         self.list.set_default(mime, desktop_id)
     }
 
+    /// Set the default and keep the previous first token as a fallback.
+    ///
+    /// The Default Apps page chooses one application for a whole category. A
+    /// previous default stays in the value so the XDG fallback order still names
+    /// it if the chosen application cannot open that type. Existing fallbacks are
+    /// unchanged and a repeated choice does not duplicate the token.
+    pub fn set_default_keeping_previous(&mut self, mime: &str, desktop_id: &str) -> Result<()> {
+        // An old value can be hand-written and malformed. Keep it out of the
+        // fallback append before mutating: the chosen default must still win, and
+        // an invalid token must not fail the whole selection after `set_default`
+        // has already changed the in-memory list.
+        let previous = self
+            .default_for(mime)
+            .map(str::to_string)
+            .filter(|previous| previous != desktop_id && desktop_id_problem(previous).is_none());
+        self.set_default(mime, desktop_id)?;
+        if let Some(previous) = previous
+            && !self
+                .list
+                .default_tokens(mime)
+                .any(|token| token == previous)
+        {
+            self.list.append_default_fallback(mime, &previous)?;
+        }
+        Ok(())
+    }
+
     pub fn save(&mut self) -> Result<MimeAppsUndo> {
         self.list.validate_writable()?;
         let (target, current, stored_mode) = inspect_target(&self.path)?;
@@ -900,6 +970,21 @@ mod tests {
     fn save_error(file: &mut MimeAppsFile) -> String {
         match file.save() {
             Ok(_) => panic!("save must refuse an unsafe list"),
+            Err(error) => format!("{error}"),
+        }
+    }
+
+    fn file_set_default_keeping_previous_ok(file: &mut MimeAppsFile, mime: &str, desktop_id: &str) {
+        file.set_default_keeping_previous(mime, desktop_id).unwrap();
+    }
+
+    fn file_set_default_keeping_previous_error(
+        file: &mut MimeAppsFile,
+        mime: &str,
+        desktop_id: &str,
+    ) -> String {
+        match file.set_default_keeping_previous(mime, desktop_id) {
+            Ok(()) => panic!("set_default_keeping_previous must reject {mime:?} / {desktop_id:?}"),
             Err(error) => format!("{error}"),
         }
     }
@@ -2145,5 +2230,177 @@ application/pdf=okular.desktop;\n";
         let file = MimeAppsFile::load_user().unwrap();
         assert_eq!(file.path(), desktop_specific.as_path());
         assert_eq!(file.default_for("text/html"), Some("kde-browser.desktop"));
+    }
+
+    #[test]
+    fn set_default_keeping_previous_keeps_a_lone_default_as_a_fallback() {
+        let home = TempHome::with_config("mimeapps-keep-previous-lone");
+        let path = home.config_home().join("mimeapps.list");
+        write(&path, b"[Default Applications]\ntext/html=zen.desktop;\n");
+        let mut file = MimeAppsFile::load(&path).unwrap();
+
+        file_set_default_keeping_previous_ok(&mut file, "text/html", "firefox.desktop");
+
+        assert_renders(
+            file.list(),
+            "[Default Applications]\ntext/html=firefox.desktop;zen.desktop;\n",
+        );
+    }
+
+    #[test]
+    fn set_default_keeping_previous_preserves_comment_whitespace_crlf_and_semicolon_style() {
+        let home = TempHome::with_config("mimeapps-keep-previous-format");
+        let cases = [
+            (
+                "semicolon",
+                "# keep this comment\n[Default Applications]\n  text/html = zen.desktop; # keep\n",
+                "# keep this comment\n[Default Applications]\n  text/html = firefox.desktop;zen.desktop; # keep\n",
+            ),
+            (
+                "no-semicolon",
+                "[Default Applications]\ntext/html=zen.desktop # keep\n",
+                "[Default Applications]\ntext/html=firefox.desktop;zen.desktop # keep\n",
+            ),
+            (
+                "crlf",
+                "[Default Applications]\r\n\ttext/html = zen.desktop;\t# keep\r\n",
+                "[Default Applications]\r\n\ttext/html = firefox.desktop;zen.desktop;\t# keep\r\n",
+            ),
+        ];
+
+        for (name, original, expected) in cases {
+            let path = home.config_home().join(format!("{name}.list"));
+            write(&path, original.as_bytes());
+            let mut file = MimeAppsFile::load(&path).unwrap();
+
+            file_set_default_keeping_previous_ok(&mut file, "text/html", "firefox.desktop");
+
+            assert_renders(file.list(), expected);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                original.as_bytes(),
+                "{name}: selecting in memory must not write the file"
+            );
+        }
+    }
+
+    #[test]
+    fn set_default_keeping_previous_moves_the_chosen_id_to_the_front_without_duplicates() {
+        let home = TempHome::with_config("mimeapps-keep-previous-multi");
+        let path = home.config_home().join("mimeapps.list");
+        write(
+            &path,
+            b"[Default Applications]\ntext/html=zen.desktop;chromium.desktop;firefox.desktop; # keep\n",
+        );
+        let mut file = MimeAppsFile::load(&path).unwrap();
+
+        file_set_default_keeping_previous_ok(&mut file, "text/html", "firefox.desktop");
+
+        assert_renders(
+            file.list(),
+            "[Default Applications]\ntext/html=firefox.desktop;zen.desktop;chromium.desktop; # keep\n",
+        );
+        assert_eq!(
+            count_occurrences(file.list().render().as_slice(), b"firefox.desktop"),
+            1,
+            "the chosen ID must not be duplicated"
+        );
+    }
+
+    #[test]
+    fn set_default_keeping_previous_rejects_an_invalid_chosen_id_without_mutating() {
+        let home = TempHome::with_config("mimeapps-keep-previous-invalid-chosen");
+        let path = home.config_home().join("mimeapps.list");
+        let original = b"[Default Applications]\ntext/html=zen.desktop; # keep\n";
+        write(&path, original);
+        let mut file = MimeAppsFile::load(&path).unwrap();
+        let before = file.list().render();
+
+        for desktop_id in ["foo;bar.desktop", "foo bar.desktop", "", "foo"] {
+            let message =
+                file_set_default_keeping_previous_error(&mut file, "text/html", desktop_id)
+                    .to_lowercase();
+            assert!(
+                message.contains("desktop"),
+                "unexpected error for {desktop_id:?}: {message}"
+            );
+            assert_eq!(
+                file.list().render(),
+                before,
+                "rejecting {desktop_id:?} must not mutate the list"
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                original.to_vec(),
+                "rejecting {desktop_id:?} must not write the file"
+            );
+        }
+    }
+
+    #[test]
+    fn set_default_keeping_previous_skips_an_invalid_previous_token() {
+        let home = TempHome::with_config("mimeapps-keep-previous-invalid-previous");
+        let cases = [
+            (
+                "no-suffix",
+                "[Default Applications]\ntext/html=firefox\n",
+                "[Default Applications]\ntext/html=zen.desktop\n",
+            ),
+            (
+                "space",
+                "[Default Applications]\ntext/html=Some App.desktop;\n",
+                "[Default Applications]\ntext/html=zen.desktop;\n",
+            ),
+        ];
+
+        for (name, original, expected) in cases {
+            let path = home.config_home().join(format!("{name}.list"));
+            write(&path, original.as_bytes());
+            let mut file = MimeAppsFile::load(&path).unwrap();
+
+            file_set_default_keeping_previous_ok(&mut file, "text/html", "zen.desktop");
+
+            assert_eq!(
+                String::from_utf8(file.list().render()).unwrap(),
+                expected,
+                "{name}: an invalid previous token must be skipped, not appended"
+            );
+            file.save().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                expected,
+                "{name}: the valid chosen default must still save"
+            );
+        }
+    }
+
+    #[test]
+    fn set_default_keeping_previous_rejects_two_invalid_ids_without_mutating() {
+        let home = TempHome::with_config("mimeapps-keep-previous-two-invalid");
+        let path = home.config_home().join("mimeapps.list");
+        let original = b"[Default Applications]\ntext/html=Some App.desktop;\n";
+        write(&path, original);
+        let mut file = MimeAppsFile::load(&path).unwrap();
+        let before = file.list().render();
+
+        for desktop_id in ["foo;bar.desktop", "foo bar.desktop", "", "foo"] {
+            let message =
+                file_set_default_keeping_previous_error(&mut file, "text/html", desktop_id)
+                    .to_lowercase();
+            assert!(
+                message.contains("desktop"),
+                "unexpected error for {desktop_id:?}: {message}"
+            );
+            assert_eq!(
+                file.list().render(),
+                before,
+                "rejecting {desktop_id:?} must not mutate the invalid previous entry"
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                original.to_vec(),
+                "rejecting {desktop_id:?} must not write the file"
+            );
+        }
     }
 }

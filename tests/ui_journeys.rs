@@ -20641,3 +20641,1409 @@ fn unreadable_save_marker_is_moved_aside() {
         "a normal save must still work after the corrupt marker is moved"
     );
 }
+
+/// The curated Default Apps categories, in display order.
+const DEFAULT_APPS_CATEGORIES: [&str; 10] = [
+    "Web browser",
+    "Mail",
+    "File manager",
+    "Terminal",
+    "Text editor",
+    "Image viewer",
+    "Video player",
+    "Music player",
+    "Calendar",
+    "PDF viewer",
+];
+
+/// A hand-written list whose comments, group order, and formatting a save must
+/// preserve. Zen is the stored Web default; Evince is the PDF default.
+const DEFAULT_APPS_LIST: &str = "\
+# hand-written defaults
+# keep this comment
+
+[Default Applications]
+# web
+text/html=zen.desktop;
+# documents
+application/pdf=evince.desktop
+";
+
+/// `$XDG_CONFIG_HOME/mimeapps.list`. Every Default Apps journey installs a
+/// temporary `XDG_CONFIG_HOME`, so this never names the real list.
+fn default_apps_list_path(_app: &TestApp) -> std::path::PathBuf {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .expect("Default Apps journeys install a temporary XDG_CONFIG_HOME");
+    std::path::PathBuf::from(config_home).join("mimeapps.list")
+}
+
+fn seed_default_apps_list(app: &TestApp, contents: &str) {
+    std::fs::write(default_apps_list_path(app), contents).unwrap();
+}
+
+/// Synthetic XDG data roots for the Default Apps journeys. Discovery reads
+/// `$XDG_DATA_HOME` and `$XDG_DATA_DIRS` in precedence order; both point inside
+/// the app's temporary state root, so no installed application is listed. The
+/// guard restores the variables while the live `TestApp` still holds `SERIAL`.
+struct SyntheticApps {
+    data_home: std::path::PathBuf,
+    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl SyntheticApps {
+    fn install(app: &TestApp) -> Self {
+        assert!(
+            std::env::var_os("XDG_CONFIG_HOME").is_some(),
+            "Default Apps journeys need a discovered app's temporary XDG_CONFIG_HOME"
+        );
+        let base = app.state_root().join("default-apps-env");
+        let data_home = base.join("data-home");
+        let data_dirs = base.join("data-dirs");
+        std::fs::create_dir_all(data_home.join("applications")).unwrap();
+        std::fs::create_dir_all(&data_dirs).unwrap();
+        let mut previous = Vec::new();
+        for (key, value) in [
+            ("XDG_DATA_HOME", Some(data_home.as_os_str().to_os_string())),
+            ("XDG_DATA_DIRS", Some(data_dirs.as_os_str().to_os_string())),
+            // `user_list_path` prefers `<desktop>-mimeapps.list` when this is
+            // set; the journeys seed the plain `$XDG_CONFIG_HOME/mimeapps.list`.
+            ("XDG_CURRENT_DESKTOP", None),
+        ] {
+            previous.push((key, std::env::var_os(key)));
+            // SAFETY: the caller keeps a live `TestApp` for this guard's whole
+            // lifetime. That app holds `SERIAL`, so no other journey constructs
+            // an app or samples these XDG roots while they are overridden, and
+            // this guard drops before the app releases `SERIAL`.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        Self {
+            data_home,
+            previous,
+        }
+    }
+
+    fn add(&self, file: &str, name: &str, mime_types: &[&str], categories: &[&str]) {
+        write_synthetic_desktop(
+            &self.data_home.join("applications"),
+            file,
+            name,
+            mime_types,
+            categories,
+        );
+    }
+}
+
+impl Drop for SyntheticApps {
+    fn drop(&mut self) {
+        for (key, value) in self.previous.drain(..).rev() {
+            // SAFETY: as in `install`; the app still holds `SERIAL` here because
+            // this field drops before its guard.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+/// A temporary `XDG_CONFIG_HOME` installed after a `TestApp` exists, for the
+/// seeded-state conflict journey whose startup env is not discovery-shaped.
+struct DefaultAppsConfigHome {
+    _path: std::path::PathBuf,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl DefaultAppsConfigHome {
+    fn install(app: &TestApp) -> Self {
+        let path = app.state_root().join("default-apps-config");
+        std::fs::create_dir_all(&path).unwrap();
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: `app` holds `SERIAL` for this guard's whole lifetime, and the
+        // guard drops before the app releases it.
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", &path);
+        }
+        Self {
+            _path: path,
+            previous,
+        }
+    }
+}
+
+impl Drop for DefaultAppsConfigHome {
+    fn drop(&mut self) {
+        // SAFETY: as in `install`; the app still holds `SERIAL` here.
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+    }
+}
+
+/// Writes one synthetic desktop entry below an `applications/` directory.
+fn write_synthetic_desktop(
+    applications: &std::path::Path,
+    file: &str,
+    name: &str,
+    mime_types: &[&str],
+    categories: &[&str],
+) {
+    let mut body = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n");
+    if !mime_types.is_empty() {
+        body.push_str(&format!("MimeType={};\n", mime_types.join(";")));
+    }
+    if !categories.is_empty() {
+        body.push_str(&format!("Categories={};\n", categories.join(";")));
+    }
+    let path = applications.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+}
+
+/// A discovered app on the default schema, so the Default Apps page never
+/// depends on a real user config. The caller installs `SyntheticApps` and seeds
+/// the list next to this temporary config home.
+fn default_apps_app(name: &str) -> TestApp {
+    TestApp::new_discovered(
+        name,
+        Some("[appearance]\nrounded_corners = false\n"),
+        None,
+        SCHEMA,
+        false,
+    )
+}
+
+/// Opens Default Apps through the sidebar at a height that keeps the row (and
+/// later the ten category rows) mounted. A missing sidebar item is the expected
+/// red failure before the page exists.
+fn open_default_apps(app: &TestApp) {
+    set_window_size(app, 1180, 1600);
+    app.click_sidebar("Default Apps");
+    settle(300);
+}
+
+fn open_web_chooser(app: &TestApp) {
+    app.find_button("Choose default Web browser")
+        .invoke_accessible_default_action();
+    settle(300);
+}
+
+fn assert_no_global_config_controls(app: &TestApp, context: &str) {
+    for label in ["Save config", "Save", "Discard", "Undo", "Redo"] {
+        assert!(
+            app.find_button_opt(label).is_none(),
+            "{context}: the Default Apps page must not expose the global {label:?} control"
+        );
+    }
+    for badge in ["preview", "preview · unsaved", "Restart required"] {
+        assert!(
+            find_accessible_text(app, badge).is_none(),
+            "{context}: the Default Apps page must not show the {badge:?} badge"
+        );
+    }
+}
+
+/// An application row in the open choice list. The accessible label is the
+/// display name, optionally followed by a current-default suffix.
+fn default_apps_app_choice(app: &TestApp, name: &str) -> Option<ElementHandle> {
+    let exact = name.to_string();
+    let current = format!("{name}, current default");
+    ElementQuery::from_root(&app.ui)
+        .match_predicate(move |element| {
+            element
+                .accessible_label()
+                .is_some_and(|label| label == exact || label == current)
+        })
+        .find_first()
+}
+
+fn default_apps_has_app_choice(app: &TestApp, name: &str) -> bool {
+    default_apps_app_choice(app, name).is_some()
+}
+
+/// Whether the row labelled `category` shows `value` (the current application,
+/// or "Not set") in the same vertical band. The status line and dialog rows are
+/// elsewhere, so this checks the row itself without pinning its label format.
+fn default_apps_row_shows(app: &TestApp, category: &str, value: &str) -> bool {
+    let Some(row) = find_accessible_text(app, category) else {
+        return false;
+    };
+    let (row_top, row_bottom) = vertical_band(&row);
+    let needle = value.to_string();
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_predicate(move |element| {
+            element
+                .accessible_label()
+                .is_some_and(|label| label.contains(needle.as_str()))
+        })
+        .find_all()
+        .into_iter()
+        .any(|element| {
+            let (top, bottom) = vertical_band(&element);
+            top < row_bottom && bottom > row_top
+        })
+}
+
+/// Clicks the app row whose accessible label is the display name.
+fn choose_default_app(app: &TestApp, name: &str) {
+    let row = default_apps_app_choice(app, name)
+        .unwrap_or_else(|| panic!("application {name:?} is not in the choice list"));
+    row.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(300);
+}
+
+/// The dialog's close action, whose visible label may carry a longer
+/// accessible description.
+fn default_apps_cancel_button(app: &TestApp) -> ElementHandle {
+    for label in ["Cancel", "Cancel choosing a default application", "Close"] {
+        if let Some(button) = app.find_button_opt(label) {
+            return button;
+        }
+    }
+    panic!("the Default Apps chooser has no Cancel/Close control")
+}
+
+/// The page-local undo action, whose accessible description may add context
+/// beyond the visible "Undo last change" label.
+fn default_apps_undo_button(app: &TestApp) -> ElementHandle {
+    for label in [
+        "Undo last change",
+        "Undo the last default application change",
+    ] {
+        if let Some(button) = app.find_button_opt(label) {
+            return button;
+        }
+    }
+    panic!("the Default Apps page has no Undo last change control")
+}
+
+/// Joins every place the page can report a result: `status_left`, the error
+/// banner, the subtitle, and the accessibility text tree.
+fn default_apps_reports(app: &TestApp, needle: &str) -> bool {
+    let needle = needle.to_lowercase();
+    for property in [
+        app.ui.get_status_left(),
+        app.ui.get_error_message(),
+        app.ui.get_page_subtitle(),
+    ] {
+        if property.to_lowercase().contains(&needle) {
+            return true;
+        }
+    }
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .find_all()
+        .into_iter()
+        .filter_map(|element| element.accessible_label())
+        .any(|label| label.to_lowercase().contains(&needle))
+}
+
+/// Every `Choose default <label>` button currently mounted and unclipped.
+fn default_apps_choose_buttons(app: &TestApp) -> Vec<ElementHandle> {
+    ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_predicate(|element| {
+            element
+                .accessible_label()
+                .is_some_and(|label| label.starts_with("Choose default "))
+        })
+        .find_all()
+}
+
+/// Scrolls the page through its last visible choose button until `label` is
+/// mounted, then returns it. Bounded so a page that cannot scroll fails with a
+/// clear missing-button panic instead of looping.
+fn scroll_to_default_apps_choice(app: &TestApp, label: &str) -> ElementHandle {
+    for _ in 0..30 {
+        if let Some(button) = app.find_button_opt(label) {
+            return button;
+        }
+        let mut visible = default_apps_choose_buttons(app);
+        visible.sort_by(|left, right| {
+            left.absolute_position()
+                .y
+                .total_cmp(&right.absolute_position().y)
+        });
+        let Some(last) = visible.last() else {
+            break;
+        };
+        last.scroll(0.0, -300.0);
+        settle(100);
+    }
+    app.find_button(label)
+}
+
+#[test]
+fn default_apps_page_lists_curated_categories_and_current_defaults() {
+    let app = default_apps_app("default-apps-categories");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "zen.desktop",
+        "Zen Browser",
+        &[
+            "text/html",
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+        ],
+        &["Network", "WebBrowser"],
+    );
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &[
+            "text/html",
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+        ],
+        &["Network", "WebBrowser"],
+    );
+    apps.add(
+        "evince.desktop",
+        "Evince",
+        &["application/pdf"],
+        &["Office", "Viewer"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Default Apps");
+    assert!(
+        sidebar_has_section(&app, "Default Apps"),
+        "the sidebar must expose the Default Apps section"
+    );
+
+    let mut previous_y = f32::NEG_INFINITY;
+    for label in DEFAULT_APPS_CATEGORIES {
+        let row = find_accessible_text(&app, label)
+            .unwrap_or_else(|| panic!("category row {label:?} is missing"));
+        let y = row.absolute_position().y;
+        assert!(
+            y > previous_y,
+            "categories must stay in the curated order: {label:?} at {y} after {previous_y}"
+        );
+        previous_y = y;
+        assert!(
+            app.find_button_opt(&format!("Choose default {label}"))
+                .is_some(),
+            "category row {label:?} needs its choose button"
+        );
+    }
+
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Zen Browser"),
+        "the current Web default must name Zen Browser in its row"
+    );
+    assert!(
+        default_apps_row_shows(&app, "PDF viewer", "Evince"),
+        "the current PDF default must name Evince in its row"
+    );
+    let unset = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_predicate(|element| {
+            element
+                .accessible_label()
+                .is_some_and(|label| label == "Not set" || label.ends_with(": Not set"))
+        })
+        .find_all();
+    assert_eq!(
+        unset.len(),
+        8,
+        "the eight unconfigured categories must read Not set, found {}",
+        unset.len()
+    );
+}
+
+#[test]
+fn default_apps_choosing_an_app_saves_immediately_and_preserves_comments() {
+    let app = default_apps_app("default-apps-choose");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "zen.desktop",
+        "Zen Browser",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    apps.add(
+        "evince.desktop",
+        "Evince",
+        &["application/pdf"],
+        &["Viewer"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    let original = std::fs::read(default_apps_list_path(&app)).unwrap();
+    open_default_apps(&app);
+
+    app.find_button("Choose default Web browser")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        default_apps_has_app_choice(&app, "Firefox"),
+        "the Web choice list must offer Firefox"
+    );
+    assert!(
+        default_apps_has_app_choice(&app, "Zen Browser"),
+        "the Web choice list must offer Zen Browser"
+    );
+    assert!(
+        !default_apps_has_app_choice(&app, "Evince"),
+        "a PDF viewer must not be offered for the Web browser category"
+    );
+    choose_default_app(&app, "Firefox");
+
+    let saved = std::fs::read_to_string(default_apps_list_path(&app)).unwrap();
+    assert!(
+        saved.contains("# hand-written defaults") && saved.contains("# keep this comment"),
+        "the save must preserve hand-written comments: {saved}"
+    );
+    assert!(
+        saved.contains("text/html=firefox.desktop;zen.desktop;"),
+        "the chosen app must lead while Zen stays a fallback: {saved}"
+    );
+    assert!(
+        default_apps_reports(&app, "Web browser set to Firefox"),
+        "the page must report the selection: status {:?}, error {:?}",
+        app.ui.get_status_left(),
+        app.ui.get_error_message()
+    );
+    assert!(
+        !app.ui.get_dirty(),
+        "a Default Apps selection saves immediately; it must not become a pending config edit"
+    );
+    for label in ["Save config", "Save", "Discard", "Undo", "Redo"] {
+        assert!(
+            app.find_button_opt(label).is_none(),
+            "the Default Apps page must not expose the global {label:?} control"
+        );
+    }
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Firefox"),
+        "the Web row must show the newly selected app"
+    );
+
+    let backups = backup_files(&app);
+    assert_eq!(
+        backups.len(),
+        1,
+        "one successful selection must write one private backup: {backups:?}"
+    );
+    assert_eq!(
+        std::fs::read(&backups[0]).unwrap(),
+        original,
+        "the backup must hold the pre-save list bytes"
+    );
+    assert_eq!(file_mode(&backups[0]), 0o600, "the backup must be private");
+    assert_eq!(
+        file_mode(backups[0].parent().unwrap()),
+        0o700,
+        "the backup directory must be private"
+    );
+}
+
+#[test]
+fn default_apps_undo_last_change_restores_the_previous_file() {
+    let app = default_apps_app("default-apps-undo");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "zen.desktop",
+        "Zen Browser",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    let original = std::fs::read(default_apps_list_path(&app)).unwrap();
+    open_default_apps(&app);
+
+    app.find_button("Choose default Web browser")
+        .invoke_accessible_default_action();
+    settle(300);
+    choose_default_app(&app, "Firefox");
+    let changed = std::fs::read(default_apps_list_path(&app)).unwrap();
+    assert_ne!(
+        changed, original,
+        "the selection must change the on-disk list"
+    );
+
+    default_apps_undo_button(&app).invoke_accessible_default_action();
+    settle(300);
+
+    assert_eq!(
+        std::fs::read(default_apps_list_path(&app)).unwrap(),
+        original,
+        "Undo last change must restore the previous mimeapps.list bytes"
+    );
+    assert!(
+        default_apps_reports(&app, "revert"),
+        "the page must report the revert: status {:?}, error {:?}",
+        app.ui.get_status_left(),
+        app.ui.get_error_message()
+    );
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Zen Browser"),
+        "the Web row must show the restored default"
+    );
+}
+
+#[test]
+fn default_apps_external_change_is_not_overwritten() {
+    let app = default_apps_app("default-apps-external");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "zen.desktop",
+        "Zen Browser",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+
+    let external = "\
+# edited outside Vespera
+[Default Applications]
+text/html=firefox.desktop;
+";
+    std::fs::write(default_apps_list_path(&app), external).unwrap();
+
+    app.find_button("Choose default Web browser")
+        .invoke_accessible_default_action();
+    settle(300);
+    choose_default_app(&app, "Zen Browser");
+
+    assert_eq!(
+        std::fs::read_to_string(default_apps_list_path(&app)).unwrap(),
+        external,
+        "a stale page must never overwrite the external bytes"
+    );
+    assert!(
+        default_apps_reports(&app, "changed")
+            || default_apps_row_shows(&app, "Web browser", "Firefox"),
+        "a stale save must report that the file changed or reload it: status {:?}, error {:?}",
+        app.ui.get_status_left(),
+        app.ui.get_error_message()
+    );
+}
+
+#[test]
+fn default_apps_choice_lists_only_installed_apps_for_the_category() {
+    let app = default_apps_app("default-apps-filter");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "zen.desktop",
+        "Zen Browser",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    apps.add(
+        "mail.desktop",
+        "Mail Client",
+        &["x-scheme-handler/mailto"],
+        &["Network"],
+    );
+    apps.add(
+        "evince.desktop",
+        "Evince",
+        &["application/pdf"],
+        &["Viewer"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    let before = std::fs::read(default_apps_list_path(&app)).unwrap();
+    open_default_apps(&app);
+
+    app.find_button("Choose default Web browser")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    assert!(
+        default_apps_has_app_choice(&app, "Zen Browser"),
+        "the Web list must include an app advertising text/html"
+    );
+    assert!(
+        !default_apps_has_app_choice(&app, "Mail Client"),
+        "the Web list must exclude a mail-only app"
+    );
+    assert!(
+        !default_apps_has_app_choice(&app, "Evince"),
+        "the Web list must exclude a PDF-only app"
+    );
+    default_apps_cancel_button(&app).invoke_accessible_default_action();
+    settle(300);
+    assert_eq!(
+        std::fs::read(default_apps_list_path(&app)).unwrap(),
+        before,
+        "Cancel must leave the list unchanged"
+    );
+}
+
+#[test]
+fn default_apps_missing_category_apps_shows_no_apps_state() {
+    let app = default_apps_app("default-apps-no-apps");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+
+    assert!(
+        find_accessible_text(&app, "No installed applications support this type.").is_some(),
+        "a category without applications must say so"
+    );
+    match app.find_button_opt("Choose default Terminal") {
+        None => {}
+        Some(button) => assert_eq!(
+            button.accessible_enabled(),
+            Some(false),
+            "a category without applications must disable its choose control"
+        ),
+    }
+    assert_eq!(
+        app.find_button("Choose default Web browser")
+            .accessible_enabled(),
+        Some(true),
+        "a category with applications keeps its choose control enabled"
+    );
+}
+
+#[test]
+fn default_apps_missing_list_creates_the_file_on_first_selection() {
+    let app = default_apps_app("default-apps-missing-list");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &["text/html", "x-scheme-handler/https"],
+        &["WebBrowser"],
+    );
+    let list = default_apps_list_path(&app);
+    assert!(!list.exists(), "the journey must start without a list");
+    open_default_apps(&app);
+
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Not set"),
+        "a missing list must still show rows, as Not set"
+    );
+    app.find_button("Choose default Web browser")
+        .invoke_accessible_default_action();
+    settle(300);
+    choose_default_app(&app, "Firefox");
+
+    assert!(
+        list.exists(),
+        "the first selection must create mimeapps.list"
+    );
+    let saved = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        saved.contains("[Default Applications]"),
+        "a created list needs the default group: {saved}"
+    );
+    assert!(
+        saved.contains("text/html=firefox.desktop"),
+        "the created list must hold the chosen default: {saved}"
+    );
+    assert!(
+        default_apps_reports(&app, "Web browser set to Firefox"),
+        "the creation must report the selection: status {:?}",
+        app.ui.get_status_left()
+    );
+}
+
+#[test]
+fn default_apps_page_has_no_global_save_discard_or_preview_controls() {
+    let app = default_apps_app("default-apps-no-global");
+    let _apps = SyntheticApps::install(&app);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Default Apps");
+    assert_ne!(
+        app.ui.get_page_kind().as_str(),
+        "settings",
+        "Default Apps is not an Umbriel settings page"
+    );
+    for label in ["Save config", "Save", "Discard", "Undo", "Redo"] {
+        assert!(
+            app.find_button_opt(label).is_none(),
+            "the page header must not expose the global {label:?} control"
+        );
+    }
+    for badge in ["preview", "preview · unsaved"] {
+        assert!(
+            find_accessible_text(&app, badge).is_none(),
+            "the page header must not show the {badge:?} config preview badge"
+        );
+    }
+}
+
+#[test]
+fn default_apps_page_fits_minimum_window_without_clipping() {
+    let app = default_apps_app("default-apps-minimum");
+    let apps = SyntheticApps::install(&app);
+    for (file, name, mime) in [
+        ("web.desktop", "Firefox", "text/html"),
+        ("mail.desktop", "Mail Client", "x-scheme-handler/mailto"),
+        ("files.desktop", "Files", "inode/directory"),
+        ("terminal.desktop", "Terminal", "x-scheme-handler/terminal"),
+        ("editor.desktop", "Text Editor", "text/plain"),
+        ("images.desktop", "Image Viewer", "image/png"),
+        ("video.desktop", "Video Player", "video/mp4"),
+        ("music.desktop", "Music Player", "audio/mpeg"),
+        ("calendar.desktop", "Calendar", "text/calendar"),
+        ("pdf.desktop", "Evince", "application/pdf"),
+    ] {
+        apps.add(file, name, &[mime], &[]);
+    }
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+    set_window_size(&app, 920, 600);
+    settle(300);
+
+    let title = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Text)
+        .match_accessible_label("Default Apps")
+        .find_all()
+        .into_iter()
+        .find(|element| element.absolute_position().x >= KEYBIND_SHELL_INSET)
+        .expect("the Default Apps page title");
+    assert!(
+        title.absolute_position().x + title.size().width <= 920.5
+            && title.absolute_position().y + title.size().height <= 600.5,
+        "the page title must stay inside the 920x600 minimum: {:?}",
+        title.absolute_position()
+    );
+
+    let mut buttons = default_apps_choose_buttons(&app);
+    assert!(
+        !buttons.is_empty(),
+        "the first category row must be reachable at the minimum window"
+    );
+    buttons.sort_by(|left, right| {
+        left.absolute_position()
+            .y
+            .total_cmp(&right.absolute_position().y)
+    });
+    for button in &buttons {
+        let position = button.absolute_position();
+        let size = button.size();
+        assert!(
+            position.x >= KEYBIND_SHELL_INSET - 1.0,
+            "a choose button escapes the content column: {position:?}"
+        );
+        assert!(
+            position.x + size.width <= 920.5,
+            "a choose button clips on the right: {} > 920",
+            position.x + size.width
+        );
+        assert!(
+            position.y + size.height <= 600.5,
+            "a choose button clips at the bottom: {} > 600",
+            position.y + size.height
+        );
+    }
+    for pair in buttons.windows(2) {
+        let above_bottom = pair[0].absolute_position().y + pair[0].size().height;
+        assert!(
+            above_bottom <= pair[1].absolute_position().y + 0.5,
+            "category rows overlap: {above_bottom} > {}",
+            pair[1].absolute_position().y
+        );
+    }
+
+    let pdf = scroll_to_default_apps_choice(&app, "Choose default PDF viewer");
+    let position = pdf.absolute_position();
+    let size = pdf.size();
+    assert_eq!(
+        pdf.accessible_label().as_deref(),
+        Some("Choose default PDF viewer")
+    );
+    assert!(
+        position.x >= KEYBIND_SHELL_INSET - 1.0
+            && position.x + size.width <= 920.5
+            && position.y + size.height <= 600.5,
+        "the last category must fit the minimum window: {position:?} {size:?}"
+    );
+}
+
+fn add_default_apps_web_apps(apps: &SyntheticApps) {
+    apps.add(
+        "zen.desktop",
+        "Zen Browser",
+        &[
+            "text/html",
+            "application/xhtml+xml",
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+            "x-scheme-handler/chrome",
+        ],
+        &["WebBrowser"],
+    );
+    apps.add(
+        "firefox.desktop",
+        "Firefox",
+        &[
+            "text/html",
+            "application/xhtml+xml",
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+            "x-scheme-handler/chrome",
+        ],
+        &["WebBrowser"],
+    );
+}
+
+#[test]
+fn default_apps_hides_global_controls_with_pending_config_edits() {
+    let app = default_apps_app("default-apps-pending-header");
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    set_window_size(&app, 1180, 1000);
+    app.click_sidebar("Appearance");
+    settle(300);
+    app.find_switch("Rounded Corners")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_dirty(), "the journey must stage a pending edit");
+
+    open_default_apps(&app);
+    assert_eq!(app.ui.get_page_title().as_str(), "Default Apps");
+    assert_no_global_config_controls(&app, "pending config edit");
+
+    // A redo entry without pending edits is the other state that normally shows
+    // the global Undo/Redo pair.
+    app.click_sidebar("Appearance");
+    settle(300);
+    app.find_button("Undo").invoke_accessible_default_action();
+    settle(300);
+    assert!(app.ui.get_can_redo(), "the journey must stage a redo entry");
+    assert!(!app.ui.get_dirty(), "undo must clear the pending edit");
+
+    open_default_apps(&app);
+    assert_no_global_config_controls(&app, "redo-only config state");
+}
+
+#[test]
+fn default_apps_chooser_search_no_match_clear_and_escape() {
+    let app = default_apps_app("default-apps-chooser-search");
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    let before = std::fs::read(default_apps_list_path(&app)).unwrap();
+    open_default_apps(&app);
+    open_web_chooser(&app);
+
+    app.type_into("Search applications", "firefox");
+    settle(300);
+    assert!(
+        default_apps_has_app_choice(&app, "Firefox"),
+        "the Firefox row must match the search"
+    );
+    assert!(
+        !default_apps_has_app_choice(&app, "Zen Browser"),
+        "a non-matching application must be filtered out"
+    );
+
+    app.type_into("Search applications", "zzzz");
+    settle(300);
+    assert!(
+        find_accessible_text(&app, "No applications match this search.").is_some(),
+        "the chooser must state when nothing matches"
+    );
+    assert!(
+        !default_apps_has_app_choice(&app, "Firefox")
+            && !default_apps_has_app_choice(&app, "Zen Browser"),
+        "no application row may survive a no-match search"
+    );
+
+    app.find_button("Clear the application search")
+        .invoke_accessible_default_action();
+    settle(300);
+    assert!(
+        default_apps_has_app_choice(&app, "Firefox")
+            && default_apps_has_app_choice(&app, "Zen Browser"),
+        "Clear search must restore every choice"
+    );
+
+    dispatch_escape(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_none(),
+        "Escape must close the chooser"
+    );
+    assert!(
+        find_accessible_text(&app, "No applications match this search.").is_none(),
+        "the no-match line must go away with the chooser"
+    );
+    assert_eq!(
+        std::fs::read(default_apps_list_path(&app)).unwrap(),
+        before,
+        "searching and cancelling must not write the list"
+    );
+}
+
+#[test]
+fn default_apps_chooser_fits_minimum_window() {
+    let app = default_apps_app("default-apps-chooser-minimum");
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+    set_window_size(&app, 920, 600);
+    settle(300);
+    open_web_chooser(&app);
+
+    let search = app.find_text_input("Search applications");
+    let cancel = default_apps_cancel_button(&app);
+    for (name, element) in [("search", &search), ("cancel", &cancel)] {
+        let position = element.absolute_position();
+        let size = element.size();
+        assert!(
+            position.x >= 0.0
+                && position.y >= 0.0
+                && position.x + size.width <= 920.5
+                && position.y + size.height <= 600.5,
+            "{name} clips outside the 920x600 window: {position:?} {size:?}"
+        );
+    }
+    assert!(
+        search.absolute_position().y + search.size().height <= cancel.absolute_position().y,
+        "the search field must not overlap the dialog footer"
+    );
+
+    for name in ["Firefox", "Zen Browser"] {
+        let choice = default_apps_app_choice(&app, name)
+            .unwrap_or_else(|| panic!("choice {name:?} is missing at the minimum window"));
+        let position = choice.absolute_position();
+        let size = choice.size();
+        assert!(
+            position.x >= 0.0
+                && position.y >= 0.0
+                && position.x + size.width <= 920.5
+                && position.y + size.height <= 600.5,
+            "choice {name:?} clips outside the 920x600 window: {position:?} {size:?}"
+        );
+    }
+}
+
+#[test]
+fn default_apps_chooser_writes_all_web_mimes() {
+    let app = default_apps_app("default-apps-all-web-mimes");
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+    open_web_chooser(&app);
+    choose_default_app(&app, "Firefox");
+
+    let bytes = std::fs::read(default_apps_list_path(&app)).unwrap();
+    let list = vespera::mimeapps::MimeAppsList::parse(&bytes);
+    for mime in [
+        "text/html",
+        "application/xhtml+xml",
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "x-scheme-handler/chrome",
+    ] {
+        assert_eq!(
+            list.default_for(mime),
+            Some("firefox.desktop"),
+            "choosing a Web browser must write {mime} too"
+        );
+    }
+}
+
+#[test]
+fn default_apps_initial_section_loads() {
+    let roots = support::XdgRoots::new("default-apps-initial");
+    write_synthetic_desktop(
+        &roots.data_home().join("applications"),
+        "zen.desktop",
+        "Zen Browser",
+        &["text/html"],
+        &[],
+    );
+    std::fs::write(roots.config_home().join("mimeapps.list"), DEFAULT_APPS_LIST).unwrap();
+    let app = TestApp::new_in_section_with_xdg(
+        "default-apps-initial",
+        "[appearance]\nrounded_corners = false\n",
+        SCHEMA,
+        "default_apps",
+        roots,
+    );
+    settle(300);
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Default Apps");
+    set_window_size(&app, 1180, 1600);
+    settle(300);
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Zen Browser"),
+        "the initial section must load the rows and current default"
+    );
+    assert!(
+        app.find_button_opt("Choose default Web browser").is_some(),
+        "the initial section must mount the category controls"
+    );
+}
+
+#[test]
+fn default_apps_available_with_packaged_config() {
+    let app = TestApp::new_discovered(
+        "default-apps-packaged",
+        None,
+        Some("[appearance]\nrounded_corners = false\n"),
+        SCHEMA,
+        false,
+    );
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "the packaged Umbriel config must stay read-only"
+    );
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+
+    assert_eq!(app.ui.get_page_title().as_str(), "Default Apps");
+    let choose = app.find_button("Choose default Web browser");
+    assert_eq!(
+        choose.accessible_enabled(),
+        Some(true),
+        "Default Apps must stay editable with a read-only Umbriel config"
+    );
+    open_web_chooser(&app);
+    choose_default_app(&app, "Firefox");
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Firefox"),
+        "the read-only Umbriel config must not block the mimeapps save"
+    );
+
+    app.click_sidebar("Appearance");
+    settle(300);
+    assert_eq!(app.ui.get_page_title().as_str(), "Appearance");
+    assert!(
+        !app.ui.get_editing_enabled(),
+        "the Umbriel settings page must remain read-only"
+    );
+    assert!(
+        find_accessible_text(&app, "Rounded Corners").is_some(),
+        "the read-only page must still render its rows"
+    );
+    let toggles = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::Switch)
+        .match_accessible_label("Rounded Corners")
+        .find_all();
+    assert!(
+        toggles.is_empty(),
+        "a read-only config must not render an editable switch"
+    );
+}
+
+#[test]
+fn default_apps_row_current_fallback() {
+    {
+        let app = default_apps_app("default-apps-current-uninstalled");
+        let apps = SyntheticApps::install(&app);
+        add_default_apps_web_apps(&apps);
+        seed_default_apps_list(&app, "[Default Applications]\ntext/html=ghost.desktop;\n");
+        open_default_apps(&app);
+
+        assert!(
+            default_apps_row_shows(&app, "Web browser", "ghost.desktop"),
+            "an installed-choices row with an uninstalled default must show the raw ID"
+        );
+        assert!(
+            !default_apps_row_shows(&app, "Web browser", "Not set"),
+            "an uninstalled current default must not read Not set"
+        );
+    }
+
+    {
+        let app = default_apps_app("default-apps-current-no-mime");
+        let apps = SyntheticApps::install(&app);
+        add_default_apps_web_apps(&apps);
+        apps.add("viewer.desktop", "Viewer", &[], &[]);
+        seed_default_apps_list(&app, "[Default Applications]\ntext/html=viewer.desktop;\n");
+        open_default_apps(&app);
+
+        assert!(
+            default_apps_row_shows(&app, "Web browser", "Viewer"),
+            "an installed default that does not advertise the MIME must still show its name"
+        );
+        assert!(
+            !default_apps_row_shows(&app, "Web browser", "Not set"),
+            "a configured current default must not read Not set because choices exist"
+        );
+    }
+}
+
+#[test]
+fn default_apps_no_apps_does_not_show_false_discovery_card() {
+    let app = default_apps_app("default-apps-empty-discovery");
+    let _apps = SyntheticApps::install(&app);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+
+    assert!(
+        find_accessible_text(&app, "No installed applications support this type.").is_some(),
+        "each category without applications must state the per-row reason"
+    );
+    assert!(
+        find_accessible_text_containing(
+            &app,
+            "could not discover any installed desktop applications"
+        )
+        .is_none(),
+        "a loaded empty page must not show the false discovery card"
+    );
+    assert!(
+        find_accessible_text(&app, "No default applications found").is_none(),
+        "the page-level discovery card must stay hidden while ten rows are loaded"
+    );
+    if let Some(refresh) = app.find_button_opt("Refresh") {
+        let label = refresh.accessible_label().unwrap_or_default();
+        let label = label.to_lowercase();
+        assert!(
+            !label.contains("discover") && !label.contains("application"),
+            "the header Refresh must not claim to fix application discovery: {label:?}"
+        );
+    }
+}
+
+fn dispatch_backtab(app: &TestApp) {
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Backtab.into(),
+        });
+}
+
+#[test]
+fn default_apps_chooser_tab_backtab_and_return_focus() {
+    let app = default_apps_app("default-apps-chooser-focus");
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    let before = std::fs::read(default_apps_list_path(&app)).unwrap();
+    open_default_apps(&app);
+    open_web_chooser(&app);
+
+    // Search holds focus on open. Backtab wraps to Cancel and forward Tab brings
+    // it back; a typed key proves the search field owns focus again.
+    dispatch_backtab(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_some(),
+        "Backtab must not close the chooser"
+    );
+    dispatch_tab(&app);
+    settle(300);
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "z".into() });
+    settle(300);
+    assert!(
+        default_apps_has_app_choice(&app, "Zen Browser"),
+        "Tab from Cancel must return focus to Search"
+    );
+    assert!(
+        !default_apps_has_app_choice(&app, "Firefox"),
+        "the typed key must filter through the search field"
+    );
+    app.find_button("Clear the application search")
+        .invoke_accessible_default_action();
+    settle(300);
+
+    // Backtab reaches Cancel, and Return activates it without saving.
+    dispatch_backtab(&app);
+    settle(300);
+    dispatch_enter(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_none(),
+        "Backtab then Return must activate Cancel and close the chooser"
+    );
+    assert_eq!(
+        std::fs::read(default_apps_list_path(&app)).unwrap(),
+        before,
+        "Cancel must leave the list unchanged"
+    );
+
+    // Reopen: forward Tab reaches the first visible choice, and Return selects it.
+    open_web_chooser(&app);
+    dispatch_tab(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_some(),
+        "Tab from Search must keep the chooser open"
+    );
+    dispatch_enter(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_none(),
+        "Tab then Return must activate the first choice and close the chooser"
+    );
+    let saved = std::fs::read_to_string(default_apps_list_path(&app)).unwrap();
+    assert!(
+        saved.contains("text/html=firefox.desktop;"),
+        "the first sorted choice is Firefox: {saved}"
+    );
+
+    // The save returns focus to the invoking Choose button, so Return reopens.
+    dispatch_enter(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_some(),
+        "focus must return to the category's Choose button after the save"
+    );
+    dispatch_escape(&app);
+    settle(300);
+    assert!(
+        app.find_text_input_opt("Search applications").is_none(),
+        "Escape must close the reopened chooser"
+    );
+}
+
+#[test]
+fn default_apps_invalid_choice_leaves_the_file_untouched() {
+    let app = default_apps_app("default-apps-invalid-choice");
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+    let before = std::fs::read(default_apps_list_path(&app)).unwrap();
+
+    app.ui
+        .invoke_choose_default_app("web".into(), "foo;bar.desktop".into());
+    settle(300);
+
+    assert_eq!(
+        std::fs::read(default_apps_list_path(&app)).unwrap(),
+        before,
+        "an invalid choice must not write the list"
+    );
+    assert!(
+        default_apps_reports(&app, "Could not set Web browser"),
+        "an invalid choice must surface a page error: error {:?}",
+        app.ui.get_error_message()
+    );
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Zen Browser"),
+        "the row must keep the previous default after a rejected choice"
+    );
+}
+
+#[test]
+fn default_apps_keeps_a_global_error_banner_across_choose_and_undo() {
+    let state = TestApp::reserve_state("default-apps-global-error");
+    let original = b"[appearance]\nrounded_corners = false\n".to_vec();
+    let published = b"[appearance]\nrounded_corners = true\n".to_vec();
+    let hand_edit = "[appearance]\nrounded_corners = false\n# hand edit\n";
+    let app = TestApp::with_seeded_state(
+        state,
+        hand_edit,
+        SCHEMA,
+        RECOVERY_INVALID,
+        &[],
+        |state_root, config_path| {
+            write_save_marker(
+                state_root,
+                config_path,
+                vec![(config_path, original.clone(), published.clone())],
+            );
+        },
+    );
+    assert!(
+        !app.ui.get_error_message().is_empty(),
+        "the conflict seed must produce a global error"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "Could not make that change").is_some(),
+        "the global error banner must be visible before Default Apps opens"
+    );
+
+    let _config_home = DefaultAppsConfigHome::install(&app);
+    let apps = SyntheticApps::install(&app);
+    add_default_apps_web_apps(&apps);
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    open_default_apps(&app);
+    assert!(
+        find_accessible_text_containing(&app, "Could not make that change").is_some(),
+        "opening Default Apps must not clear the global error banner"
+    );
+
+    // A page-local failure is the only error the page may replace.
+    app.ui
+        .invoke_choose_default_app("web".into(), "foo;bar.desktop".into());
+    settle(300);
+    assert!(
+        app.ui
+            .get_error_message()
+            .contains("Could not set Web browser"),
+        "the invalid choice must surface a page error: {:?}",
+        app.ui.get_error_message()
+    );
+
+    // A successful save clears the page-local error but must leave the global
+    // Umbriel error untouched.
+    open_web_chooser(&app);
+    choose_default_app(&app, "Firefox");
+    assert!(
+        default_apps_row_shows(&app, "Web browser", "Firefox"),
+        "the successful choice must update the row"
+    );
+    let after_choose = app.ui.get_error_message();
+    assert!(
+        after_choose.contains("save marker is kept"),
+        "a successful Default Apps save must preserve the unrelated global error: {after_choose:?}"
+    );
+    assert!(
+        !after_choose.contains("Could not set Web browser"),
+        "a successful save must clear only the page-local error: {after_choose:?}"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "Could not make that change").is_some(),
+        "the global banner must still be visible after the save"
+    );
+
+    // Undo's successful restore must preserve the same global error.
+    default_apps_undo_button(&app).invoke_accessible_default_action();
+    settle(300);
+    let after_undo = app.ui.get_error_message();
+    assert!(
+        after_undo.contains("save marker is kept"),
+        "a successful Default Apps undo must preserve the unrelated global error: {after_undo:?}"
+    );
+    assert!(
+        find_accessible_text_containing(&app, "Could not make that change").is_some(),
+        "the global banner must still be visible after undo"
+    );
+}

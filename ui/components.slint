@@ -432,7 +432,13 @@ export component ToolButton inherits FocusScope {
     in property <string> accessible-text: root.label;
     in property <bool> active;
     in property <length> label-max-width: 10000px;
+    // Modal dialogs close their focus loop at the first and last controls. These are
+    // off by default so every other toolbar action keeps the normal tab order.
+    in property <bool> trap-tab-forward: false;
+    in property <bool> trap-tab-backward: false;
     callback clicked();
+    callback tab-forward();
+    callback tab-backward();
 
     height: Theme.control-height;
     opacity: root.enabled ? 1.0 : 0.4;
@@ -477,6 +483,17 @@ export component ToolButton inherits FocusScope {
     key-pressed(event) => {
         if (root.enabled && (event.text == Key.Return || event.text == Key.Space)) {
             root.clicked();
+            return accept;
+        }
+        if (root.enabled && root.trap-tab-forward
+            && event.text == Key.Tab && !event.modifiers.shift) {
+            root.tab-forward();
+            return accept;
+        }
+        if (root.enabled && root.trap-tab-backward
+            && (event.text == Key.Backtab
+                || (event.text == Key.Tab && event.modifiers.shift))) {
+            root.tab-backward();
             return accept;
         }
         return reject;
@@ -1731,6 +1748,11 @@ export component LabeledInput inherits Rectangle {
     in-out property <string> text_value;
     in property <string> placeholder;
     callback edited(string);
+
+    // Let a containing dialog move focus into the text field when it opens.
+    public function focus-input() {
+        input.focus();
+    }
 
     VerticalLayout {
         spacing: Theme.gap-stack;

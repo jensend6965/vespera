@@ -51,6 +51,7 @@ pub fn section_group(id: &str) -> &'static str {
         | "routing"
         | "include"
         | "drm"
+        | "default_apps"
         | "diagnostics"
         | "about" => "System",
         "raw" => "Advanced",
@@ -86,6 +87,7 @@ pub fn section_label(id: &str) -> String {
         "include" => "Includes".into(),
         "routing" => "File Routing".into(),
         "drm" => "DRM".into(),
+        "default_apps" => "Default Apps".into(),
         other => humanize(other),
     }
 }

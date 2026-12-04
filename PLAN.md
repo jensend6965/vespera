@@ -1,9 +1,9 @@
 # Vespera — a native settings app for Umbriel
 
 Status: M0–M3 first pass implemented; M4 packaging (prebuilt AppImage, Debian `.deb`,
-RPM `.rpm`) landed; M5 desktop integration is in progress (Default Apps backend approved,
-page pending). This file owns architecture, decisions, milestones, and the implementation
-summary.
+RPM `.rpm`) landed; M5 desktop integration has the Default Apps page landed and approved
+in the working tree, with remaining polish open. This file owns architecture, decisions,
+milestones, and the implementation summary.
 
 Vespera is a Rust GUI for configuring [Umbriel](https://github.com/noctalia-dev/umbriel)
 without hand-editing TOML. It borrows the visual language of Noctalia v5's settings
@@ -33,10 +33,12 @@ preview canvas, accessibility pass, AUR/Nix, and Flatpak remain open. Distributi
 public GitHub repository with downloadable releases and a source installer; issues are
 welcome, but pull requests are not accepted for now. The native autostart picker now
 stages the bare `umbriel windows` app ID, with `flatpak run` for Flatpak windows. M5
-desktop integration is in progress: the Default Apps backend preserves and atomically
-writes the XDG `mimeapps.list`, discovers desktop entries through
-`freedesktop-desktop-entry` 0.8.4 (MPL-2.0), and ships the notice; the page is not built
-yet.
+desktop integration landed the Default Apps page: ten curated categories over the XDG
+`mimeapps.list`, an installed-application chooser with search and a current badge,
+immediate atomic saves with private backup and page-local undo, and desktop-entry
+discovery through `freedesktop-desktop-entry` 0.8.4 (MPL-2.0). Remaining M5 polish is the
+modal-background screen-reader pass and a live watcher for external `mimeapps.list`
+changes.
 
 ## 1. What Umbriel exposes
 
@@ -119,10 +121,13 @@ without explicit maintainer approval.
 - Curated pages: General, Appearance, Colors, Animation, Layout, Input, Outputs,
   Keybinds, Window Rules, Layer Rules, Workspaces, Effects, Overview/Hot Corners,
   Scratchpads, Session/Environment, Security, Include/DRM, Diagnostics, Raw TOML.
-- Default Apps page for the XDG `mimeapps.list`: curated categories (Web, Mail, Files,
-  Terminal, Text Editor, Images, Video, Music, Calendar, PDF), immediate atomic save with
-  backup and undo, and `freedesktop-desktop-entry` discovery. In progress: the backend
-  is approved and the packaging is landed in the working tree; the page is pending.
+- Default Apps page for the XDG `mimeapps.list` (landed in the working tree): ten curated
+  categories (Web browser, Mail, File manager, Terminal, Text editor, Image viewer, Video
+  player, Music player, Calendar, PDF viewer), an installed-application chooser with
+  search and a current badge, immediate atomic save with private backup and page-local
+  undo, and `freedesktop-desktop-entry` discovery. A category choice writes every MIME in that
+  category. The page has no global Save or preview; external edits are detected and never
+  overwritten.
 - Read, edit, reset, undo/redo, comment-preserving writes.
 - Live preview through `umbriel config set`, with safe cancel/restore.
 - Validate before save with inline diagnostics (file, line, column).
@@ -580,13 +585,16 @@ Target behavior, not a description of current state.
   prerelease refreshed from successful `main` builds, each shipping the project licence,
   `CREDITS.md`, and the third-party MIT and MPL notices. Theme preview canvas, conflict
   handling, accessibility pass, AUR/Nix, and Flatpak remain open.
-- **M5 — Desktop integration (in progress).** Default Apps page for the XDG
-  `mimeapps.list`: curated categories (Web, Mail, Files, Terminal, Text Editor, Images,
-  Video, Music, Calendar, PDF), immediate atomic save with private backup and undo, and
-  `.desktop`/MIME discovery through `freedesktop-desktop-entry` 0.8.4
-  (`default-features = false`, MPL-2.0). The comment-preserving backend, hardening, MPL
-  notice, and packaging paths landed in the working tree; the backend review is approved,
-  and the page is not built yet.
+- **M5 — Desktop integration (landed; polish remains).** Default Apps page for the XDG
+  `mimeapps.list`: ten flat curated rows (Web browser, Mail, File manager, Terminal, Text
+  editor, Image viewer, Video player, Music player, Calendar, PDF viewer), an
+  installed-application chooser with search and a current badge, immediate atomic save
+  with private backup and page-local undo, and `.desktop`/MIME discovery through
+  `freedesktop-desktop-entry` 0.8.4 (`default-features = false`, MPL-2.0). A category
+  choice writes every MIME in that category; the page has no global Save or preview. The
+  page is approved and uncommitted on `2ddfc04`. Remaining M5 polish: the chooser traps
+  keyboard focus but the dimmed page remains in the screen-reader tree, and there is no
+  live watcher for external `mimeapps.list` changes after a save.
 
 The v1 acceptance sentence is in [Product scope](#4-product-scope).
 
@@ -597,7 +605,9 @@ The v1 acceptance sentence is in [Product scope](#4-product-scope).
 | Schema drift between Umbriel releases | Version metadata, unknown-key display, manual revision check, CI check planned |
 | TOML edits corrupt user config | `toml_edit`, candidate validation, backups, atomic writes, undo |
 | Includes make writes ambiguous | Provenance per leaf/rule; cross-file reorder refused; consolidation planned |
-| Shared `mimeapps.list` | Freshness check before save, private backup, atomic rename, and undo; another desktop tool can still change the file after a save, so reload before editing |
+| Shared `mimeapps.list` | Freshness check before save, private backup, atomic rename, and undo; another desktop tool can still change the file after a save and there is no live watcher, so reopen or reload the page before editing |
+| Category-wide MIME writes | Accepted: a category choice writes every MIME in that category, so one app becomes the default for the whole curated family; partial-category selection is not offered |
+| Modal chooser background | Keyboard focus is trapped and returned, but the dimmed page remains in the screen-reader tree; a modal-background accessibility pass is pending |
 | Conservative desktop-ID filter | Discovery and the writer reject IDs with whitespace, `#`, or `..` (and other unsafe characters), so a valid app such as `My App.desktop` is not offered. First-pass choice; a future relaxation could allow internal ASCII spaces while still rejecting leading/trailing whitespace and `#` |
 | Native app IDs are not launch commands | Picker copy names the app ID and the changelog says it is not a guaranteed command; Flatpak uses `flatpak run`; saved entries are not migrated |
 | Slint license forces GPLv3 | Decided up front; iced/GTK4 are permissive fallbacks |

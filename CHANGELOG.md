@@ -8,6 +8,15 @@ interface.
 
 ## [Unreleased]
 
+### Added
+
+- **Default Apps page.** A new sidebar page lists ten curated categories (Web browser,
+  Mail, File manager, Terminal, Text editor, Image viewer, Video player, Music player,
+  Calendar, PDF viewer) with the current default. Choosing an installed application
+  searches by name or app ID, marks the current choice, and saves immediately to the XDG
+  `mimeapps.list` with a private backup and page-local **Undo last change**. External edits
+  are detected and not overwritten, and the page has no global Save or preview.
+
 ### Fixed
 
 - **Autostart uses the native app ID and `flatpak run` for Flatpak.** The General →

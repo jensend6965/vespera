@@ -380,6 +380,108 @@ impl Drop for XdgHome {
     }
 }
 
+/// A temporary XDG layout whose roots a test can populate before constructing an
+/// app. The directories live outside the real user roots and are removed when
+/// the guard drops.
+pub struct XdgRoots {
+    root: PathBuf,
+    config_home: PathBuf,
+    data_home: PathBuf,
+    data_dirs: PathBuf,
+}
+
+impl XdgRoots {
+    pub fn new(name: &str) -> Self {
+        let root = outside_home_root().join(format!(
+            "xdg-{name}-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let config_home = root.join("config");
+        let data_home = root.join("data-home");
+        let data_dirs = root.join("data-dirs");
+        fs::create_dir_all(&config_home).unwrap();
+        fs::create_dir_all(data_home.join("applications")).unwrap();
+        fs::create_dir_all(&data_dirs).unwrap();
+        Self {
+            root,
+            config_home,
+            data_home,
+            data_dirs,
+        }
+    }
+
+    pub fn config_home(&self) -> &Path {
+        &self.config_home
+    }
+
+    pub fn data_home(&self) -> &Path {
+        &self.data_home
+    }
+
+    pub fn data_dirs(&self) -> &Path {
+        &self.data_dirs
+    }
+}
+
+impl Drop for XdgRoots {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Installs the roots of an [`XdgRoots`] while `SERIAL` is held and restores the
+/// previous environment on drop. Unlike `XdgHome` this does not own `HOME`; the
+/// app built with it receives an explicit config path.
+struct XdgDataHome {
+    previous: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl XdgDataHome {
+    fn install(config_home: &Path, data_home: &Path, data_dirs: &Path) -> Self {
+        let mut previous = Vec::new();
+        for (key, value) in [
+            (
+                "XDG_CONFIG_HOME",
+                Some(config_home.as_os_str().to_os_string()),
+            ),
+            ("XDG_DATA_HOME", Some(data_home.as_os_str().to_os_string())),
+            ("XDG_DATA_DIRS", Some(data_dirs.as_os_str().to_os_string())),
+            // The plain `mimeapps.list` is the fixture; a desktop-specific name
+            // would shadow it.
+            ("XDG_CURRENT_DESKTOP", None),
+            ("VESPERA_CONFIG", None),
+        ] {
+            previous.push((key, std::env::var_os(key)));
+            // SAFETY: the caller holds `SERIAL` and keeps this guard in the
+            // `TestApp` until after every other field drops, so no other journey
+            // constructs or samples an app while these roots are installed.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        Self { previous }
+    }
+}
+
+impl Drop for XdgDataHome {
+    fn drop(&mut self) {
+        for (key, value) in self.previous.drain(..).rev() {
+            // SAFETY: as in `install`; `TestApp` still holds `SERIAL` here.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
 pub struct TestApp {
     pub config: PathBuf,
     pub ui: AppWindow,
@@ -393,6 +495,11 @@ pub struct TestApp {
     _state: StateHome,
     /// Restores `HOME` and the XDG roots for a discovery-env app.
     _xdg: Option<XdgHome>,
+    /// Restores `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_DATA_DIRS` for an
+    /// explicit-root app built by `new_in_section_with_xdg`.
+    _xdg_data: Option<XdgDataHome>,
+    /// Removes the temporary roots for that app.
+    _xdg_roots: Option<XdgRoots>,
     _guard: MutexGuard<'static, ()>,
 }
 
@@ -638,6 +745,8 @@ impl TestApp {
             packaged_config: Some(packaged_path),
             _state: state,
             _xdg: Some(env),
+            _xdg_data: None,
+            _xdg_roots: None,
             _guard: guard,
         }
     }
@@ -668,6 +777,44 @@ impl TestApp {
             Some(section),
             false,
         )
+    }
+
+    /// Like `new_in_section`, but installs `roots` as the XDG config/data layout
+    /// only after `SERIAL` is held, then constructs the app before releasing it.
+    /// `roots` is kept by the app and removed on drop. Use this for a page that
+    /// loads during `App::attach`, where installing the environment after
+    /// construction would race another live `TestApp`.
+    pub fn new_in_section_with_xdg(
+        name: &str,
+        config: &str,
+        schema: &str,
+        section: &str,
+        roots: XdgRoots,
+    ) -> Self {
+        let config_home = roots.config_home().to_path_buf();
+        let data_home = roots.data_home().to_path_buf();
+        let data_dirs = roots.data_dirs().to_path_buf();
+        let slot: std::rc::Rc<std::cell::RefCell<Option<XdgDataHome>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let seed_slot = std::rc::Rc::clone(&slot);
+        let mut app = Self::build_with_state_seed(
+            name,
+            test_root,
+            config,
+            schema,
+            r#"{"valid":true,"diagnostics":[]}"#,
+            &[],
+            StateMode::Isolated,
+            Some(section),
+            false,
+            move |_, _| {
+                *seed_slot.borrow_mut() =
+                    Some(XdgDataHome::install(&config_home, &data_home, &data_dirs));
+            },
+        );
+        app._xdg_data = slot.borrow_mut().take();
+        app._xdg_roots = Some(roots);
+        app
     }
 
     /// Like `new_in_section` with Advanced enabled, like
@@ -803,6 +950,8 @@ impl TestApp {
             packaged_config: None,
             _state: state,
             _xdg: None,
+            _xdg_data: None,
+            _xdg_roots: None,
             _guard: guard,
         }
     }

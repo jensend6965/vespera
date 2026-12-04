@@ -151,6 +151,25 @@ export struct WindowPickItem {
     detail: string,
 }
 
+// Default Apps page: one curated category and the installed applications that can
+// handle it. Rust discovers the choices, tracks the current default, and owns the
+// immediate XDG `mimeapps.list` save plus its undo handle.
+export struct DefaultAppChoice {
+    // Desktop entry ID, passed back unchanged when the row is chosen.
+    id: string,
+    name: string,
+}
+
+export struct DefaultAppItem {
+    // Stable category key passed back with `choose_default_app`.
+    category: string,
+    label: string,
+    current: string,
+    current_id: string,
+    empty: bool,
+    choices: [DefaultAppChoice],
+}
+
 component SettingGroupPanel inherits Rectangle {
     in property <SettingGroup> group;
     in property <bool> show_path;
@@ -423,6 +442,519 @@ component KeybindConflictPanel inherits Rectangle {
     }
 }
 
+// One flat curated row on the Default Apps page. The row itself is not a button:
+// the trailing chooser is the only action, so its accessible name stays exact and
+// a screen reader can read the category and its current application as text.
+component DefaultAppRow inherits Rectangle {
+    in property <string> category;
+    in property <string> label;
+    in property <string> current;
+    in property <string> current_id;
+    in property <bool> ready;
+    // A category with no discovered applications keeps its row and its "Not set"
+    // value, but the chooser is disabled and the reason is stated in the row.
+    in property <bool> has_choices;
+    in property <bool> divider;
+    // Focus return target: the page asks the row for this category to take focus
+    // again after the chooser closes, then clears the request through `focus-done`.
+    in property <string> focus_category: "";
+    in property <int> focus_tick: 0;
+    callback choose();
+    callback focus_done();
+
+    // The model carries both a display name and a desktop ID. Rust reports an unset
+    // category as `"Not set"` with no ID (or as empty strings), and a configured
+    // default as a name plus ID, falling back to the raw stored ID. Treat a row as
+    // unset only when both fields say so; this never depends on `choices` (whose
+    // emptiness is the separate no-apps state).
+    private property <bool> unset: root.current_id == ""
+        && (root.current == "" || root.current == "Not set");
+    private property <string> current_text:
+        root.current != "" && root.current != "Not set"
+            ? root.current
+            : root.current_id != ""
+                ? root.current_id
+                : "Not set";
+
+    height: root.has_choices ? Theme.row-height-md : Theme.row-height-sm;
+    background: transparent;
+
+    public function focus-choose() {
+        choose_button.focus();
+    }
+
+    init => {
+        if (root.focus_tick > 0 && root.category == root.focus_category) {
+            root.focus-choose();
+            root.focus_done();
+        }
+    }
+
+    changed focus_tick => {
+        if (root.focus_tick > 0 && root.category == root.focus_category) {
+            root.focus-choose();
+            root.focus_done();
+        }
+    }
+
+    if root.divider : Rectangle {
+        x: Theme.card-padding;
+        y: 0;
+        width: parent.width - Theme.card-padding * 2;
+        height: Theme.stroke-thin;
+        background: Theme.outline-variant;
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: Theme.card-padding;
+        padding-right: Theme.card-padding;
+        spacing: Theme.gap-controls;
+        cross-axis-alignment: center;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            spacing: Theme.gap-stack;
+
+            HorizontalLayout {
+                width: 100%;
+                spacing: Theme.gap-controls;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.label;
+                    width: Theme.config-path-width;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+
+                Text {
+                    // The word, not just the muted role, says the category has no
+                    // default, because the elided current value can otherwise look
+                    // like a missing name.
+                    text: root.current_text;
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    color: root.unset ? Theme.on-surface-variant : Theme.on-surface;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    accessible-label: root.label + ": " + root.current_text;
+                }
+            }
+
+            if root.ready && !root.has_choices : Text {
+                text: "No installed applications support this type.";
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-mini;
+                width: 100%;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+
+        choose_button := ToolButton {
+            label: "Choose app…";
+            accessible-text: "Choose default " + root.label;
+            enabled: root.ready && root.has_choices;
+            clicked => { root.choose(); }
+        }
+    }
+}
+
+// One application inside the Default Apps chooser. A FocusScope, so the list is
+// reachable by Tab and each row activates with Return or Space as well as the
+// pointer, matching ToolButton's keyboard contract.
+component DefaultAppChoiceRow inherits FocusScope {
+    in property <string> name;
+    in property <string> app_id;
+    in property <bool> current;
+    callback clicked();
+
+    width: 100%;
+    height: Theme.row-height-md;
+
+    bg := Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.radius-md;
+        background: touch.has-hover || root.has-focus
+            ? Theme.surface-container-high
+            : Theme.surface-container;
+        border-width: Theme.stroke-thin;
+        border-color: root.has-focus
+            ? Theme.outline
+            : (root.current ? Theme.primary : Theme.outline-variant);
+
+        animate background { duration: Theme.motion-fast; }
+
+        HorizontalLayout {
+            width: 100%;
+            padding-left: Theme.row-padding;
+            padding-right: Theme.row-padding;
+            spacing: Theme.gap-controls;
+            cross-axis-alignment: center;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0;
+                spacing: Theme.gap-stack;
+
+                Text {
+                    text: root.name;
+                    color: Theme.on-surface;
+                    font-family: Theme.font-family;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    width: 100%;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.app_id;
+                    color: Theme.on-surface-variant;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-mini;
+                    width: 100%;
+                    overflow: elide;
+                }
+            }
+
+            // Word plus tint, so the current choice never relies on color alone.
+            if root.current : Badge {
+                text: "Current";
+                tint: Theme.primary-container;
+                text-color: Theme.on-primary-container;
+                horizontal-stretch: 0;
+            }
+
+            Text {
+                text: "›";
+                color: Theme.on-surface-variant;
+                font-family: Theme.font-family;
+                font-size: Theme.font-title;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.focus();
+            root.clicked();
+        }
+    }
+
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == Key.Space) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    accessible-role: button;
+    accessible-label: root.current
+        ? root.name + ", current default"
+        : root.name;
+    accessible-description: root.app_id;
+    accessible-action-default => { root.clicked(); }
+}
+
+// Modal application chooser for one Default Apps category. Rust supplies the
+// installed applications and the current default; the search filters locally and
+// the component only reports the chosen desktop ID. The page is immediate-save, so
+// no pending preview, Save, or Undo state is involved here.
+component DefaultAppsDialog inherits Rectangle {
+    in property <string> label;
+    in property <string> current_id;
+    in property <[DefaultAppChoice]> choices;
+    in property <bool> ready;
+    in-out property <string> query: "";
+    callback selected(string);
+    callback cancel();
+
+    // Slint has starts-with but no contains; removing every occurrence is the
+    // difference test. An empty query matches everything.
+    pure function matches(text: string) -> bool {
+        if (root.query.is-empty) {
+            return true;
+        }
+        let needle = root.query.to-lowercase();
+        let candidate = text.to-lowercase();
+        return candidate.replace-all(needle, "") != candidate;
+    }
+
+    // Forward Tab from Cancel asks the search field, when present, to take focus.
+    // A tick crosses the conditional boundary without referencing the search id from
+    // outside the `if` that owns it.
+    private property <int> search_focus_tick: 0;
+
+    function focus_first() {
+        root.search_focus_tick += 1;
+    }
+
+    width: 100%;
+    height: 100%;
+    background: Theme.scrim;
+
+    // With no search field to focus (loading or empty choices), put keyboard focus on
+    // Cancel so Escape, Return, and Tab stay inside the modal instead of the page
+    // behind it. The search field focuses itself when it exists.
+    init => {
+        if (!root.ready || root.choices.length == 0) {
+            cancel_button.focus();
+        }
+    }
+
+    TouchArea {
+        clicked => { root.cancel(); }
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        // The dialog container is not itself a tab stop; the controls inside are.
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(Theme.dialog-width, parent.width - Theme.page-padding * 2);
+            height: Math.min(Theme.dialog-height, parent.height - Theme.page-padding * 2);
+            border-radius: Theme.radius-xl;
+            background: Theme.surface-container-low;
+            border-width: Theme.stroke-thin;
+            border-color: Theme.outline-variant;
+
+            // Absorb clicks so the scrim below only closes the dialog outside the card.
+            TouchArea { }
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding: Theme.panel-padding;
+                spacing: Theme.gap-panels;
+
+                VerticalLayout {
+                    width: 100%;
+                    spacing: Theme.gap-stack;
+
+                    Text {
+                        text: root.label;
+                        color: Theme.on-surface;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-title;
+                        font-weight: 600;
+                        width: 100%;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: "Choose the application that opens this kind of file or link. The change is saved immediately and a backup is kept.";
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-mini;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+                }
+
+                if !root.ready : VerticalLayout {
+                    width: 100%;
+                    vertical-stretch: 1;
+                    spacing: Theme.gap-stack;
+                    alignment: center;
+
+                    Text {
+                        text: "Reading installed applications…";
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-caption;
+                    }
+                }
+
+                if root.ready && root.choices.length == 0 : VerticalLayout {
+                    width: 100%;
+                    vertical-stretch: 1;
+                    spacing: Theme.gap-stack;
+                    alignment: center;
+
+                    Text {
+                        text: "No installed application handles this kind of file or link.";
+                        color: Theme.on-surface;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    Text {
+                        text: "Install an application, then open this dialog again.";
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-caption;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+                }
+
+                if root.ready && root.choices.length > 0 : VerticalLayout {
+                    width: 100%;
+                    vertical-stretch: 1;
+                    spacing: Theme.gap-controls;
+
+                    // Backtab from the first control wraps to Cancel, closing the
+                    // dialog's tab loop. Forward Tab follows the normal focus order
+                    // from the search field into the visible choice rows.
+                    FocusScope {
+                        width: 100%;
+                        vertical-stretch: 0;
+                        // The dialog's list takes the remaining height; the search must
+                        // not absorb it through the layout's default vertical stretch.
+                        height: Theme.font-mini + Theme.gap-stack + Theme.control-height;
+                        focus-on-tab-navigation: false;
+                        in property <int> focus_tick;
+                        focus_tick: root.search_focus_tick;
+
+                        changed focus_tick => {
+                            search.focus-input();
+                        }
+
+                        key-pressed(event) => {
+                            if (event.text == Key.Backtab
+                                || (event.text == Key.Tab && event.modifiers.shift)) {
+                                cancel_button.focus();
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        search := LabeledInput {
+                            width: 100%;
+                            height: 100%;
+                            label: "Search applications";
+                            placeholder: "Search by name or app ID";
+                            text_value <=> root.query;
+                            init => { self.focus-input(); }
+                        }
+                    }
+
+                    if root.query != "" && choice_list.preferred-height > 0px : Text {
+                        text: "Showing only applications that match the search. Clear the search to list every installed application.";
+                        color: Theme.on-surface-variant;
+                        font-family: Theme.font-family;
+                        font-size: Theme.font-mini;
+                        wrap: word-wrap;
+                        width: 100%;
+                    }
+
+                    Rectangle {
+                        width: 100%;
+                        vertical-stretch: 1;
+                        clip: true;
+
+                        // The no-match line sits outside the filtered layout, so it cannot
+                        // feed back into the height that decides whether it is shown.
+                        if root.query != "" && choice_list.preferred-height == 0px : Text {
+                            text: "No applications match this search.";
+                            y: (parent.height - Theme.control-height) / 2;
+                            width: 100%;
+                            height: Theme.control-height;
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.font-family;
+                            font-size: Theme.font-caption;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        FlatScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content-width: self.width;
+
+                            choice_list := VerticalLayout {
+                                width: 100%;
+                                spacing: 0;
+                                padding-right: Theme.space-sm;
+
+                                // A zero-height repetition collapses a filtered-out row;
+                                // the visible row owns the list gap in its own height, so
+                                // no empty spacing is left behind.
+                                for choice in root.choices : Rectangle {
+                                    width: 100%;
+                                    height: root.matches(choice.name) || root.matches(choice.id)
+                                        ? Theme.row-height-md + Theme.gap-list
+                                        : 0px;
+                                    clip: true;
+
+                                    if root.matches(choice.name) || root.matches(choice.id) : DefaultAppChoiceRow {
+                                        width: 100%;
+                                        height: Theme.row-height-md;
+                                        name: choice.name;
+                                        app_id: choice.id;
+                                        current: choice.id == root.current_id;
+                                        clicked => { root.selected(choice.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    width: 100%;
+                    alignment: end;
+                    spacing: Theme.gap-controls;
+
+                    if root.query != "" : ToolButton {
+                        label: "Clear search";
+                        accessible-text: "Clear the application search";
+                        clicked => { root.query = ""; }
+                    }
+
+                    // Forward Tab from the last control wraps to the search field (or
+                    // stays on Cancel when the dialog has none). Reverse Tab follows the
+                    // normal order back through the choices and Clear search.
+                    cancel_button := ToolButton {
+                        label: "Cancel";
+                        accessible-text: "Cancel choosing a default application";
+                        // Accept forward Tab so focus never leaves the modal. Backtab
+                        // also stays when there is no search to receive it.
+                        trap-tab-forward: true;
+                        tab-forward => { root.focus_first(); }
+                        trap-tab-backward: !(root.ready && root.choices.length > 0);
+                        tab-backward => { cancel_button.focus(); }
+                        clicked => { root.cancel(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Vespera";
     preferred-width: Theme.window-width;
@@ -519,6 +1051,12 @@ export component AppWindow inherits Window {
     in property <string> page_icon;
     in property <string> page_title;
     in property <string> page_subtitle;
+    // Default Apps page. Rust owns discovery, the curated categories, and the
+    // immediate XDG `mimeapps.list` save/undo handle. The page never joins the TOML
+    // pending state, so it has no Save, Discard, Undo, Redo, or preview badge.
+    in property <[DefaultAppItem]> default_app_items;
+    in property <bool> default_apps_ready: false;
+    in property <bool> default_apps_undo_enabled: false;
     in property <int> diag_count;
     in property <string> status_left;
     in property <string> version_line;
@@ -577,6 +1115,25 @@ export component AppWindow inherits Window {
 
     private property <string> jump_group: "";
     private property <int> jump_tick: 0;
+    // The chooser dialog is page-local state: Rust only supplies the category rows
+    // and receives the final desktop ID. A negative index closes the dialog.
+    private property <int> default_app_dialog_index: -1;
+    private property <string> default_app_dialog_query: "";
+    // The category whose Choose button should regain focus after the dialog closes.
+    // Rows consume the request and clear the category, so a later rebuild does not
+    // steal focus again.
+    private property <string> default_app_focus_category: "";
+    private property <int> default_app_focus_tick: 0;
+    // Captured when a Choose button opens the dialog, so a model refresh during the
+    // save cannot change which row regains focus.
+    private property <string> default_app_return_category: "";
+    private property <bool> default_app_dialog_open: root.default_app_dialog_index >= 0
+        && root.default_app_dialog_index < root.default_app_items.length;
+    private property <int> default_app_dialog_safe_index:
+        root.default_app_dialog_index >= 0
+            && root.default_app_dialog_index < root.default_app_items.length
+        ? root.default_app_dialog_index
+        : 0;
     private property <length> window_height: Theme.window-height;
     changed height => { root.window_height = root.height; }
     // Width of the main column after the sidebar and its divider. Page shells bind to
@@ -601,6 +1158,18 @@ export component AppWindow inherits Window {
         sidebar_scroll.reveal-item(root.active_section_offset, root.active_section_height);
     }
     changed active_section_offset => { root.reveal-active-section(); }
+    // Close the chooser and return keyboard focus to the category's Choose button.
+    // The focus request is a category key plus a tick because the row instances may
+    // be rebuilt when Rust publishes the new current default.
+    function close-default-app-dialog() {
+        if (root.default_app_dialog_index < 0) {
+            return;
+        }
+        root.default_app_dialog_index = -1;
+        root.default_app_dialog_query = "";
+        root.default_app_focus_category = root.default_app_return_category;
+        root.default_app_focus_tick += 1;
+    }
     // Count pill on the Diagnostics sidebar row. Rust owns the counts; an empty badge
     // means no pill and an unsuffixed accessible name.
     private property <string> diagnostics_badge_text: root.diagnostics_badge > 0
@@ -636,6 +1205,11 @@ export component AppWindow inherits Window {
     // Below the breakpoint, save-like actions use short visible labels and keep the
     // full wording as accessible text, so the cluster still fits at the minimum window.
     private property <bool> header_compact: root.main_width < Theme.header-compact-width;
+    // Config-only chrome (Save/Discard/Undo/Redo, restart, routing, Advanced, Refresh)
+    // stays off the immediate-save Default Apps page even when Umbriel edits are pending.
+    private property <bool> show_config_actions: root.page_kind != "default_apps";
+    private property <bool> show_pending_summary:
+        root.show_config_actions && (root.dirty || root.can_redo);
     // A dirty raw buffer cannot be saved from File Routing, so the hint names a
     // reachable action for the pending state that actually blocks the page.
     private property <string> route_blocked_hint:
@@ -728,6 +1302,10 @@ export component AppWindow inherits Window {
     callback check_updates();
     callback set_check_for_updates(bool);
     callback open_release_page();
+    // Default Apps: choose a desktop ID for one curated category, and undo the
+    // last change to the XDG `mimeapps.list`. Both save immediately in Rust.
+    callback choose_default_app(string, string);
+    callback undo_default_apps();
 
     record_scope := FocusScope {
         key-pressed(event) => {
@@ -971,7 +1549,7 @@ export component AppWindow inherits Window {
                                         height: Theme.badge-height-sm;
                                     }
 
-                                    if root.restart_needed : Badge {
+                                    if root.show_config_actions && root.restart_needed : Badge {
                                         text: "Restart required";
                                         tint: Theme.secondary;
                                         text-color: Theme.on-primary;
@@ -980,12 +1558,12 @@ export component AppWindow inherits Window {
                                 }
 
                                 Text {
-                                    text: root.dirty || root.can_redo
+                                    text: root.show_pending_summary
                                         ? root.pending_label
                                         : root.status_left != ""
                                             ? root.status_left
                                             : root.page_subtitle;
-                                    color: root.dirty || root.can_redo || root.status_left != ""
+                                    color: root.show_pending_summary || root.status_left != ""
                                         ? Theme.on-surface
                                         : Theme.on-surface-variant;
                                     font-family: Theme.font-family;
@@ -1004,24 +1582,24 @@ export component AppWindow inherits Window {
                                 spacing: Theme.gap-controls;
                                 cross-axis-alignment: center;
 
-                                if root.dirty || root.can_redo : ToolButton {
+                                if root.show_config_actions && (root.dirty || root.can_redo) : ToolButton {
                                     label: "Undo";
                                     enabled: root.can_undo;
                                     clicked => { root.undo(); }
                                 }
 
-                                if root.dirty || root.can_redo : ToolButton {
+                                if root.show_config_actions && (root.dirty || root.can_redo) : ToolButton {
                                     label: "Redo";
                                     enabled: root.can_redo;
                                     clicked => { root.redo(); }
                                 }
 
-                                if root.dirty : ToolButton {
+                                if root.show_config_actions && root.dirty : ToolButton {
                                     label: "Discard";
                                     clicked => { root.discard_changes(); }
                                 }
 
-                                if root.dirty : ToolButton {
+                                if root.show_config_actions && root.dirty : ToolButton {
                                     label: root.header_compact ? "Save" : "Save config";
                                     accessible-text: "Save config";
                                     active: true;
@@ -1029,19 +1607,22 @@ export component AppWindow inherits Window {
                                     clicked => { root.apply_changes(); }
                                 }
 
-                                if root.route_dirty && root.external_change_message == "" : ToolButton {
+                                if root.show_config_actions && root.route_dirty
+                                    && root.external_change_message == "" : ToolButton {
                                     label: root.header_compact ? "Discard routes" : "Discard route edits";
                                     accessible-text: "Discard route edits";
                                     clicked => { root.discard-route-drafts(); }
                                 }
 
-                                ToolButton {
+                                if root.show_config_actions : ToolButton {
                                     label: "Advanced";
                                     active: root.advanced;
                                     clicked => { root.toggle-advanced(); }
                                 }
 
-                                if !(root.dirty || root.can_redo) : ToolButton {
+                                // Refresh reloads the Umbriel config, not the installed
+                                // applications, so it is not offered on Default Apps.
+                                if root.show_config_actions && !(root.dirty || root.can_redo) : ToolButton {
                                     label: "Refresh";
                                     active: false;
                                     clicked => { root.refresh(); }
@@ -3267,6 +3848,120 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+
+                // ------------------------------------------------------------ default apps
+                if root.page_kind == "default_apps" : FlatScrollView {
+                    width: root.main_width;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+
+                    VerticalLayout {
+                        width: 100%;
+                        padding-top: Theme.page-padding;
+                        padding-bottom: Theme.page-padding;
+                        padding-left: root.page-gutter;
+                        padding-right: root.page-gutter;
+                        spacing: Theme.gap-panels;
+                        alignment: start;
+
+                        // Immediate-save page: the panel header carries the local Undo,
+                        // and the note states that nothing waits for a global Save.
+                        Rectangle {
+                            width: root.content-inner-width;
+                            border-radius: Theme.radius-xl;
+                            background: Theme.surface-container;
+                            border-width: Theme.stroke-thin;
+                            border-color: Theme.outline-variant;
+
+                            VerticalLayout {
+                                width: 100%;
+                                spacing: 0;
+
+                                HorizontalLayout {
+                                    width: 100%;
+                                    height: Theme.group-header-height;
+                                    padding-left: Theme.card-padding;
+                                    padding-right: Theme.card-padding;
+                                    spacing: Theme.gap-controls;
+                                    cross-axis-alignment: center;
+
+                                    Text {
+                                        text: "Default applications";
+                                        color: Theme.on-surface;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-title;
+                                        font-weight: 600;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+
+                                    // Visible but secondary: disabled until Rust reports a
+                                    // change it can undo. ToolButton refuses focus when
+                                    // disabled, so the tab order stays honest.
+                                    ToolButton {
+                                        label: "Undo last change";
+                                        accessible-text: "Undo the last default application change";
+                                        enabled: root.default_apps_undo_enabled;
+                                        clicked => { root.undo_default_apps(); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    width: 100%;
+                                    padding-left: Theme.card-padding;
+                                    padding-right: Theme.card-padding;
+                                    // Keep the row list clear of the explanatory note. At the
+                                    // 920x600 minimum this also leaves the next row fully
+                                    // below the fold instead of clipping its chooser.
+                                    padding-bottom: Theme.space-xl;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: "Changes apply immediately to files and links. Each choice is saved to the XDG mimeapps.list, and the previous file is backed up before the change.";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                    }
+                                }
+
+                                if !root.default_apps_ready : VerticalLayout {
+                                    width: 100%;
+                                    padding-left: Theme.card-padding;
+                                    padding-right: Theme.card-padding;
+                                    padding-bottom: Theme.panel-padding;
+                                    spacing: Theme.gap-stack;
+
+                                    Text {
+                                        text: "Reading installed applications…";
+                                        color: Theme.on-surface-variant;
+                                        font-family: Theme.font-family;
+                                        font-size: Theme.font-caption;
+                                    }
+                                }
+
+                                for item[index] in root.default_app_items : DefaultAppRow {
+                                    divider: index > 0;
+                                    category: item.category;
+                                    label: item.label;
+                                    current: item.current;
+                                    current_id: item.current_id;
+                                    ready: root.default_apps_ready;
+                                    has_choices: item.choices.length > 0;
+                                    focus_category: root.default_app_focus_category;
+                                    focus_tick: root.default_app_focus_tick;
+                                    focus_done => { root.default_app_focus_category = ""; }
+                                    choose => {
+                                        root.default_app_dialog_query = "";
+                                        root.default_app_return_category = item.category;
+                                        root.default_app_dialog_index = index;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3599,6 +4294,26 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // Modal chooser for one curated Default Apps category. The dialog only
+        // chooses; Rust saves the change immediately and owns the status/error line.
+        if root.default_app_dialog_open : DefaultAppsDialog {
+            label: root.default_app_items[root.default_app_dialog_safe_index].label;
+            current_id: root.default_app_items[root.default_app_dialog_safe_index].current_id;
+            choices: root.default_app_items[root.default_app_dialog_safe_index].choices;
+            ready: root.default_apps_ready;
+            query <=> root.default_app_dialog_query;
+            selected(id) => {
+                root.choose_default_app(
+                    root.default_app_items[root.default_app_dialog_safe_index].category,
+                    id
+                );
+                root.close-default-app-dialog();
+            }
+            cancel => {
+                root.close-default-app-dialog();
             }
         }
     }

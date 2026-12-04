@@ -245,6 +245,22 @@ Only the fold animates layout (`height`, `ease-in-out`).
   action uses `if`, not `visible`, so it reserves no width at the minimum window. Actions
   are Edit, Include or Exclude for an unloaded file, and Unignore for an ignored one;
   Include validates the file, Exclude records it in the ignore manifest.
+- **Default Apps page** — one `radius-xl` panel at `content-inner-width` with a
+  `group-header-height` header: title, page-local **Undo last change** `ToolButton`
+  (disabled until a save), and an immediate-save `font-caption` note. Ten flat curated
+  rows (Web browser, Mail, File manager, Terminal, Text editor, Image viewer, Video
+  player, Music player, Calendar, PDF viewer) use `row-height-md`, keep the label at
+  `config-path-width`, show the current app or `Not set`, and end in one **Choose app…**
+  `ToolButton`; a row with no installed choices becomes `row-height-sm` with the no-apps
+  caption. The `dialog` 620×520 chooser has a search field (name or app ID), a `Current`
+  badge, `row-height-md` choices, `Clear search`, `Cancel`, and loading, no-apps, and
+  no-match states. The page has no global Save, discard, or preview: a category choice
+  writes every MIME in that category, saves immediately to `mimeapps.list` with a private
+  backup, and **Undo last change** restores the last save. Search takes focus on open;
+  Tab and Backtab stay in the chooser, Escape cancels, and focus returns to the invoking
+  row. At 920×600 the title and first rows stay
+  reachable, with later rows below the fold. The dimmed page remains in the screen-reader
+  tree while the chooser is open; that modality pass is a known residual.
 - **Output rows** — when a connected output advertises modes, the `output.<name>.mode` row
   is an `EnumSelect` of `WxH@Hz` choices plus `highest_refresh` and `highest_resolution`;
   the menu and arrow keys walk the same list, and with no advertised modes the row keeps a

@@ -13,11 +13,13 @@ use toml::Value;
 
 use crate::config::{self, ConfigModel};
 use crate::dependencies;
+use crate::desktop_entries::{self, AppCategory, DesktopApp};
 use crate::discovery::{self, UnloadedRules};
 use crate::edit::{self, EditSession, SaveError};
 use crate::export;
 use crate::file_picker;
 use crate::metadata;
+use crate::mimeapps::{MimeAppsFile, MimeAppsUndo};
 use crate::routing::{self, Routing};
 use crate::schema::{OptionDef, SchemaDoc};
 use crate::theme::Palette;
@@ -25,9 +27,9 @@ use crate::toml_syntax;
 use crate::umbriel;
 use crate::watch::ConfigWatch;
 use crate::{
-    ActionArgItem, ActionItem, AppWindow, ConfigFileItem, DiagItem, DiscoveredRuleItem,
-    KeybindItem, RawFileItem, RouteItem, RowItem, RuleItem, SectionItem, SettingGroup, Theme,
-    WindowPickItem,
+    ActionArgItem, ActionItem, AppWindow, ConfigFileItem, DefaultAppChoice, DefaultAppItem,
+    DiagItem, DiscoveredRuleItem, KeybindItem, RawFileItem, RouteItem, RowItem, RuleItem,
+    SectionItem, SettingGroup, Theme, WindowPickItem,
 };
 
 #[derive(Clone)]
@@ -126,6 +128,78 @@ struct CopyOffer {
     notice: String,
 }
 
+/// Lazy Default Apps page state. Discovery runs only when the section opens, not
+/// at startup, and the page never joins the TOML pending-edit machinery.
+#[derive(Default)]
+struct DefaultAppsState {
+    file: Option<MimeAppsFile>,
+    apps: Vec<DesktopApp>,
+    undo: Option<MimeAppsUndo>,
+    ready: bool,
+    error: String,
+}
+
+struct DefaultAppCategory {
+    key: &'static str,
+    label: &'static str,
+    category: AppCategory,
+}
+
+/// Curated categories in display order. The stable key is what the UI passes back
+/// when a row chooses an application.
+const DEFAULT_APP_CATEGORIES: [DefaultAppCategory; 10] = [
+    DefaultAppCategory {
+        key: "web",
+        label: "Web browser",
+        category: AppCategory::Web,
+    },
+    DefaultAppCategory {
+        key: "mail",
+        label: "Mail",
+        category: AppCategory::Mail,
+    },
+    DefaultAppCategory {
+        key: "files",
+        label: "File manager",
+        category: AppCategory::Files,
+    },
+    DefaultAppCategory {
+        key: "terminal",
+        label: "Terminal",
+        category: AppCategory::Terminal,
+    },
+    DefaultAppCategory {
+        key: "text_editor",
+        label: "Text editor",
+        category: AppCategory::TextEditor,
+    },
+    DefaultAppCategory {
+        key: "images",
+        label: "Image viewer",
+        category: AppCategory::Images,
+    },
+    DefaultAppCategory {
+        key: "video",
+        label: "Video player",
+        category: AppCategory::Video,
+    },
+    DefaultAppCategory {
+        key: "music",
+        label: "Music player",
+        category: AppCategory::Music,
+    },
+    DefaultAppCategory {
+        key: "calendar",
+        label: "Calendar",
+        category: AppCategory::Calendar,
+    },
+    DefaultAppCategory {
+        key: "pdf",
+        label: "PDF viewer",
+        category: AppCategory::Pdf,
+    },
+];
+
 struct State {
     binary: PathBuf,
     schema: SchemaDoc,
@@ -187,6 +261,7 @@ struct State {
     status_message: String,
     error_message: String,
     config_action_status: String,
+    default_apps: DefaultAppsState,
 }
 
 struct Snapshot {
@@ -301,6 +376,9 @@ struct Snapshot {
     raw_jump_line: i32,
     active_section_offset: f32,
     active_section_height: f32,
+    default_app_items: Vec<DefaultAppItem>,
+    default_apps_ready: bool,
+    default_apps_undo_enabled: bool,
 }
 
 /// The header's pending-edit summary. Rule, keybind, and restart-required
@@ -521,6 +599,7 @@ impl App {
             },
             error_message,
             config_action_status: String::new(),
+            default_apps: DefaultAppsState::default(),
         };
         state.diagnostics = build_diagnostics(&state);
 
@@ -548,6 +627,7 @@ impl App {
         let weak = ui.as_weak();
         ui.on_select_section(move |id| {
             if let Some(ui) = weak.upgrade() {
+                let opens_default_apps = id == "default_apps";
                 {
                     let mut state = app.inner.borrow_mut();
                     state.current_section = id.to_string();
@@ -559,7 +639,11 @@ impl App {
                     state.action_composer = None;
                     state.keybind_editor = None;
                 }
-                app.render(&ui);
+                if opens_default_apps {
+                    app.load_default_apps(&ui);
+                } else {
+                    app.render(&ui);
+                }
             }
         });
 
@@ -1262,6 +1346,170 @@ impl App {
                 app.copy_config(&ui);
             }
         });
+
+        let app = self.clone();
+        let weak = ui.as_weak();
+        ui.on_choose_default_app(move |category, id| {
+            if let Some(ui) = weak.upgrade() {
+                app.choose_default_app(&ui, category.as_str(), id.as_str());
+            }
+        });
+
+        let app = self.clone();
+        let weak = ui.as_weak();
+        ui.on_undo_default_apps(move || {
+            if let Some(ui) = weak.upgrade() {
+                app.undo_default_apps(&ui);
+            }
+        });
+
+        // `--section default_apps` opens after construction; the journeys that
+        // install synthetic XDG data roots select the section through the sidebar,
+        // so discovery still runs only when the page opens.
+        if self.inner.borrow().current_section == "default_apps" {
+            self.load_default_apps(ui);
+        }
+    }
+
+    /// Load the XDG `mimeapps.list` and installed applications for the Default
+    /// Apps page. Called when the section opens, never at startup, so a test can
+    /// install synthetic XDG data roots after constructing the app.
+    fn load_default_apps(&self, ui: &AppWindow) {
+        let loaded = MimeAppsFile::load_user().map(|file| {
+            let apps = desktop_entries::installed_apps();
+            (file, apps)
+        });
+        {
+            let mut state = self.inner.borrow_mut();
+            state.default_apps.ready = true;
+            match loaded {
+                Ok((file, apps)) => {
+                    state.default_apps.file = Some(file);
+                    state.default_apps.apps = apps;
+                    state.default_apps.error.clear();
+                }
+                Err(error) => {
+                    state.default_apps.file = None;
+                    state.default_apps.apps.clear();
+                    state.default_apps.error =
+                        format!("Could not load default applications: {error}");
+                }
+            }
+        }
+        self.render(ui);
+    }
+
+    /// Set one curated category to a desktop ID and publish the list immediately.
+    /// A validation or save failure never leaves an overwrite behind.
+    fn choose_default_app(&self, ui: &AppWindow, category_key: &str, desktop_id: &str) {
+        let Some(category) = default_app_category(category_key) else {
+            self.inner.borrow_mut().default_apps.error =
+                "Unknown default application category.".to_string();
+            self.render(ui);
+            return;
+        };
+        let mut state = self.inner.borrow_mut();
+        let Some(mut file) = state.default_apps.file.take() else {
+            state.default_apps.error =
+                "Default applications are still loading; try again.".to_string();
+            state.status_message.clear();
+            drop(state);
+            self.render(ui);
+            return;
+        };
+        let app_name = state
+            .default_apps
+            .apps
+            .iter()
+            .find(|app| app.desktop_id == desktop_id)
+            .map(|app| app.name.clone())
+            .unwrap_or_else(|| desktop_id.to_string());
+
+        let mut set_error = None;
+        for mime in category.category.mime_types() {
+            if let Err(error) = file.set_default_keeping_previous(mime, desktop_id) {
+                set_error = Some(error);
+                break;
+            }
+        }
+        if let Some(error) = set_error {
+            let reload_error = file.reload().err();
+            state.default_apps.file = Some(file);
+            state.default_apps.error = format!("Could not set {}: {error}", category.label);
+            if let Some(reload_error) = reload_error {
+                state
+                    .default_apps
+                    .error
+                    .push_str(&format!(" The list could not be reloaded: {reload_error}"));
+            }
+            state.status_message.clear();
+            drop(state);
+            self.render(ui);
+            return;
+        }
+
+        match file.save() {
+            Ok(undo) => {
+                state.default_apps.undo = Some(undo);
+                state.default_apps.file = Some(file);
+                state.default_apps.error.clear();
+                state.status_message = format!("{} set to {}.", category.label, app_name);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let changed = message.to_lowercase().contains("changed");
+                let reload_error = file.reload().err();
+                state.default_apps.file = Some(file);
+                state.status_message.clear();
+                state.default_apps.error = if changed {
+                    "The mimeapps list changed on disk; reloaded it without overwriting the external edit."
+                        .to_string()
+                } else {
+                    format!("Could not save default applications: {error}")
+                };
+                if let Some(reload_error) = reload_error {
+                    state
+                        .default_apps
+                        .error
+                        .push_str(&format!(" The list could not be reloaded: {reload_error}"));
+                }
+            }
+        }
+        drop(state);
+        self.render(ui);
+    }
+
+    /// Restore the bytes from before the last Default Apps save, then reload the
+    /// page from disk. The undo handle is kept when the restore fails.
+    fn undo_default_apps(&self, ui: &AppWindow) {
+        let mut state = self.inner.borrow_mut();
+        let Some(undo) = state.default_apps.undo.take() else {
+            return;
+        };
+        match undo.restore() {
+            Ok(()) => {
+                let reload_error = state
+                    .default_apps
+                    .file
+                    .as_mut()
+                    .and_then(|file| file.reload().err());
+                state.default_apps.error.clear();
+                state.status_message = "Reverted the last default application change.".to_string();
+                if let Some(reload_error) = reload_error {
+                    state.default_apps.error = format!(
+                        "Reverted, but the mimeapps list could not be reloaded: {reload_error}"
+                    );
+                }
+            }
+            Err(error) => {
+                state.default_apps.undo = Some(undo);
+                state.default_apps.error =
+                    format!("Could not undo the last default application change: {error}");
+                state.status_message.clear();
+            }
+        }
+        drop(state);
+        self.render(ui);
     }
 
     fn reload(&self, ui: &AppWindow) {
@@ -4022,6 +4270,9 @@ impl App {
         ui.set_page_icon(SharedString::from(snapshot.page_icon));
         ui.set_page_title(SharedString::from(snapshot.title));
         ui.set_page_subtitle(SharedString::from(snapshot.subtitle));
+        ui.set_default_app_items(ModelRc::new(VecModel::from(snapshot.default_app_items)));
+        ui.set_default_apps_ready(snapshot.default_apps_ready);
+        ui.set_default_apps_undo_enabled(snapshot.default_apps_undo_enabled);
         ui.set_status_left(SharedString::from(snapshot.status_left));
         ui.set_version_line(SharedString::from(snapshot.version_line));
         ui.set_app_version(SharedString::from(snapshot.app_version));
@@ -4143,6 +4394,7 @@ impl App {
                 "raw" => "raw",
                 "routing" => "routing",
                 "about" => "about",
+                "default_apps" => "default_apps",
                 _ => "settings",
             }
         };
@@ -4157,6 +4409,18 @@ impl App {
             } else {
                 state.current_section.clone()
             }
+        };
+        let default_app_items = if page_kind == "default_apps" {
+            build_default_app_items(&state.default_apps)
+        } else {
+            Vec::new()
+        };
+        let default_apps_ready = state.default_apps.ready;
+        let default_apps_undo_enabled = state.default_apps.undo.is_some();
+        let error_message = if page_kind == "default_apps" && !state.default_apps.error.is_empty() {
+            state.default_apps.error.clone()
+        } else {
+            state.error_message.clone()
         };
 
         let rules_visible = !searching && config::is_rule_kind(&state.current_section);
@@ -4406,6 +4670,7 @@ impl App {
                 "diagnostics" => "Diagnostics".to_string(),
                 "raw" => "Raw TOML".to_string(),
                 "routing" => "File Routing".to_string(),
+                "default_apps" => "Default Apps".to_string(),
                 _ => metadata::section_label(&state.current_section),
             }
         };
@@ -4439,6 +4704,10 @@ impl App {
                         .to_string()
                 }
                 "about" => "Version, license, and credits.".to_string(),
+                "default_apps" => {
+                    "Choose the application that opens each kind of file or link; changes save immediately."
+                        .to_string()
+                }
                 _ if rules_visible => format!(
                     "{} rule{} · {} fields · save to write",
                     rules.len(),
@@ -4587,7 +4856,7 @@ impl App {
             can_undo,
             can_redo,
             restart_needed,
-            error_message: state.error_message.clone(),
+            error_message,
             config_action_status: state.config_action_status.clone(),
             external_change_message: state.external_changes.first().map_or_else(
                 String::new,
@@ -4702,8 +4971,80 @@ impl App {
             raw_jump_line,
             active_section_offset,
             active_section_height,
+            default_app_items,
+            default_apps_ready,
+            default_apps_undo_enabled,
         }
     }
+}
+
+fn default_app_category(key: &str) -> Option<&'static DefaultAppCategory> {
+    DEFAULT_APP_CATEGORIES
+        .iter()
+        .find(|category| category.key == key)
+}
+
+/// Build the ten curated rows. Installed choices are deduplicated by desktop ID
+/// and sorted by display name; the current default falls back to the raw first
+/// stored token when its application is not installed.
+fn build_default_app_items(state: &DefaultAppsState) -> Vec<DefaultAppItem> {
+    let Some(file) = state.file.as_ref() else {
+        return Vec::new();
+    };
+    let list = file.list();
+    DEFAULT_APP_CATEGORIES
+        .iter()
+        .map(|category| {
+            let mut choices: Vec<&DesktopApp> = if category.category == AppCategory::Terminal {
+                desktop_entries::terminal_apps(&state.apps)
+            } else {
+                category
+                    .category
+                    .mime_types()
+                    .iter()
+                    .flat_map(|mime| desktop_entries::apps_for_mime(&state.apps, mime))
+                    .collect()
+            };
+            let mut seen = HashSet::new();
+            choices.retain(|app| seen.insert(app.desktop_id.as_str()));
+            choices.sort_by(|left, right| {
+                left.name
+                    .to_lowercase()
+                    .cmp(&right.name.to_lowercase())
+                    .then_with(|| left.desktop_id.cmp(&right.desktop_id))
+            });
+            let (current, current_id) = if let Some(app) =
+                desktop_entries::current_default(&state.apps, list, category.category)
+            {
+                (app.name.clone(), app.desktop_id.clone())
+            } else if let Some(raw) = category
+                .category
+                .mime_types()
+                .first()
+                .and_then(|mime| list.default_for(mime))
+            {
+                (raw.to_string(), raw.to_string())
+            } else {
+                ("Not set".to_string(), String::new())
+            };
+            DefaultAppItem {
+                category: SharedString::from(category.key),
+                label: SharedString::from(category.label),
+                current: SharedString::from(current),
+                current_id: SharedString::from(current_id),
+                empty: choices.is_empty(),
+                choices: ModelRc::new(VecModel::from(
+                    choices
+                        .into_iter()
+                        .map(|app| DefaultAppChoice {
+                            id: SharedString::from(app.desktop_id.as_str()),
+                            name: SharedString::from(app.name.as_str()),
+                        })
+                        .collect::<Vec<_>>(),
+                )),
+            }
+        })
+        .collect()
 }
 
 fn section_visible_count(state: &State, id: &str) -> usize {
@@ -4745,7 +5086,7 @@ fn section_available(state: &State, id: &str) -> bool {
 
 fn section_is_visible(state: &State, id: &str) -> bool {
     match id {
-        "dashboard" | "diagnostics" | "about" => true,
+        "dashboard" | "diagnostics" | "about" | "default_apps" => true,
         "raw" => state.show_advanced,
         "routing" => state.editing_enabled,
         "security_context_rule" if !state.show_advanced => false,
@@ -4871,6 +5212,8 @@ fn build_sections(state: &State, searching: bool) -> Vec<SectionItem> {
             section_visible_count(state, id) as i32,
         );
     }
+
+    push("default_apps", metadata::section_label("default_apps"), 0);
 
     push(
         "diagnostics",
@@ -9101,6 +9444,7 @@ mod tests {
             status_message: String::new(),
             error_message: String::new(),
             config_action_status: String::new(),
+            default_apps: super::DefaultAppsState::default(),
         }
     }
 
