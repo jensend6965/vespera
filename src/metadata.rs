@@ -1035,6 +1035,7 @@ mod tests {
             "screencast",
             "include",
             "drm",
+            "default_apps",
             "diagnostics",
         ] {
             assert_eq!(section_group(id), "System");

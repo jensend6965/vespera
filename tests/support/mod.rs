@@ -9,6 +9,7 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+use slint::ComponentHandle;
 use slint::platform::PointerEventButton;
 use vespera::AppWindow;
 use vespera::app::App;
@@ -734,6 +735,11 @@ impl TestApp {
         let app = App::new(config_arg, Some(fake), None, None, false);
         let ui = AppWindow::new().unwrap();
         app.attach(&ui);
+        // Start at the documented minimum. The testing backend's 800x600
+        // fallback is narrower than Theme.window-min-width, which no user can
+        // produce.
+        ui.window().set_size(slint::PhysicalSize::new(920, 600));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
         attach_update_wiring(&ui);
 
         TestApp {
@@ -939,6 +945,9 @@ impl TestApp {
         );
         let ui = AppWindow::new().unwrap();
         app.attach(&ui);
+        // Start at the documented minimum; see `new_discovered`.
+        ui.window().set_size(slint::PhysicalSize::new(920, 600));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
         attach_update_wiring(&ui);
 
         TestApp {
@@ -994,6 +1003,17 @@ impl TestApp {
     pub fn click_sidebar(&self, label: &str) {
         self.find_sidebar(label)
             .mock_single_click(PointerEventButton::Left);
+    }
+
+    /// Shows a page through the same `select-section` callback a `SidebarItem`
+    /// click invokes. A row clipped by the sidebar scroll viewport cannot be
+    /// clicked: the testing backend materializes only a sliver of a row whose
+    /// center lies below the viewport, and `mock_single_click` targets the
+    /// element center, so the click never lands. Journeys that only need the
+    /// page use this; journeys that exercise pointer behaviour still click.
+    pub fn show_section(&self, id: &str) {
+        self.ui.invoke_select_section(id.into());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(250));
     }
 
     pub fn find_switch(&self, label: &str) -> ElementHandle {

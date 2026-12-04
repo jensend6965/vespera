@@ -7,6 +7,7 @@ mod edit;
 mod export;
 mod file_picker;
 pub use file_picker::open_uri;
+mod ini;
 pub mod instance;
 mod metadata;
 pub mod mimeapps;

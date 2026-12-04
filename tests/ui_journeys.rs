@@ -276,11 +276,20 @@ fn detail_badge_count(app: &TestApp, label: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Sets an explicit window size. The testing backend's default is not the
-/// component's laid-out size, so geometry journeys must always step through a
-/// real size change before measuring.
+/// Sets an explicit window size. Geometry journeys always step through a real
+/// size change before measuring, so a panel that only mis-sizes after a resize
+/// is still caught. The intermediate size is the documented minimum, except
+/// when the target is 920x600: then the nudge uses 1000x640 so the final
+/// `set_size` is still a change instead of a repeat of the construction size.
 fn set_window_size(app: &TestApp, width: u32, height: u32) {
-    app.ui.window().set_size(slint::PhysicalSize::new(800, 600));
+    let (nudge_width, nudge_height) = if (width, height) == (920, 600) {
+        (1000, 640)
+    } else {
+        (920, 600)
+    };
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(nudge_width, nudge_height));
     settle(100);
     app.ui
         .window()
@@ -1478,7 +1487,7 @@ fn external_change_preserves_raw_draft_until_explicit_discard() {
     let app = TestApp::new("watch-raw", "[appearance]\ncorner_radius = 8\n", SCHEMA);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     app.find_editor("Raw TOML")
         .set_accessible_value("[appearance]\ncorner_radius = 12\n");
     assert!(app.ui.get_raw_dirty());
@@ -1598,7 +1607,7 @@ fn refresh_drops_a_raw_file_selection_that_is_no_longer_included() {
         .invoke_accessible_default_action();
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     app.find_button("appearance.toml")
         .invoke_accessible_default_action();
     assert!(app.ui.get_raw_content().contains("corner_radius = 12"));
@@ -3120,7 +3129,7 @@ fn file_route_controls_disable_for_a_dirty_raw_buffer() {
     set_window_size(&app, 920, 600);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(250);
     app.find_editor("Raw TOML")
         .set_accessible_value("[appearance]\nrounded_corners = true\n");
@@ -3156,7 +3165,7 @@ fn file_route_controls_disable_for_a_dirty_raw_buffer() {
     );
     assert!(!app.ui.get_route_dirty());
 
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(250);
     app.find_button("Revert buffer to the file on disk")
         .invoke_accessible_default_action();
@@ -3194,7 +3203,7 @@ fn route_and_raw_drafts_show_the_combined_hint() {
     app.find_button("Advanced")
         .invoke_accessible_default_action();
     settle(200);
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(250);
     app.find_editor("Raw TOML")
         .set_accessible_value("[appearance]\nrounded_corners = true\n");
@@ -3210,7 +3219,7 @@ fn route_and_raw_drafts_show_the_combined_hint() {
     assert_route_controls(&app, false);
     assert_route_hint(&app, ROUTE_HINT_ROUTE_RAW);
 
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(250);
     app.find_button("Revert buffer to the file on disk")
         .invoke_accessible_default_action();
@@ -5547,7 +5556,7 @@ fn keybinds_and_rules_panels_stay_inside_the_centered_column() {
         raw.find_button("Advanced")
             .invoke_accessible_default_action();
         settle(200);
-        raw.click_sidebar("Raw TOML");
+        raw.show_section("raw");
         settle(300);
         assert_panel_width(
             &raw,
@@ -9734,7 +9743,7 @@ fn raw_editor_active_line_follows_typing() {
     set_window_size(&app, 920, 600);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(300);
     assert_eq!(app.ui.get_raw_active_line(), 0);
 
@@ -9865,7 +9874,7 @@ fn raw_editor_writes_exact_text() {
     );
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     assert_eq!(app.ui.get_page_title().as_str(), "Raw TOML");
 
     let editor = app.find_editor("Raw TOML");
@@ -9897,7 +9906,7 @@ fn raw_editor_gutter_numbers_follow_the_content() {
     let app = TestApp::with_files("raw-gutter", MAIN, SCHEMA, &[("extra.toml", EXTRA)]);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(300);
 
     // The main file ends with a newline, so the trailing empty line counts.
@@ -10071,7 +10080,7 @@ fn raw_editor_panel_fits_the_page_column_at_the_minimum_window() {
     set_window_size(&app, 920, 600);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(300);
 
     let panel = ElementHandle::find_by_element_id(&app.ui, "AppWindow::raw_editor_panel")
@@ -10228,7 +10237,7 @@ fn raw_editor_highlight_tokens_follow_typing_and_file_switch() {
     let app = TestApp::with_files("raw-token-typing", MAIN, SCHEMA, &[("extra.toml", EXTRA)]);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(300);
 
     let model = raw_token_model(&app);
@@ -10596,7 +10605,7 @@ fn raw_editor_save_with_highlight_writes_exact_text() {
     );
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     settle(300);
 
     let editor = app.find_editor("Raw TOML");
@@ -15262,7 +15271,7 @@ fn close_is_refused_while_raw_toml_is_unsaved() {
     let app = TestApp::new("close-raw", "[appearance]\ncorner_radius = 8\n", SCHEMA);
     app.find_button("Advanced")
         .invoke_accessible_default_action();
-    app.click_sidebar("Raw TOML");
+    app.show_section("raw");
     app.find_editor("Raw TOML")
         .set_accessible_value("[appearance]\ncorner_radius = 12\n");
     assert!(app.ui.get_raw_dirty());
@@ -21152,6 +21161,56 @@ fn default_apps_choosing_an_app_saves_immediately_and_preserves_comments() {
         file_mode(backups[0].parent().unwrap()),
         0o700,
         "the backup directory must be private"
+    );
+}
+
+#[test]
+fn default_apps_rechoosing_the_current_default_reports_no_change_and_keeps_undo_disabled() {
+    let app = default_apps_app("default-apps-unchanged");
+    let apps = SyntheticApps::install(&app);
+    apps.add(
+        "evince.desktop",
+        "Evince",
+        &["application/pdf"],
+        &["Office", "Viewer"],
+    );
+    seed_default_apps_list(&app, DEFAULT_APPS_LIST);
+    let original = std::fs::read(default_apps_list_path(&app)).unwrap();
+    open_default_apps(&app);
+    assert!(
+        !app.ui.get_default_apps_undo_enabled(),
+        "a freshly opened page has nothing to undo"
+    );
+
+    app.find_button("Choose default PDF viewer")
+        .invoke_accessible_default_action();
+    settle(300);
+    choose_default_app(&app, "Evince");
+
+    assert!(
+        default_apps_reports(&app, "PDF viewer is already set to Evince"),
+        "re-choosing the current default must say nothing changed: status {:?}, error {:?}",
+        app.ui.get_status_left(),
+        app.ui.get_error_message()
+    );
+    assert!(
+        !default_apps_reports(&app, "PDF viewer set to Evince"),
+        "the page must not claim the unchanged choice was a change: status {:?}",
+        app.ui.get_status_left()
+    );
+    assert!(
+        !app.ui.get_default_apps_undo_enabled(),
+        "an unchanged choice must not enable Undo last change"
+    );
+    assert_eq!(
+        std::fs::read(default_apps_list_path(&app)).unwrap(),
+        original,
+        "an unchanged choice must not rewrite the list"
+    );
+    assert!(
+        backup_files(&app).is_empty(),
+        "an unchanged choice must not write a backup: {:?}",
+        backup_files(&app)
     );
 }
 

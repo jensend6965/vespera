@@ -1450,14 +1450,21 @@ impl App {
 
         match file.save() {
             Ok(undo) => {
-                state.default_apps.undo = Some(undo);
                 state.default_apps.file = Some(file);
                 state.default_apps.error.clear();
-                state.status_message = format!("{} set to {}.", category.label, app_name);
+                if undo.is_unchanged() {
+                    // Nothing reached disk, so no undo handle is installed and the
+                    // page must not claim a change; an earlier handle still reverts
+                    // the last real change.
+                    state.status_message =
+                        format!("{} is already set to {}.", category.label, app_name);
+                } else {
+                    state.default_apps.undo = Some(undo);
+                    state.status_message = format!("{} set to {}.", category.label, app_name);
+                }
             }
             Err(error) => {
-                let message = error.to_string();
-                let changed = message.to_lowercase().contains("changed");
+                let changed = crate::ini::is_stale_error(&error);
                 let reload_error = file.reload().err();
                 state.default_apps.file = Some(file);
                 state.status_message.clear();
@@ -13292,5 +13299,45 @@ name = ""
             normalize_chord(&chord, "Super"),
             normalize_chord("Ctrl+Shift+WheelDown", "Super")
         );
+    }
+
+    #[test]
+    fn build_sections_agrees_with_section_group_for_every_section() {
+        let state = keybind_state("[general]\n");
+        let sections = super::build_sections(&state, false);
+
+        // Walk the emitted list, tracking the header in effect. Every row must be filed
+        // under the group `metadata::section_group` reports for it, so a row that quietly
+        // joins another group (as Raw TOML joining System once did) fails here.
+        let mut current_group: Option<&str> = None;
+        let mut filed: Vec<(&str, &str)> = Vec::new();
+        for section in &sections {
+            if section.show_header {
+                current_group = Some(section.label.as_str());
+                continue;
+            }
+            let id = section.id.as_str();
+            let expected = crate::metadata::section_group(id);
+            let actual = current_group.unwrap_or_else(|| {
+                panic!("section {id} was emitted under no group header");
+            });
+            assert_eq!(
+                actual, expected,
+                "section {id} is filed under {actual} in the sidebar, but \
+                 metadata::section_group reports {expected}; keep build_sections in step \
+                 with the section metadata",
+            );
+            filed.push((id, actual));
+        }
+
+        let group_of = |id: &str| {
+            filed
+                .iter()
+                .find(|(section, _)| *section == id)
+                .map(|(_, group)| *group)
+                .unwrap_or_else(|| panic!("missing section {id}"))
+        };
+        assert_eq!(group_of("default_apps"), "System");
+        assert_eq!(group_of("raw"), "Advanced");
     }
 }

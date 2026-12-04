@@ -9,102 +9,39 @@
 //! symlinked target while keeping the link.
 
 use std::collections::HashSet;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::edit::{atomic_replace_bytes, backup_root_result, write_private_file};
-
-const DEFAULT_MODE: u32 = 0o644;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Eol {
-    Lf,
-    CrLf,
-    None,
-}
-
-impl Eol {
-    fn bytes(self) -> &'static [u8] {
-        match self {
-            Self::Lf => b"\n",
-            Self::CrLf => b"\r\n",
-            Self::None => b"",
-        }
-    }
-}
-
-struct Line {
-    content: Vec<u8>,
-    eol: Eol,
-}
-
-impl Line {
-    fn is_blank(&self) -> bool {
-        self.content.iter().all(|byte| byte.is_ascii_whitespace())
-    }
-}
+use crate::ini::{
+    IniDocument, SaveRecord, entry_parts, group_name, insertion_index, inspect_target,
+    save_document, value_tokens,
+};
 
 /// A parsed `mimeapps.list` that preserves its source bytes.
 pub struct MimeAppsList {
-    lines: Vec<Line>,
-    bom: bool,
-    invalid_utf8: bool,
+    doc: IniDocument,
 }
 
 impl MimeAppsList {
     /// Parse without validation: every byte is kept so `render` is
     /// byte-identical. BOM and non-UTF-8 inputs are recorded and refuse writes.
     pub fn parse(bytes: &[u8]) -> Self {
-        let mut lines = Vec::new();
-        let mut start = 0;
-        for (index, byte) in bytes.iter().enumerate() {
-            if *byte != b'\n' {
-                continue;
-            }
-            let mut end = index;
-            let eol = if end > start && bytes[end - 1] == b'\r' {
-                end -= 1;
-                Eol::CrLf
-            } else {
-                Eol::Lf
-            };
-            lines.push(Line {
-                content: bytes[start..end].to_vec(),
-                eol,
-            });
-            start = index + 1;
-        }
-        if start < bytes.len() {
-            lines.push(Line {
-                content: bytes[start..].to_vec(),
-                eol: Eol::None,
-            });
-        }
         Self {
-            lines,
-            bom: bytes.starts_with(b"\xef\xbb\xbf"),
-            invalid_utf8: std::str::from_utf8(bytes).is_err(),
+            doc: IniDocument::parse(bytes),
         }
     }
 
     pub fn render(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for line in &self.lines {
-            out.extend_from_slice(&line.content);
-            out.extend_from_slice(line.eol.bytes());
-        }
-        out
+        self.doc.render()
     }
 
     pub fn default_for(&self, mime: &str) -> Option<&str> {
         self.default_tokens(mime).next()
     }
 
-    /// Every fallback token for `mime`, in order, with any inline comment
-    /// removed. Empty tokens are skipped.
+    /// Every fallback token for `mime`, in order. GKeyFile has no inline
+    /// comments, so a `#` is part of the token. Empty tokens are skipped.
     pub fn default_tokens(&self, mime: &str) -> impl Iterator<Item = &str> + '_ {
         self.default_value(mime)
             .map(value_tokens)
@@ -113,8 +50,8 @@ impl MimeAppsList {
     }
 
     fn default_value(&self, mime: &str) -> Option<&str> {
-        let (start, end) = self.group_range("Default Applications")?;
-        for line in &self.lines[start + 1..end] {
+        let (start, end) = self.doc.group_range("Default Applications")?;
+        for line in &self.doc.lines[start + 1..end] {
             let Some((key, value, _)) = entry_parts(&line.content) else {
                 continue;
             };
@@ -129,9 +66,9 @@ impl MimeAppsList {
         validate_mime(mime)?;
         validate_desktop_id(desktop_id)?;
         self.validate_writable()?;
-        if let Some((start, end)) = self.group_range("Default Applications") {
+        if let Some((start, end)) = self.doc.group_range("Default Applications") {
             let mut updated = false;
-            for line in &mut self.lines[start + 1..end] {
+            for line in &mut self.doc.lines[start + 1..end] {
                 let Some((key, _, _)) = entry_parts(&line.content) else {
                     continue;
                 };
@@ -143,25 +80,27 @@ impl MimeAppsList {
                 break;
             }
             if !updated {
-                let index = insertion_index(&self.lines, start, end);
-                self.insert_entry(index, format!("{mime}={desktop_id}"), start);
+                let index = insertion_index(&self.doc.lines, start, end);
+                self.doc
+                    .insert_entry(index, format!("{mime}={desktop_id}"), start);
             }
         } else {
-            self.append_group("Default Applications", &format!("{mime}={desktop_id}"));
+            self.doc
+                .append_group("Default Applications", &format!("{mime}={desktop_id}"));
         }
         self.remove_removed_association(mime, desktop_id);
         Ok(())
     }
 
     /// Append `desktop_id` as a fallback to an existing default line, keeping
-    /// the leading whitespace, inline comment, and trailing-semicolon style.
+    /// the leading whitespace and trailing-semicolon style.
     fn append_default_fallback(&mut self, mime: &str, desktop_id: &str) -> Result<()> {
         validate_mime(mime)?;
         validate_desktop_id(desktop_id)?;
-        let Some((start, end)) = self.group_range("Default Applications") else {
+        let Some((start, end)) = self.doc.group_range("Default Applications") else {
             return Ok(());
         };
-        for line in &mut self.lines[start + 1..end] {
+        for line in &mut self.doc.lines[start + 1..end] {
             let Some((key, _, _)) = entry_parts(&line.content) else {
                 continue;
             };
@@ -177,7 +116,7 @@ impl MimeAppsList {
             let after = &text[eq + 1..];
             let leading_len = after.len() - after.trim_start().len();
             let leading = &after[..leading_len];
-            let (body, comment) = split_inline_comment(&after[leading_len..]);
+            let body = &after[leading_len..];
             let core = body.trim_end();
             let gap = &body[core.len()..];
             if value_tokens(core).contains(&desktop_id) {
@@ -190,7 +129,7 @@ impl MimeAppsList {
             } else {
                 format!("{core};{desktop_id}")
             };
-            line.content = format!("{}{leading}{value}{gap}{comment}", &text[..=eq]).into_bytes();
+            line.content = format!("{}{leading}{value}{gap}", &text[..=eq]).into_bytes();
             return Ok(());
         }
         Ok(())
@@ -199,10 +138,10 @@ impl MimeAppsList {
     /// Refuse a write that could lose data: a BOM, non-UTF-8 bytes, or an
     /// ambiguous duplicate group, key, or removed association.
     fn validate_writable(&self) -> Result<()> {
-        if self.bom {
+        if self.doc.bom {
             bail!("Refusing to write a mimeapps list that starts with a byte order mark (BOM).");
         }
-        if self.invalid_utf8 {
+        if self.doc.invalid_utf8 {
             bail!("Refusing to write a mimeapps list that is not valid UTF-8.");
         }
         let mut default_groups = 0;
@@ -210,7 +149,7 @@ impl MimeAppsList {
         let mut default_keys = HashSet::new();
         let mut removed_keys = HashSet::new();
         let mut group: Option<String> = None;
-        for line in &self.lines {
+        for line in &self.doc.lines {
             if let Some(name) = group_name(&line.content) {
                 if name == "Default Applications" {
                     default_groups += 1;
@@ -253,28 +192,11 @@ impl MimeAppsList {
         Ok(())
     }
 
-    /// The header index of `name` and the exclusive index where its body ends.
-    fn group_range(&self, name: &str) -> Option<(usize, usize)> {
-        let mut header = None;
-        for (index, line) in self.lines.iter().enumerate() {
-            let Some(group) = group_name(&line.content) else {
-                continue;
-            };
-            if let Some(start) = header {
-                return Some((start, index));
-            }
-            if group == name {
-                header = Some(index);
-            }
-        }
-        header.map(|start| (start, self.lines.len()))
-    }
-
     fn remove_removed_association(&mut self, mime: &str, desktop_id: &str) {
-        let Some((start, end)) = self.group_range("Removed Associations") else {
+        let Some((start, end)) = self.doc.group_range("Removed Associations") else {
             return;
         };
-        for line in &mut self.lines[start + 1..end] {
+        for line in &mut self.doc.lines[start + 1..end] {
             let Some((key, _, eq)) = entry_parts(&line.content) else {
                 continue;
             };
@@ -284,128 +206,13 @@ impl MimeAppsList {
             let Ok(text) = std::str::from_utf8(&line.content) else {
                 return;
             };
-            let (body, comment) = split_inline_comment(&text[eq + 1..]);
-            let Some(value) = remove_token(body, desktop_id) else {
+            let Some(value) = remove_token(&text[eq + 1..], desktop_id) else {
                 return;
             };
-            line.content = format!("{}{value}{comment}", &text[..=eq]).into_bytes();
+            line.content = format!("{}{value}", &text[..=eq]).into_bytes();
             return;
         }
     }
-
-    fn insert_entry(&mut self, index: usize, content: String, group_start: usize) {
-        let eol = self.detected_eol(group_start);
-        self.insert_line(index, content.into_bytes(), eol);
-    }
-
-    fn append_group(&mut self, name: &str, entry: &str) {
-        let eol = self
-            .lines
-            .iter()
-            .map(|line| line.eol)
-            .find(|eol| *eol != Eol::None)
-            .unwrap_or(Eol::Lf);
-        let final_newline = self.file_has_final_newline();
-        if let Some(last) = self.lines.last_mut()
-            && last.eol == Eol::None
-        {
-            last.eol = eol;
-        }
-        if !self.lines.is_empty() && !self.lines.last().is_some_and(Line::is_blank) {
-            self.lines.push(Line {
-                content: Vec::new(),
-                eol,
-            });
-        }
-        self.lines.push(Line {
-            content: format!("[{name}]").into_bytes(),
-            eol,
-        });
-        self.lines.push(Line {
-            content: entry.as_bytes().to_vec(),
-            eol: if final_newline { eol } else { Eol::None },
-        });
-    }
-
-    fn detected_eol(&self, anchor: usize) -> Eol {
-        if let Some(line) = self.lines.get(anchor)
-            && line.eol != Eol::None
-        {
-            return line.eol;
-        }
-        self.lines
-            .iter()
-            .map(|line| line.eol)
-            .find(|eol| *eol != Eol::None)
-            .unwrap_or(Eol::Lf)
-    }
-
-    fn file_has_final_newline(&self) -> bool {
-        self.lines.last().is_none_or(|line| line.eol != Eol::None)
-    }
-
-    fn insert_line(&mut self, index: usize, content: Vec<u8>, eol: Eol) {
-        let final_newline = self.file_has_final_newline();
-        if index > 0 {
-            let previous = &mut self.lines[index - 1];
-            if previous.eol == Eol::None {
-                previous.eol = eol;
-            }
-        }
-        let new_eol = if index == self.lines.len() && !final_newline {
-            Eol::None
-        } else {
-            eol
-        };
-        self.lines.insert(
-            index,
-            Line {
-                content,
-                eol: new_eol,
-            },
-        );
-    }
-}
-
-/// `[Group]` lines only; comments and entries return `None`.
-fn group_name(content: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(content).ok()?.trim();
-    let inner = text.strip_prefix('[')?.strip_suffix(']')?;
-    Some(inner.to_string())
-}
-
-/// The trimmed key, the raw value, and the byte index of `=` for an entry line.
-fn entry_parts(content: &[u8]) -> Option<(&str, &str, usize)> {
-    let text = std::str::from_utf8(content).ok()?;
-    let trimmed = text.trim_start();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-        return None;
-    }
-    let eq = text.find('=')?;
-    Some((text[..eq].trim(), &text[eq + 1..], eq))
-}
-
-/// Split a value at an inline `#` comment. A `#` only starts a comment at the
-/// beginning of the value or after whitespace, so it can still appear inside a
-/// token.
-fn split_inline_comment(value: &str) -> (&str, &str) {
-    let bytes = value.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'#' && (index == 0 || bytes[index - 1].is_ascii_whitespace()) {
-            return (&value[..index], &value[index..]);
-        }
-    }
-    (value, "")
-}
-
-/// The non-empty semicolon-separated tokens of a value, comment removed.
-fn value_tokens(value: &str) -> Vec<&str> {
-    split_inline_comment(value)
-        .0
-        .split(';')
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .collect()
 }
 
 fn validate_mime(mime: &str) -> Result<()> {
@@ -467,8 +274,8 @@ fn validate_desktop_id(desktop_id: &str) -> Result<()> {
 }
 
 /// Move `desktop_id` to the front of an entry's value, keeping fallback IDs,
-/// the surrounding whitespace, an inline comment, and the presence or absence
-/// of a trailing semicolon.
+/// the surrounding whitespace, and the presence or absence of a trailing
+/// semicolon.
 fn rewrite_value(content: &[u8], desktop_id: &str) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(content) else {
         return content.to_vec();
@@ -480,7 +287,7 @@ fn rewrite_value(content: &[u8], desktop_id: &str) -> Vec<u8> {
     let after = &text[eq + 1..];
     let leading_len = after.len() - after.trim_start().len();
     let leading = &after[..leading_len];
-    let (body, comment) = split_inline_comment(&after[leading_len..]);
+    let body = &after[leading_len..];
     let core = body.trim_end();
     let gap = &body[core.len()..];
     let semicolon = core.ends_with(';');
@@ -496,7 +303,7 @@ fn rewrite_value(content: &[u8], desktop_id: &str) -> Vec<u8> {
     if semicolon {
         value.push(';');
     }
-    format!("{prefix}{leading}{value}{gap}{comment}").into_bytes()
+    format!("{prefix}{leading}{value}{gap}").into_bytes()
 }
 
 /// Remove `desktop_id` from a semicolon-separated list. Returns `None` when the
@@ -542,14 +349,6 @@ fn push_token(value: &str, start: usize, end: usize, tokens: &mut Vec<(usize, us
     {
         tokens.push((start + offset, start + offset + token.len()));
     }
-}
-
-fn insertion_index(lines: &[Line], start: usize, end: usize) -> usize {
-    let mut index = end;
-    while index > start + 1 && lines[index - 1].is_blank() {
-        index -= 1;
-    }
-    index
 }
 
 /// A `mimeapps.list` file with its resolved target and last-known bytes.
@@ -636,65 +435,28 @@ impl MimeAppsFile {
 
     pub fn save(&mut self) -> Result<MimeAppsUndo> {
         self.list.validate_writable()?;
-        let (target, current, stored_mode) = inspect_target(&self.path)?;
-        if current != self.published {
-            bail!(
-                "{} changed on disk since Vespera loaded it; reload before saving.",
-                self.path.display()
-            );
-        }
-        let existed = current.is_some();
-        let (mode, previous) = match current {
-            Some(bytes) => {
-                let metadata = fs::metadata(&target)
-                    .with_context(|| format!("Could not inspect {}", target.display()))?;
-                let mode = metadata.permissions().mode() & 0o777;
-                if mode & 0o222 == 0 {
-                    bail!("{} is read-only.", target.display());
-                }
-                // Catch permissions the mode bits cannot see without truncating.
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(&target)
-                    .with_context(|| format!("{} is not writable.", target.display()))?;
-                (mode, bytes)
-            }
-            None => (stored_mode, Vec::new()),
-        };
         let rendered = self.list.render();
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Could not create {}", parent.display()))?;
-        }
-        if existed {
-            let backup = backup_root_result()?;
-            write_private_file(&backup.join(backup_name(&target)), &previous)?;
-        }
-        atomic_replace_bytes(&target, &rendered, Some(mode))?;
-        self.published = Some(rendered.clone());
-        self.mode = mode;
-        Ok(MimeAppsUndo {
-            target,
-            previous,
-            saved: rendered,
-            mode,
-            created: !existed,
-        })
+        let record = save_document(&self.path, &self.published, self.mode, &rendered)?;
+        self.published = Some(rendered);
+        self.mode = record.mode();
+        Ok(MimeAppsUndo { record })
     }
 }
 
 /// One successful save, enough to undo it without re-reading the old value.
 pub struct MimeAppsUndo {
-    target: PathBuf,
-    previous: Vec<u8>,
-    saved: Vec<u8>,
-    mode: u32,
-    created: bool,
+    record: SaveRecord,
 }
 
 impl MimeAppsUndo {
     pub fn previous_bytes(&self) -> &[u8] {
-        &self.previous
+        self.record.previous_bytes()
+    }
+
+    /// Whether the save matched the published bytes, wrote no file, and left no
+    /// change to report.
+    pub fn is_unchanged(&self) -> bool {
+        self.record.is_unchanged()
     }
 
     /// Undo the save. After this succeeds, call [`MimeAppsFile::reload`] before
@@ -702,57 +464,7 @@ impl MimeAppsUndo {
     /// save would be refused as changed. The page must reload, never save a
     /// stale object.
     pub fn restore(&self) -> Result<()> {
-        let metadata = match fs::metadata(&self.target) {
-            Ok(metadata) => Some(metadata),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Could not inspect {}", self.target.display()));
-            }
-        };
-        if let Some(metadata) = &metadata
-            && !metadata.file_type().is_file()
-        {
-            bail!("{} is not a regular file.", self.target.display());
-        }
-        let current = match &metadata {
-            Some(_) => Some(
-                fs::read(&self.target)
-                    .with_context(|| format!("Could not read {}", self.target.display()))?,
-            ),
-            None => None,
-        };
-        if current.as_deref() != Some(self.saved.as_slice()) {
-            bail!(
-                "{} changed on disk since Vespera saved it; reload before undoing.",
-                self.target.display()
-            );
-        }
-        if let Some(metadata) = &metadata {
-            let mode = metadata.permissions().mode() & 0o777;
-            if mode & 0o222 == 0 {
-                bail!(
-                    "{} is read-only; undo cannot replace it.",
-                    self.target.display()
-                );
-            }
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&self.target)
-                .with_context(|| format!("{} is not writable.", self.target.display()))?;
-        }
-        let backup = backup_root_result()?;
-        write_private_file(&backup.join(backup_name(&self.target)), &self.saved)?;
-        if self.created {
-            match fs::remove_file(&self.target) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error)
-                    .with_context(|| format!("Could not remove {}", self.target.display())),
-            }
-        } else {
-            atomic_replace_bytes(&self.target, &self.previous, Some(self.mode))
-        }
+        self.record.restore()
     }
 }
 
@@ -787,103 +499,11 @@ fn desktop_candidate(config_home: &Path) -> Option<PathBuf> {
     (candidate.parent() == Some(config_home)).then_some(candidate)
 }
 
-struct ResolvedTarget {
-    path: PathBuf,
-    via_symlink: bool,
-}
-
-/// Follow every symlink so the write replaces the real file, not the link.
-fn resolve_target(path: &Path) -> Result<ResolvedTarget> {
-    let mut current = path.to_path_buf();
-    let mut visited = HashSet::new();
-    let mut via_symlink = false;
-    for _ in 0..40 {
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                via_symlink = true;
-                if !visited.insert(current.clone()) {
-                    bail!(
-                        "Could not resolve {} because it has a symbolic link loop.",
-                        path.display()
-                    );
-                }
-                let link = fs::read_link(&current)
-                    .with_context(|| format!("Could not read {}", current.display()))?;
-                current = if link.is_absolute() {
-                    link
-                } else {
-                    current
-                        .parent()
-                        .unwrap_or_else(|| Path::new("."))
-                        .join(link)
-                };
-            }
-            Ok(_) => {
-                return Ok(ResolvedTarget {
-                    path: current,
-                    via_symlink,
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(ResolvedTarget {
-                    path: current,
-                    via_symlink,
-                });
-            }
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Could not inspect {}", current.display()));
-            }
-        }
-    }
-    bail!(
-        "Could not resolve {} because it has too many symbolic links.",
-        path.display()
-    )
-}
-
-/// Resolve a path and stat it before reading, so a dangling symlink or a
-/// non-regular target is rejected without blocking.
-fn inspect_target(path: &Path) -> Result<(PathBuf, Option<Vec<u8>>, u32)> {
-    let target = resolve_target(path)?;
-    match fs::metadata(&target.path) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_file() {
-                bail!("{} is not a regular file.", target.path.display());
-            }
-            let bytes = fs::read(&target.path)
-                .with_context(|| format!("Could not read {}", target.path.display()))?;
-            Ok((
-                target.path,
-                Some(bytes),
-                metadata.permissions().mode() & 0o777,
-            ))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if target.via_symlink {
-                bail!("{} is a dangling symbolic link.", path.display());
-            }
-            Ok((target.path, None, DEFAULT_MODE))
-        }
-        Err(error) => {
-            Err(error).with_context(|| format!("Could not inspect {}", target.path.display()))
-        }
-    }
-}
-
-fn backup_name(target: &Path) -> String {
-    target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("mimeapps.list")
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
     use std::fs;
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
     use super::{MimeAppsFile, MimeAppsList, user_list_path};
@@ -1184,17 +804,99 @@ text/html=new.desktop;\n",
     }
 
     #[test]
-    fn set_default_preserves_an_inline_trailing_comment() {
+    fn saving_a_mimeapps_value_with_a_hash_never_keeps_the_hash_in_the_new_token() {
+        // GKeyFile has no inline comments, so `firefox.desktop # hand note` is one
+        // value, not an application ID plus a comment. Splitting it would produce
+        // `chromium.desktop # hand note`, which no desktop reads as an ID.
+        let original = b"[Default Applications]\ntext/html=firefox.desktop # hand note\n";
+        assert_eq!(
+            MimeAppsList::parse(original).render(),
+            original.to_vec(),
+            "an unchanged mimeapps value containing ` # ` must round-trip byte-identically"
+        );
+
+        let mut list = MimeAppsList::parse(original);
+        list.set_default("text/html", "chromium.desktop")
+            .expect("replacing a value containing a hash must succeed");
+
+        assert_eq!(
+            list.render(),
+            b"[Default Applications]\ntext/html=chromium.desktop\n".to_vec(),
+            "replacing the value must not leave ` # hand note` glued to the new desktop ID"
+        );
+        assert_eq!(
+            list.default_for("text/html"),
+            Some("chromium.desktop"),
+            "the saved line must read back as the single desktop ID written"
+        );
+    }
+
+    #[test]
+    fn saving_identical_mimeapps_bytes_writes_no_backup_and_keeps_the_file() {
+        let home = TempHome::with_config("mimeapps-noop");
+        let path = home.config_home().join("mimeapps.list");
+        let original = b"[Default Applications]\ntext/html=firefox.desktop\n";
+        write(&path, original);
+        let before = fs::metadata(&path).unwrap();
+
+        let mut file = MimeAppsFile::load(&path).unwrap();
+        file.set_default("text/html", "firefox.desktop")
+            .expect("re-selecting the current default must be accepted");
+        let undo = file
+            .save()
+            .expect("a save whose rendered bytes equal the published bytes must succeed");
+
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original.to_vec(),
+            "a no-op save must leave the bytes untouched"
+        );
+        assert_eq!(
+            after.ino(),
+            before.ino(),
+            "a no-op save must not replace the file with an atomic rename"
+        );
+        assert_eq!(
+            (after.mtime(), after.mtime_nsec()),
+            (before.mtime(), before.mtime_nsec()),
+            "a no-op save must not rewrite the file's modification time"
+        );
+        assert!(
+            backup_files(home.state()).is_empty(),
+            "a no-op save must not write a backup: {:?}",
+            backup_files(home.state())
+        );
+        assert_eq!(
+            undo.previous_bytes(),
+            &original[..],
+            "a no-op undo must remember the unchanged bytes"
+        );
+        undo.restore().expect("undoing a no-op save must succeed");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original.to_vec(),
+            "undoing a no-op save must leave the file untouched"
+        );
+    }
+
+    #[test]
+    fn set_default_treats_a_hash_as_part_of_the_value() {
+        // GKeyFile has no inline comments: ` # keep` belongs to the old value,
+        // so replacing it must not glue the note onto the new desktop ID.
         let mut list = parsed(b"[Default Applications]\ntext/html=firefox.desktop # keep\n");
-        assert_eq!(list.default_for("text/html"), Some("firefox.desktop"));
+        assert_eq!(
+            list.default_for("text/html"),
+            Some("firefox.desktop # keep")
+        );
         assert_eq!(
             list.default_tokens("text/html").collect::<Vec<_>>(),
-            vec!["firefox.desktop"]
+            vec!["firefox.desktop # keep"]
         );
         set_default_ok(&mut list, "text/html", "chromium.desktop");
         assert_renders(
             &list,
-            "[Default Applications]\ntext/html=chromium.desktop # keep\n",
+            "[Default Applications]\ntext/html=chromium.desktop\n",
         );
     }
 
@@ -2253,18 +1955,18 @@ application/pdf=okular.desktop;\n";
         let cases = [
             (
                 "semicolon",
-                "# keep this comment\n[Default Applications]\n  text/html = zen.desktop; # keep\n",
-                "# keep this comment\n[Default Applications]\n  text/html = firefox.desktop;zen.desktop; # keep\n",
+                "# keep this comment\n[Default Applications]\n  text/html = zen.desktop;\n",
+                "# keep this comment\n[Default Applications]\n  text/html = firefox.desktop;zen.desktop;\n",
             ),
             (
                 "no-semicolon",
-                "[Default Applications]\ntext/html=zen.desktop # keep\n",
-                "[Default Applications]\ntext/html=firefox.desktop;zen.desktop # keep\n",
+                "[Default Applications]\ntext/html=zen.desktop\n",
+                "[Default Applications]\ntext/html=firefox.desktop;zen.desktop\n",
             ),
             (
                 "crlf",
-                "[Default Applications]\r\n\ttext/html = zen.desktop;\t# keep\r\n",
-                "[Default Applications]\r\n\ttext/html = firefox.desktop;zen.desktop;\t# keep\r\n",
+                "[Default Applications]\r\n\ttext/html = zen.desktop;\t\r\n",
+                "[Default Applications]\r\n\ttext/html = firefox.desktop;zen.desktop;\t\r\n",
             ),
         ];
 
@@ -2290,7 +1992,7 @@ application/pdf=okular.desktop;\n";
         let path = home.config_home().join("mimeapps.list");
         write(
             &path,
-            b"[Default Applications]\ntext/html=zen.desktop;chromium.desktop;firefox.desktop; # keep\n",
+            b"[Default Applications]\ntext/html=zen.desktop;chromium.desktop;firefox.desktop;\n",
         );
         let mut file = MimeAppsFile::load(&path).unwrap();
 
@@ -2298,7 +2000,7 @@ application/pdf=okular.desktop;\n";
 
         assert_renders(
             file.list(),
-            "[Default Applications]\ntext/html=firefox.desktop;zen.desktop;chromium.desktop; # keep\n",
+            "[Default Applications]\ntext/html=firefox.desktop;zen.desktop;chromium.desktop;\n",
         );
         assert_eq!(
             count_occurrences(file.list().render().as_slice(), b"firefox.desktop"),
