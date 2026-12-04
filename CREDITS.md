@@ -76,7 +76,10 @@ Umbriel logos or application artwork.
     their own licenses, as listed in that notice.
 - `cargo-deb` 3.8.0, `cargo-generate-rpm` 0.21.1, and `appimagetool` 1.9.1 are build-time
   tools run by `tools/package-local.sh` and `.github/workflows/release.yml`. No code from
-  them is copied into Vespera, and each remains under its own license.
+  them is copied into Vespera, and each remains under its own license. `sccache` and `lld`
+  are used only in CI (the `mozilla-actions/sccache-action` action and the `lld` package);
+  no code from either is copied into Vespera or shipped in an artifact, and each remains
+  under its own license.
 - Every artifact carries `CREDITS.md` and the third-party notices. The `.deb` installs
   the MIT notices under `/usr/share/doc/vespera/` with the licence as `copyright`; the
   RPM installs them under `/usr/share/licenses/vespera/`; the AppImage keeps `CREDITS.md`

@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,23 +24,26 @@ jobs:
     name: fmt, clippy, build, test
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       # Slint's femtovg renderer resolves fontconfig through pkg-config at build
       # time (yeslogic-fontconfig-sys), and fontconfig requires freetype2.
       # Wayland, xkbcommon, and EGL/GL are loaded at runtime, not linked, so they
-      # need no -dev packages here.
+      # need no -dev packages here. lld backs the `-fuse-ld=lld` link flag for
+      # the test and debug binaries this job links.
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libfontconfig1-dev \
-            libfreetype-dev
+            libfreetype-dev \
+            lld
 
       # Keep the channel, profile, and components below in step with
       # rust-toolchain.toml (currently stable, minimal, rustfmt + clippy).
@@ -77,6 +87,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       # Keep this list in step with release.yml: the same dependencies build and
       # verify the artifacts in both workflows, and the packaging tests
       # cross-check the files.
@@ -85,7 +98,8 @@ jobs:
       # Wayland, xkbcommon, and EGL/GL are loaded at runtime, not linked, so they
       # need no -dev packages here. squashfs-tools and desktop-file-utils handle
       # the AppImage, while rpm and rpm2cpio (a separate package on jammy, which
-      # provides rpm2archive) inspect the RPM payload.
+      # provides rpm2archive) inspect the RPM payload. lld backs the
+      # `-fuse-ld=lld` link flag for the packaged binary.
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -96,7 +110,8 @@ jobs:
             squashfs-tools \
             desktop-file-utils \
             rpm \
-            rpm2cpio
+            rpm2cpio \
+            lld
 
       # Keep the channel, profile, and components below in step with
       # release.yml and rust-toolchain.toml (currently stable, minimal,
@@ -106,8 +121,8 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           cargo --version
 
-      - name: Build release binary
-        run: cargo build --release --locked
+      - name: Build dist binary
+        run: cargo build --profile dist --locked
 
       # Keep both pinned versions in step with release.yml; the packaging tests
       # cross-check the files.

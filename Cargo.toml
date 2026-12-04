@@ -30,7 +30,7 @@ ordering, and formatting, with validation, atomic writes, backups, and undo. \
 It has its own branding and ships no Noctalia or Umbriel artwork.
 """
 assets = [
-    ["target/release/vespera", "usr/bin/vespera", "755"],
+    ["target/dist/vespera", "usr/bin/vespera", "755"],
     ["data/dev.vespera.Vespera.desktop", "usr/share/applications/", "644"],
     ["data/dev.vespera.Vespera.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["LICENSE", "usr/share/doc/vespera/copyright", "644"],
@@ -61,7 +61,7 @@ It has its own branding and ships no Noctalia or Umbriel artwork.
 """
 auto-req = "no"
 assets = [
-    { source = "target/release/vespera", dest = "/usr/bin/vespera", mode = "755" },
+    { source = "target/dist/vespera", dest = "/usr/bin/vespera", mode = "755" },
     { source = "data/dev.vespera.Vespera.desktop", dest = "/usr/share/applications/dev.vespera.Vespera.desktop", mode = "644" },
     { source = "data/dev.vespera.Vespera.svg", dest = "/usr/share/icons/hicolor/scalable/apps/dev.vespera.Vespera.svg", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/vespera/LICENSE", mode = "644" },
@@ -106,9 +106,16 @@ url = "2"
 [build-dependencies]
 slint-build = "1.19"
 
-[profile.release]
+# Packaged artifacts pay LTO and one codegen unit once; `cargo build --release`
+# and tools/install-local.sh stay on the fast `release` profile.
+[profile.dist]
+inherits = "release"
+opt-level = 3
 lto = "thin"
 codegen-units = 1
+strip = "debuginfo"
+
+[profile.release]
 strip = "debuginfo"
 
 [dev-dependencies]

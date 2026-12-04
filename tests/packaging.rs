@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use regex::Regex;
 use toml::Value;
 
-const BINARY_SOURCE: &str = "target/release/vespera";
+const BINARY_SOURCE: &str = "target/dist/vespera";
 const BINARY_DEST: &str = "usr/bin/vespera";
 const DESKTOP_NAME: &str = "dev.vespera.Vespera.desktop";
 const ICON_NAME: &str = "dev.vespera.Vespera.svg";
@@ -2045,4 +2045,454 @@ fn packaging_scripts_require_x86_64_and_a_package_scoped_version() {
         workflow.contains(PACKAGE_SCOPE_MARKER),
         "release.yml no longer scopes the version read to `[package]`"
     );
+}
+
+/// A YAML scalar with surrounding quotes and whitespace removed, so a
+/// workflow-level, job-level, and step-level binding compares the same.
+fn unquote(value: &str) -> &str {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .or_else(|| value.strip_prefix('\''))
+        .unwrap_or(value);
+    let value = value
+        .strip_suffix('"')
+        .or_else(|| value.strip_suffix('\''))
+        .unwrap_or(value);
+    value.trim()
+}
+
+/// Every uncommented `key: value` assignment in a workflow, at any indentation,
+/// so a job- or step-level override is collected instead of being hidden behind
+/// the workflow-level value the way a first-match lookup would.
+fn workflow_assignments<'a>(workflow: &'a str, key: &str) -> Vec<&'a str> {
+    workflow
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                return None;
+            }
+            let trimmed = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            let (name, value) = trimmed.split_once(':')?;
+            if name.trim() != key {
+                return None;
+            }
+            Some(unquote(value))
+        })
+        .collect()
+}
+
+/// The value a workflow assigns inside its top-level `env:` block. Job- and
+/// step-level `env:` overrides are deliberately not consulted; they are caught
+/// as a second assignment by `assert_single_assignment` instead.
+fn workflow_env_value<'a>(workflow: &'a str, key: &str) -> Option<&'a str> {
+    let lines: Vec<&str> = workflow.lines().collect();
+    let env = yaml_entry(&lines, 0, "env")?;
+    let child = env
+        .iter()
+        .skip(1)
+        .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|line| indent_width(line))?;
+    env.iter().skip(1).find_map(|line| {
+        if indent_width(line) != child {
+            return None;
+        }
+        let (name, value) = line.trim_start().split_once(':')?;
+        (name.trim() == key).then(|| unquote(value))
+    })
+}
+
+/// Asserts `key` is assigned exactly once in the whole workflow, so a job- or
+/// step-level override of a workflow-level `env:` pin fails loudly instead of
+/// hiding behind the first match.
+fn assert_single_assignment(workflow: &str, body: &str, key: &str) {
+    let assignments = workflow_assignments(body, key);
+    assert_eq!(
+        assignments.len(),
+        1,
+        "{workflow} must assign `{key}` exactly once, in the workflow-level `env:` block, but found {} assignment(s): {assignments:?}; a job- or step-level override would let the shared build flags diverge",
+        assignments.len()
+    );
+}
+
+/// The `uses:` action of a workflow step, so an action is found by the ref it
+/// invokes rather than by a step name a rename could move.
+fn step_uses(step: &[&str]) -> Option<String> {
+    step.iter().find_map(|line| {
+        let trimmed = line.trim_start();
+        let trimmed = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+        trimmed
+            .strip_prefix("uses:")
+            .map(|rest| rest.trim().to_owned())
+    })
+}
+
+/// The job that builds the packaged binary, found by the profile it builds, so a
+/// renamed job still has to carry the cache and linker setup.
+fn workflow_dist_job<'a>(lines: &[&'a str], workflow: &str) -> (String, Vec<&'a str>) {
+    let jobs =
+        yaml_entry(lines, 0, "jobs").unwrap_or_else(|| panic!("{workflow} has no `jobs:` section"));
+    yaml_entries(&jobs, 2)
+        .into_iter()
+        .find(|(_, job)| run_scripts(job).contains("--profile dist"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{workflow} has no job that builds `--profile dist`, so packaged artifacts still pay for the slow `release` profile"
+            )
+        })
+}
+
+/// The `cargo build` command line in a script or workflow body, so a build is
+/// checked by what it actually runs rather than by a step name.
+fn cargo_build_line(body: &str) -> Option<&str> {
+    body.lines().find(|line| {
+        line.split(|character: char| character.is_whitespace() || matches!(character, '"' | '\''))
+            .any(|word| word == "build")
+    })
+}
+
+/// The expensive codegen settings must live in a separate `dist` profile so the
+/// everyday `release` build (used by `tools/install-local.sh`) stays fast.
+#[test]
+fn dist_profile_owns_the_expensive_codegen_settings() {
+    let manifest = cargo_manifest();
+    let profile = manifest
+        .get("profile")
+        .unwrap_or_else(|| panic!("Cargo.toml has no `[profile]` table"));
+    let dist = profile.get("dist").unwrap_or_else(|| {
+        panic!(
+            "Cargo.toml has no `[profile.dist]` section; the LTO and codegen settings must move off the `release` profile into a packaged-artifact profile"
+        )
+    });
+
+    assert_eq!(
+        dist.get("inherits").and_then(Value::as_str),
+        Some("release"),
+        "[profile.dist] must `inherits = \"release\"` so packaged artifacts keep the release flags"
+    );
+    assert_eq!(
+        dist.get("lto").and_then(Value::as_str),
+        Some("thin"),
+        "[profile.dist] must set `lto = \"thin\"` for packaged artifacts"
+    );
+    assert_eq!(
+        dist.get("codegen-units").and_then(Value::as_integer),
+        Some(1),
+        "[profile.dist] must set `codegen-units = 1` for packaged artifacts"
+    );
+    assert_eq!(
+        dist.get("strip").and_then(Value::as_str),
+        Some("debuginfo"),
+        "[profile.dist] must set `strip = \"debuginfo\"` for packaged artifacts"
+    );
+}
+
+/// `[profile.dist]` inherits `[profile.release]`, so release must stay on the
+/// compiled-in defaults: a stray `opt-level`, `debug`, `panic`, `lto`, or
+/// `codegen-units` there would be inherited by packaged artifacts, while
+/// `tools/install-local.sh` would silently pay for it too. `dist` pins its own
+/// `opt-level`, so a release default drift cannot ship an unoptimized binary
+/// that no other packaging gate measures.
+#[test]
+fn release_profile_keeps_compiled_in_defaults_and_dist_pins_optimization() {
+    let manifest = cargo_manifest();
+    let profile = manifest
+        .get("profile")
+        .unwrap_or_else(|| panic!("Cargo.toml has no `[profile]` table"));
+    let dist = profile.get("dist").unwrap_or_else(|| {
+        panic!(
+            "Cargo.toml has no `[profile.dist]` section; the packaged-artifact profile must pin its optimization level"
+        )
+    });
+
+    assert_eq!(
+        dist.get("opt-level").and_then(Value::as_integer),
+        Some(3),
+        "[profile.dist] must set `opt-level = 3`; without it an inherited or default `opt-level = 0` would ship an unoptimized binary that no other packaging gate catches"
+    );
+
+    let release = profile.get("release").unwrap_or_else(|| {
+        panic!("Cargo.toml has no `[profile.release]` section; `tools/install-local.sh` builds it")
+    });
+    for key in ["opt-level", "debug", "panic", "lto", "codegen-units"] {
+        assert!(
+            release.get(key).is_none(),
+            "[profile.release] sets `{key}`; it must stay on the compiled-in defaults so `tools/install-local.sh` stays fast, and `[profile.dist] inherits = \"release\"` would silently inherit an override"
+        );
+    }
+}
+
+/// Both package formats must reference the `dist` profile's output directory; a
+/// stale `target/release` source would ship the wrong binary or none at all.
+#[test]
+fn packaging_metadata_reads_the_dist_binary() {
+    let manifest = cargo_manifest();
+    let metadata = table(table(&manifest, "package"), "metadata");
+    let dist_binary = "target/dist/vespera";
+
+    for key in ["deb", "generate-rpm"] {
+        let entries = assets(table(metadata, key));
+        let binary = entries
+            .iter()
+            .find(|asset| asset.installed_path() == format!("/{BINARY_DEST}"))
+            .unwrap_or_else(|| panic!("[{key}] assets do not install /{BINARY_DEST}"));
+        assert_eq!(
+            binary.source, dist_binary,
+            "[{key}] must package the `dist` profile binary at `{dist_binary}`, not the fast `release` build"
+        );
+    }
+
+    for relative in [
+        "Cargo.toml",
+        "tools/package-local.sh",
+        "tools/package-appimage.sh",
+    ] {
+        assert!(
+            !text(relative).contains("target/release/vespera"),
+            "{relative} still names `target/release/vespera`; packaged artifacts come from the `dist` profile"
+        );
+    }
+
+    // This file's own asset-source constant must track the manifest, or the
+    // asset check above silently stops exempting the built binary.
+    assert_eq!(
+        BINARY_SOURCE, dist_binary,
+        "tests/packaging.rs's BINARY_SOURCE const still points at the fast `release` build; packaged artifacts come from `target/dist/vespera`"
+    );
+}
+
+/// Packaged artifacts are built with the slow `dist` profile, and the AppImage
+/// script keeps taking the binary as its first argument.
+#[test]
+fn packaging_scripts_build_the_dist_profile() {
+    let local = text("tools/package-local.sh");
+    let build = cargo_build_line(&local).unwrap_or_else(|| {
+        panic!("tools/package-local.sh has no `cargo build` command to inspect")
+    });
+    assert!(
+        build.contains("--profile dist"),
+        "tools/package-local.sh does not build the packaged binary with `--profile dist`: `{}`",
+        build.trim()
+    );
+    assert!(
+        build.contains("--locked"),
+        "tools/package-local.sh no longer builds the packaged binary `--locked`: `{}`",
+        build.trim()
+    );
+    assert!(
+        !build.contains("--release"),
+        "tools/package-local.sh still builds `--release`, which is the fast profile: `{}`",
+        build.trim()
+    );
+
+    assert!(
+        local.contains("-x \"$root/target/dist/vespera\""),
+        "tools/package-local.sh does not check that the `dist` profile binary exists with `[ ! -x \"$root/target/dist/vespera\" ]`"
+    );
+    assert!(
+        local.contains("target/dist/vespera is missing"),
+        "tools/package-local.sh's missing-binary error still names the `release` path instead of `target/dist/vespera`"
+    );
+
+    let appimage_call = local
+        .lines()
+        .find(|line| line.contains("tools/package-appimage.sh"))
+        .unwrap_or_else(|| {
+            panic!("tools/package-local.sh no longer invokes tools/package-appimage.sh")
+        });
+    assert!(
+        appimage_call.contains("\"$root/target/dist/vespera\""),
+        "tools/package-local.sh does not hand the `dist` profile binary to tools/package-appimage.sh: `{}`",
+        appimage_call.trim()
+    );
+
+    // Only the path may change: the AppImage script still takes the binary as
+    // its first argument and the artifact as its second.
+    let appimage = text("tools/package-appimage.sh");
+    for unchanged in [
+        "if [ \"$#\" -ne 2 ]; then",
+        "usage: %s <binary> <output.AppImage>",
+        "binary=$1",
+    ] {
+        assert!(
+            appimage.contains(unchanged),
+            "tools/package-appimage.sh changed its binary argument handling; expected `{unchanged}`"
+        );
+    }
+}
+
+/// A source install must stay on the fast `release` profile: it is a local build
+/// for one user, not a distributed artifact, so it must not pay for LTO.
+#[test]
+fn install_local_uses_the_fast_release_profile() {
+    let body = text("tools/install-local.sh");
+    let build = cargo_build_line(&body).unwrap_or_else(|| {
+        panic!("tools/install-local.sh has no `cargo build` command to inspect")
+    });
+    assert!(
+        build.contains("--release"),
+        "tools/install-local.sh no longer builds `--release`, the fast profile: `{}`",
+        build.trim()
+    );
+    assert!(
+        !build.contains("--profile"),
+        "tools/install-local.sh builds a named profile; a source install must stay on the fast `release` profile: `{}`",
+        build.trim()
+    );
+    assert!(
+        body.contains("\"$root/target/release/vespera\""),
+        "tools/install-local.sh does not install the fast `release` binary from `target/release/vespera`"
+    );
+}
+
+/// CI and release builds share a cached, lld-linked `dist` build so packaging
+/// does not repeat expensive codegen on every run.
+#[test]
+fn ci_builds_the_dist_profile_and_uses_sccache() {
+    let mut flags: Vec<(&str, String)> = Vec::new();
+
+    for workflow in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {
+        let body = text(workflow);
+        let lines: Vec<&str> = body.lines().collect();
+
+        let scripts = run_scripts(&lines);
+        for line in scripts.lines() {
+            assert!(
+                !line.contains("--release"),
+                "{workflow} still runs a `--release` build; packaged binaries must be built with `--profile dist`: `{}`",
+                line.trim()
+            );
+        }
+        assert!(
+            scripts.lines().any(|line| line.contains("--profile dist")),
+            "{workflow} never builds `--profile dist`, so packaged artifacts still use the slow `release` profile"
+        );
+
+        let (job_name, job) = workflow_dist_job(&lines, workflow);
+        let job_scripts = run_scripts(&job);
+
+        for (key, expected, why) in [
+            (
+                "RUSTC_WRAPPER",
+                "sccache",
+                "compiler output is never cached",
+            ),
+            (
+                "SCCACHE_GHA_ENABLED",
+                "true",
+                "sccache does not use the GitHub Actions cache",
+            ),
+            (
+                "CARGO_INCREMENTAL",
+                "0",
+                "incremental artifacts would be written and never reused",
+            ),
+        ] {
+            assert_single_assignment(workflow, &body, key);
+            assert_eq!(
+                workflow_env_value(&body, key),
+                Some(expected),
+                "{workflow} does not set `{key}: {expected}` in the workflow-level `env:` block, so {why}"
+            );
+        }
+
+        let action = ci_job_steps(&job)
+            .into_iter()
+            .filter_map(|step| step_uses(&step))
+            .find(|uses| uses.contains("sccache"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{workflow} job `{job_name}` does not run an sccache setup action, so the build never restores or saves the cache"
+                )
+            });
+        let reference = action
+            .rsplit_once('@')
+            .map(|(_, reference)| reference)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{workflow} sccache action `{action}` has no `@` version ref, so it floats on a branch"
+                )
+            });
+        assert!(
+            !matches!(reference, "main" | "master" | "latest" | "HEAD"),
+            "{workflow} sccache action `{action}` follows the moving `{reference}` branch; pin it like the other actions (`@vN`)"
+        );
+        assert!(
+            reference
+                .chars()
+                .any(|character| character.is_ascii_digit()),
+            "{workflow} sccache action `{action}` is not version-pinned; use a `@vN` ref like the other actions"
+        );
+
+        let packages = apt_packages(&job_scripts);
+        assert!(
+            packages.iter().any(|package| package == "lld"),
+            "{workflow} job `{job_name}` does not install `lld`, so `-fuse-ld=lld` cannot link: {packages:?}"
+        );
+
+        assert_single_assignment(workflow, &body, "RUSTFLAGS");
+        let rustflags = workflow_env_value(&body, "RUSTFLAGS").unwrap_or_else(|| {
+            panic!(
+                "{workflow} does not set `RUSTFLAGS` in the workflow-level `env:` block, so the build still links with the default linker"
+            )
+        });
+        assert!(
+            rustflags.contains("-C link-arg=-fuse-ld=lld"),
+            "{workflow} `RUSTFLAGS` does not pass `-C link-arg=-fuse-ld=lld` to the linker: `{rustflags}`"
+        );
+        flags.push((workflow, rustflags.to_owned()));
+    }
+
+    assert_eq!(
+        flags[0].1, flags[1].1,
+        "{} sets `RUSTFLAGS={}` while {} sets `RUSTFLAGS={}`; both workflows must pass identical flags so the shared compile cache stays valid",
+        flags[0].0, flags[0].1, flags[1].0, flags[1].1
+    );
+}
+
+/// `RUSTFLAGS` carries `-C link-arg=-fuse-ld=lld` at workflow level, so every
+/// job that compiles or links anything needs `lld`, not just the job that builds
+/// `--profile dist`. Jobs are found by the commands they run, including
+/// `cargo install`/`cargo run`/`cargo bench`, so a renamed job, a new compiling
+/// job, or a moved test step is held to the same rule instead of relying on a
+/// fixed job name.
+#[test]
+fn every_compiling_job_installs_lld() {
+    for workflow in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {
+        let body = text(workflow);
+        let lines: Vec<&str> = body.lines().collect();
+        let jobs = yaml_entry(&lines, 0, "jobs")
+            .unwrap_or_else(|| panic!("{workflow} has no `jobs:` section"));
+
+        let mut compiling_jobs = 0;
+        for (job_name, job) in yaml_entries(&jobs, 2) {
+            let scripts = run_scripts(&job);
+            let compiles = [
+                "cargo build",
+                "cargo test",
+                "cargo clippy",
+                "cargo install",
+                "cargo run",
+                "cargo bench",
+            ]
+            .iter()
+            .any(|command| scripts.contains(command));
+            if !compiles {
+                continue;
+            }
+            compiling_jobs += 1;
+
+            let packages = apt_packages(&scripts);
+            assert!(
+                packages.iter().any(|package| package == "lld"),
+                "{workflow} job `{job_name}` compiles but does not install lld, so the workflow-level `-C link-arg=-fuse-ld=lld` cannot link: {packages:?}"
+            );
+        }
+
+        assert!(
+            compiling_jobs > 0,
+            "{workflow} has no job that runs `cargo build`, `cargo test`, `cargo clippy`, `cargo install`, `cargo run`, or `cargo bench`, so this guard would check nothing"
+        );
+    }
 }

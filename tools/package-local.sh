@@ -59,10 +59,10 @@ if [ -z "$version" ]; then
 fi
 
 if [ "$build" -eq 1 ]; then
-    (cd -- "$root" && "$cargo" build --release --locked)
+    (cd -- "$root" && "$cargo" build --profile dist --locked)
 fi
-if [ ! -x "$root/target/release/vespera" ]; then
-    printf 'error: %s/target/release/vespera is missing; run without --no-build\n' "$root" >&2
+if [ ! -x "$root/target/dist/vespera" ]; then
+    printf 'error: %s/target/dist/vespera is missing; run without --no-build\n' "$root" >&2
     exit 1
 fi
 
@@ -85,7 +85,7 @@ appimage=$outdir/vespera-${version}-x86_64.AppImage
 
 cp -f -- "$deb_src" "$deb"
 cp -f -- "$rpm_src" "$rpm"
-sh "$root/tools/package-appimage.sh" "$root/target/release/vespera" "$appimage"
+sh "$root/tools/package-appimage.sh" "$root/target/dist/vespera" "$appimage"
 
 printf '%s\n' "$appimage" "$deb" "$rpm"
 

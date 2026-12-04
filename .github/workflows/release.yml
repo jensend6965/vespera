@@ -12,6 +12,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,12 +31,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       # Slint's femtovg renderer resolves fontconfig through pkg-config at build
       # time (yeslogic-fontconfig-sys), and fontconfig requires freetype2.
       # Wayland, xkbcommon, and EGL/GL are loaded at runtime, not linked, so they
       # need no -dev packages here. squashfs-tools and desktop-file-utils handle
       # the AppImage, while rpm and rpm2cpio (a separate package on jammy, which
-      # provides rpm2archive) inspect the RPM payload.
+      # provides rpm2archive) inspect the RPM payload. lld backs the
+      # `-fuse-ld=lld` link flag for the test and packaged binaries this job links.
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -43,7 +51,8 @@ jobs:
             squashfs-tools \
             desktop-file-utils \
             rpm \
-            rpm2cpio
+            rpm2cpio \
+            lld
 
       # Keep the channel, profile, and components below in step with
       # rust-toolchain.toml (currently stable, minimal, rustfmt + clippy).
@@ -75,8 +84,8 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Build release binary
-        run: cargo build --release --locked
+      - name: Build dist binary
+        run: cargo build --profile dist --locked
 
       - name: Install packaging tools
         run: |
