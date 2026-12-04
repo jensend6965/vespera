@@ -39,6 +39,24 @@ sets `default_agent` to `vespera-orchestrator` (manager mode by default); others
   first and now pass, and `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   and `cargo test` pass.
 
+### Process discipline
+
+1. **Scope gate before code.** Anything not listed in `PLAN.md` §4 needs a one-page design
+   note and an explicit maintainer decision before implementation. Unscoped features are
+   parked, not built.
+2. **Spec-first for external formats.** For any file Vespera does not own (`portals.conf`,
+   `mimeapps.list`, TOML, `.portal`), read the implementing source and the man page and
+   write ten lines of spec before writing a test.
+3. **Right-size the lanes.** A small Rust change is `vespera-dev` plus one review. A UI
+   change adds `vespera-ux` and journeys. A docs-only change is docs alone, no reviewer.
+   Do not run the full six-lane pipeline for one page.
+4. **Stop rule at two rejections.** A second rejection means re-scope with the maintainer,
+   not a third rewrite. Record the findings either way.
+5. **Hard cap per feature**, with escalation to the maintainer when it is reached instead
+   of continuing silently.
+6. **Never claim approval you were not given.** Report a proposal and wait; a change
+   described as approved without an explicit instruction is a process failure.
+
 ### Agent configuration and resume
 
 `opencode.json`, `AGENTS.md`, `.opencode/agents/`, and `.opencode/STATUS.md` are tracked in
@@ -246,6 +264,9 @@ Needs Wayland or winit; `build.rs` compiles Slint (`ui/app.slint` errors).
 - Minimal-code and terseness tooling never outranks tests, config safety, or evidence:
   tests, validation, atomic writes, backups, rollback, crash recovery, and accessibility
   are never minimized away, and test/build output is quoted verbatim.
+- Follow [Process discipline](#process-discipline) before starting work: the scope gate,
+  spec-first for external formats, lane sizing, the two-rejection stop rule, and approval
+  claims.
 
 ### Upstream Umbriel docs
 

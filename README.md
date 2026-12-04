@@ -208,7 +208,7 @@ cargo build
 cargo test
 ```
 
-911 tests: 515 unit, 3 metadata-description integration, 36 packaging consistency, and 357
+912 tests: 515 unit, 3 metadata-description integration, 36 packaging consistency, and 358
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on every push, pull request, and manual dispatch. On a push, a second job builds the
 AppImage, `.deb`, and `.rpm` with the `dist` profile through `sccache` and `lld`, verifies
