@@ -1,19 +1,22 @@
 # Vespera — project status and handoff
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 **State:** M0–M3 first pass implemented, including raw TOML syntax highlighting. M5
-desktop integration: the Default Apps backend and page are landed and approved. 901 tests:
-512 unit, 3 metadata-description integration, 29 packaging consistency, and 357 headless
+desktop integration: the Default Apps backend and page are landed and approved. 911 tests:
+515 unit, 3 metadata-description integration, 36 packaging consistency, and 357 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
-architecture and decisions. The native autostart app-ID correction and the Default Apps
-backend foundation are in `2ddfc04`, which is pushed and level with `origin/main`; the
-approved page and this documentation update are uncommitted on top of it.
+architecture and decisions. The Default Apps page is committed as `ff8073c`, pushed and
+level with `origin/main`; the build-speed profile split, the Default Apps `#`-value and
+no-op-save corrections, the journey-harness changes, and this documentation update are
+uncommitted on top of it. The Portals page was dropped and is parked with no milestone
+([Parked work](#parked-work)).
 
 ## Checkpoint
 
-Checkpoint at `2ddfc04` (2026-12-04): the pushed commit ("Add native autostart app IDs and
-Default Apps backend"), level with `origin/main` per `git ls-remote`. It follows `f4df38d`
+Checkpoint at `ff8073c` (2026-12-04): the pushed "Add Default Apps page" commit, level
+with `origin/main` per `git ls-remote`. It follows `2ddfc04` (2026-12-04), the pushed
+"Add native autostart app IDs and Default Apps backend" commit, which follows `f4df38d`
 (2026-12-04), the pushed "Fix Flatpak autostart IDs and routed rule precedence" commit,
 which follows `2543c3c` (2026-12-03), the RakuOS 45 host checkpoint. `2543c3c` follows
 `af44093` ("Record the live continuous release"), a docs-only commit that records the
@@ -26,16 +29,18 @@ branch push with a push-only package job), `82cbbed` (distinct Outputs row label
 refresh). GitHub repository is `vespera-umbriel-gui-settings`; `origin` uses that slug, and
 the release-check endpoint built from it returns HTTP 200.
 
-The native autostart app-ID correction and the approved Default Apps backend foundation are
-in `2ddfc04`. The approved Default Apps page and this documentation-only update are
-uncommitted on top of `2ddfc04`; no new commit hash exists. The `2ddfc04` push triggers the
-CI check and package jobs and, on `main`, the rolling `continuous` prerelease refresh; the
-run result is not recorded here yet.
+The Default Apps page is committed and pushed as `ff8073c`. The build-speed profile split,
+the Default Apps corrections, the journey-harness changes, and this documentation update
+are uncommitted on top of `ff8073c`; no new commit hash exists. The split moves packaged
+builds to `--profile dist` and adds sccache and `lld` to both compiling CI jobs, so the
+next `main` push refresh of the `continuous` prerelease is the first run that measures the
+cache; its result is not recorded here yet.
 
-Gate on the current working tree: 901 tests (512 unit, 3 metadata-description, 29 packaging
+Gate on the current working tree: 911 tests (515 unit, 3 metadata-description, 36 packaging
 consistency, 357 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
-`cargo clippy --all-targets -- -D warnings` clean. The pushed `2ddfc04` carried 875 tests
-(506 unit, 3 metadata-description, 29 packaging consistency, 337 headless journeys).
+`cargo clippy --all-targets -- -D warnings` clean. The pushed `ff8073c` predates the seven
+new packaging tests; `2ddfc04` carried 875 tests
+(506 unit, 3 metadata-description, 29 for packaging consistency, 337 headless journeys).
 `f4df38d` carried 788 tests (424 unit, 3 metadata-description, 24 packaging consistency,
 337 headless journeys). `2543c3c` carried the `af44093` gate: 765 tests (404 unit, 3
 metadata-description, 24 packaging consistency, 334 headless journeys). Commit `3464ed8`
@@ -105,7 +110,10 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Date | Item |
 | --- | --- |
-| 2026-12-04 | Default Apps page (uncommitted; approved). A new sidebar page lists ten curated flat rows (Web browser, Mail, File manager, Terminal, Text editor, Image viewer, Video player, Music player, Calendar, PDF viewer) with the current default or `Not set`; **Choose app…** opens a searchable installed-application chooser with a `Current` badge. A choice writes every MIME in that category and saves the XDG `mimeapps.list` immediately with a private backup; page-local **Undo last change** restores the previous bytes. External edits are detected and reloaded rather than overwritten; the page has no global Save, discard, or preview. The chooser focuses search, traps Tab/Escape, and returns focus to the invoking row; loading, no-apps, no-match, and the 920×600 layout are covered. Tests: 20 `default_apps_*` journeys and 70 `mimeapps` unit tests. Reviewer approved. |
+| 2026-12-05 | Default Apps `#`-value and no-op-save corrections (uncommitted). `src/ini.rs` is the shared byte-preserving INI line model and writer. GKeyFile has no inline comments, so `text/html=firefox.desktop # hand note` is one value: it now round-trips byte-identically and is replaced correctly (`text/html=chromium.desktop`), where the old reader took `firefox.desktop` and rewrote `chromium.desktop # hand note`, which is not a valid desktop ID. The page displays the raw value including ` # hand note`, because that is what the desktop environment reads. Choosing the app that is already the default renders identical bytes, so the save skips the backup, the atomic replace, and the mtime change while still returning an undo handle. Tests: `saving_a_mimeapps_value_with_a_hash_never_keeps_the_hash_in_the_new_token`, `set_default_treats_a_hash_as_part_of_the_value`, `saving_identical_mimeapps_bytes_writes_no_backup_and_keeps_the_file`. |
+| 2026-12-05 | Journey harness reaches pages through `select-section` and starts at the documented minimum (uncommitted). `TestApp::show_section` invokes the same `select-section` callback a sidebar click runs, because the Slint testing backend cannot pointer-click a row clipped by the sidebar viewport; journeys that exercise pointer behaviour still click. The harness now sets 920×600, the documented minimum and `Theme.window-min-width`, instead of the testing backend's unreachable 800×600 fallback. Testing only; production behavior is unchanged. |
+| 2026-12-04 | Build-speed profile split (uncommitted). `cargo build` resolves 383 crates on Linux, 348 of them Slint (91%); dependency trimming was evaluated and rejected (the best safe trim is ~2%), so build time is the lever. `Cargo.lock` has 582 entries but 198 never compile here (150 other-platform, 35 unused optional such as `i-slint-backend-linuxkms`/`drm`/`gbm`/`tokio`), and `--target all` is 534. A new `[profile.dist]` (`inherits = "release"`, `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`) builds packaged artifacts; `[profile.release]` keeps only `strip = "debuginfo"`. Packaged artifacts now build with `--profile dist` into `target/dist/vespera` (was `target/release/vespera`), and the deb, rpm, and `tools/package-local.sh`/`tools/package-appimage.sh` sources are repointed. `tools/install-local.sh` is deliberately unchanged and stays on the now-fast `release` profile. CI and release workflows build `--profile dist`, add sccache (`mozilla-actions/sccache-action@v0.0.9`) to both compiling jobs, install `lld` in every compiling job, and set `CARGO_INCREMENTAL: "0"` and `RUSTFLAGS: "-C link-arg=-fuse-ld=lld"` byte-identically in both files. Measured cold on isolated target dirs: fast release 100.5 s vs dist 147.6 s, the 47 s that `--release` and `install-local.sh` no longer pay. Packaged artifact size is unchanged (dist 38,424,712 B vs the previous release 38,424,728 B); a source install now produces the larger non-LTO binary (~46 MB). Reviewer built the `.deb` and `.rpm` and confirmed both payload binaries are byte-identical to `target/dist/vespera`. Tests: `dist_profile_owns_the_expensive_codegen_settings`, `release_profile_keeps_compiled_in_defaults_and_dist_pins_optimization`, `packaging_metadata_reads_the_dist_binary`, `packaging_scripts_build_the_dist_profile`, `install_local_uses_the_fast_release_profile`, `ci_builds_the_dist_profile_and_uses_sccache`, `every_compiling_job_installs_lld`. |
+| 2026-12-04 | Default Apps page (committed as `ff8073c`; approved). A new sidebar page lists ten curated flat rows (Web browser, Mail, File manager, Terminal, Text editor, Image viewer, Video player, Music player, Calendar, PDF viewer) with the current default or `Not set`; **Choose app…** opens a searchable installed-application chooser with a `Current` badge. A choice writes every MIME in that category and saves the XDG `mimeapps.list` immediately with a private backup; page-local **Undo last change** restores the previous bytes. External edits are detected and reloaded rather than overwritten; the page has no global Save, discard, or preview. The chooser focuses search, traps Tab/Escape, and returns focus to the invoking row; loading, no-apps, no-match, and the 920×600 layout are covered. Tests: 20 `default_apps_*` journeys and the `mimeapps` unit tests (72 at the current gate). Reviewer approved. |
 | 2026-12-04 | Native autostart app-ID correction (in `2ddfc04`). General → Autostart now stages the bare `umbriel windows` app ID for a native window (`dev.noctalia.luciole`, `dev.vespera.Vespera`, `steam`) instead of a resolved `/proc/<pid>/exe`; Flatpak windows still stage `flatpak run <flatpak-id>` from `/proc/<pid>/root/.flatpak-info`. Native app IDs are identifiers, not guaranteed shell commands. The picker copy says it adds the app ID and that Flatpak entries are `flatpak run <app-id>`. An empty identity keeps `That window has no app ID.`; `general.autostart` stays restart-required and never previews, and write/backup/validation/undo paths are unchanged. Saved entries are not migrated: remove an old host executable, `/app/...` path, or wrong `flatpak run ...` value and re-add through **Pick app…**. Tests: `autostart_command_for_uses_the_window_app_id_for_native_apps`, `autostart_command_for_prefers_the_flatpak_id_over_the_window_app_id`, `autostart_picker_pid_branch_uses_the_window_app_id`, and the Flatpak parser/validation tests. Reviewer approved. Supersedes the native host-executable behavior in the f4df38d row below. |
 | 2026-12-04 | Default Apps backend foundation (in `2ddfc04`; page row above). `src/mimeapps.rs` reads and writes the XDG `mimeapps.list` byte-preservingly: comments, blank lines, group order, unknown groups, CRLF, and a missing trailing newline survive, and only `[Default Applications]` and `[Removed Associations]` entries change. Save takes a private backup, refuses a file changed since load, publishes by same-directory atomic rename (following symlinks), and returns an undo handle; a missing list is created with the default section. Hardening rejects stale bytes, read-only targets, dangling or looping symlinks, duplicate groups, and non-UTF-8 input. `src/desktop_entries.rs` discovers visible `Application` entries across the XDG data directories in precedence order, filters malformed/hidden/no-display entries, and maps the curated categories Web, Mail, Files, Terminal, Text Editor, Images, Video, Music, Calendar, and PDF to MIME types. `freedesktop-desktop-entry` 0.8.4 (`default-features = false`, MPL-2.0) is recorded in `CREDITS.md`/`PLAN.md`; `.deb`, AppImage, and RPM packaging and `verify-packages.sh` ship `freedesktop-desktop-entry-MPL-2.0.txt`. Unit tests cover preservation, freshness, backups, undo, symlinks, read-only and non-UTF-8 refusal, duplicate groups, discovery, and the conservative desktop-ID filter. **Backend foundation approved.** |
 | 2026-12-04 | Flatpak autostart launch command. The General → Autostart app picker read `/proc/<pid>/exe` first, so a Flatpak window staged its sandbox path (`/app/discord/Discord`), which the host cannot launch. It now reads `/proc/<pid>/root/.flatpak-info` `[Application] name=` and stages `flatpak run <app-id>` (for example `flatpak run com.discordapp.Discord`) before the then-preferred host executable. The Flatpak ID can differ from the window app ID (Spotify); native apps used the host executable at that point, superseded by the native app-ID correction above. Only a strict Flatpak ID is accepted (ASCII alphanumeric plus `.`/`_`/`-`, first character alphanumeric or `_`, at least one dot, no empty component, at most 255 bytes), and `.flatpak-info` must be a regular non-symlink file of at most 64 KiB. Fallbacks stay shell-quoted; an empty identity then kept `That window has no launch command.`. `general.autostart` stays restart-required and never previews; write, backup, validate, and undo paths are unchanged. Saved entries are not migrated: remove a `/app/...` path or wrong `flatpak run ...` value and re-add the app through **Pick app…**. Tests: 9 parser/decision unit tests, 6 fixture proc-root tests, and the real `/proc` PID journey (renamed since for the native app-ID branch). Reviewer approved. |
@@ -154,13 +162,13 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 | Area | State |
 | --- | --- |
 | Foundation | Rust 2024, Slint 1.19 (GPLv3 option), GPL-3.0-or-later; live schema (`umbriel config schema --json`): 580 entries / 484 leaves / 23 sections; merge of main, `include.files`, and `include.optional.files` with Umbriel rules and per-leaf/rule provenance. |
-| Packaging | Tag-triggered `.github/workflows/release.yml` on `ubuntu-22.04` (glibc 2.35 baseline) builds x86_64 AppImage, Debian `.deb`, and RPM `.rpm` artifacts after `cargo test --locked`; `tools/verify-packages.sh` checks each artifact, reading the `.rpm` payload with `rpm2archive` and `tar` (the release job installs `rpm` and `rpm2cpio`, not `cpio`), and `SHA256SUMS` is attached to the GitHub Release. `tools/package-local.sh [--no-build] [--verify]` builds the same set locally. `Cargo.toml` declares `.deb`/`.rpm` runtime dependencies (`libc6 (>= 2.35)`/`libfontconfig1`/`libgcc-s1`; `glibc >= 2.35`/`fontconfig`/`libgcc`) and installs the binary, desktop file, SVG icon, LICENSE/copyright, README, CHANGELOG, `CREDITS.md`, the third-party MIT notices, and the `freedesktop-desktop-entry` MPL-2.0 notice. AppImage tooling is pinned (appimagetool 1.9.1, type-2 runtime 20251108) and checksum-verified. The packages do not bundle Umbriel, which remains a runtime dependency. Artifacts are unsigned with no package repository or auto-update; x86_64 only; AppImage needs FUSE (`libfuse2`) or `--appimage-extract-and-run`. Flatpak is deferred pending a `flatpak-spawn --host` bridge and `--filesystem=home`; source install remains via `tools/install-local.sh`. |
+| Packaging | Tag-triggered `.github/workflows/release.yml` on `ubuntu-22.04` (glibc 2.35 baseline) builds x86_64 AppImage, Debian `.deb`, and RPM `.rpm` artifacts after `cargo test --locked`, from a `--profile dist` binary at `target/dist/vespera` (thin LTO, one codegen unit) with `sccache` and `lld`; `tools/verify-packages.sh` checks each artifact, reading the `.rpm` payload with `rpm2archive` and `tar` (the release job installs `rpm` and `rpm2cpio`, not `cpio`), and `SHA256SUMS` is attached to the GitHub Release. `tools/package-local.sh [--no-build] [--verify]` builds the same set locally from the same profile. `Cargo.toml` declares `.deb`/`.rpm` runtime dependencies (`libc6 (>= 2.35)`/`libfontconfig1`/`libgcc-s1`; `glibc >= 2.35`/`fontconfig`/`libgcc`) and installs the binary, desktop file, SVG icon, LICENSE/copyright, README, CHANGELOG, `CREDITS.md`, the third-party MIT notices, and the `freedesktop-desktop-entry` MPL-2.0 notice. AppImage tooling is pinned (appimagetool 1.9.1, type-2 runtime 20251108) and checksum-verified. The packages do not bundle Umbriel, which remains a runtime dependency. Artifacts are unsigned with no package repository or auto-update; x86_64 only; AppImage needs FUSE (`libfuse2`) or `--appimage-extract-and-run`. Flatpak is deferred pending a `flatpak-spawn --host` bridge and `--filesystem=home`; source install remains via `tools/install-local.sh`. |
 | Theming and shell | Noctalia palette from generated GTK CSS with Qt fallback; token-only `ui/theme.slint` (`docs/DESIGN.md` is design truth); radii follow `appearance.corner_radius`; original `ui/icons/`; flat rows in bordered group panels, accordion tabs, search, Advanced gating, wrapping header, 1180×780 preferred / 920×600 minimum, `dev.vespera.Vespera` app id, single-instance lock. |
 | Pages | Dashboard with **Configuration**, **Compositor**, and **Updates** `DetailRow` cards plus the **Config files** inventory; Diagnostics with a blocking-count nav pill; About (`--section about`) with version/licence, the disclaimer, credits, and a **Schema** card (schema line, pinned metadata revision and commit date, write-safety explainer); per-output tabs whose Mode row is a live-mode dropdown of `WxH@Hz` values plus `highest_refresh`/`highest_resolution` when an output advertises modes (a text field otherwise), and whose `position` row is two integer fields, X then Y, that never write `[]`; inline string arrays; descriptions from Umbriel's MIT docs plus `src/metadata.rs`. |
 | Accessibility | Every toolbar action is a focusable `ToolButton`: 61 secondary actions join the tab order, activate with Return or Space, focus on click, and draw the `Theme.outline` focus ring; a disabled button refuses focus. Core controls expose roles, labels, and default actions. Full keyboard traversal and screen-reader coverage remain partial; no localization. |
 | Updates | Notify-only release check: one read-only `GET` to the public GitHub Releases API when `check_for_updates` is true (default), on the `vespera-update-check` background thread under one 5 s request budget and `https_only(true)`; failure is silent and the card keeps "Not checked yet"; success fills the Dashboard **Updates** card (Version, Latest) and shows "update available" only when the published version is strictly newer, with a leading `v`/`V` stripped and prereleases ordered numerically. The release URL is stored only to enable **Release page**, never displayed, and opening it refuses any scheme other than `https`. Off means no request at all: **Check now** is disabled and the callback returns early. The setting is written atomically (mode `0644`) to `$XDG_CONFIG_HOME/vespera/settings.toml`, and no download, install, or self-replace path exists; `.deb`/`.rpm` installs stay with the package manager. |
 | Editing | Toggle, enum stepper, slider, number/text, color + swatch, string array; slider value box and range badge (not on read-only, table, or workspace-count rows); `config set` preview with per-key restore, except restart-required keys, which never preview and wait for Save; `toml_edit` comment-preserving writes to the owner file with idempotent markers; raw saves exact text; a missing user main config is created from the Dashboard as a comment-only starter file validated, then published by an atomic no-clobber hard link (with a `create_new` copy fallback), so a file that appears meanwhile is never overwritten; when a packaged config is selected and no user config exists, **Copy configuration** copies the packaged bytes verbatim, validates a staged candidate, then publishes them the same way, with **Create blank configuration** as the secondary action; the General → Autostart picker stages the bare app ID for a native window and `flatpak run <flatpak-id>` for a Flatpak window, with native IDs treated as identifiers rather than guaranteed commands. |
-| Default Apps | Page and backend approved; page user-visible. Ten curated flat rows with the current default or `Not set`, a searchable installed-app chooser with a `Current` badge, immediate XDG `mimeapps.list` saves with private backups and page-local **Undo last change**, external-edit detection, no global Save/preview, keyboard focus trapped and returned, and a 920×600 layout. `src/mimeapps.rs` preserves comments, line endings, and unknown groups; `src/desktop_entries.rs` maps the curated categories to installed `.desktop` entries. Remaining: dead `empty`/`unset` presentation state, modal-background screen-reader modality, and no live watcher for external changes after a save. |
+| Default Apps | Page and backend landed (`2ddfc04`, page `ff8073c`); user-visible. Ten curated flat rows with the current default or `Not set`, a searchable installed-app chooser with a `Current` badge, immediate XDG `mimeapps.list` saves with private backups and page-local **Undo last change**, external-edit detection, no global Save/preview, keyboard focus trapped and returned, and a 920×600 layout. `src/ini.rs` is the shared byte-preserving INI writer; `src/mimeapps.rs` keeps comments, line endings, and unknown groups, treats `#` as value data because GKeyFile has no inline comments, and skips the backup, replace, and mtime change when a choice would render identical bytes; `src/desktop_entries.rs` maps the curated categories to installed `.desktop` entries. Remaining: dead `empty`/`unset` presentation state, modal-background screen-reader modality, and no live watcher for external changes after a save. |
 | Save safety | Revalidate eligible pending values; write and verify `0600` backups whose names include a hash of the full target path before the first rename; pre-validate a main-config-only staged candidate; record a `save-transaction.json` marker holding each target's original and published bytes and mode, then post-write `config validate` under one severity policy (block only when a diagnostic severity is not exactly `warning`, or when `valid` is false with no diagnostics; report warnings after success); roll back atomically through a same-directory temp plus rename. Reconcile an interrupted save from published bytes on the next start: restore a target still matching what Vespera published to its original bytes (or remove it when the save created it), leave an original alone, and keep the marker with named conflicts when a hand edit changed it; a merged config with no blocking diagnostics drops the marker, a validation that cannot run retries next start, and an unreadable marker moves to `save-transaction.corrupt.json` while a readable one blocks a new save. Undo/redo, per-row revert, restart badge, close guard, `0600` preview journal whose failed restores persist and retry on the next start; `0700` state directory with symlinked state paths refused; raw saves refuse an unreadable target; startup recovery failures surface in the UI; no privileged operations, auto-restart, or telemetry, and the only network request is the opt-out notify-only release check. |
 | External changes | 1 s watcher over main/includes/missing includes/preferred user config/sidecar; conflict banner; explicit Refresh and Discard changes & Refresh; pre-write check. Refresh (and Rescan, which shares it) re-resolves the root and promotes a user config that has appeared, upgrading only: a writable user root is never replaced, a user root that disappears keeps its path so the first-run card returns, and `--config`/`$VESPERA_CONFIG` stay pinned; the selected root is logged and a status line names it on switch. |
 | Routing | Sidecar destinations beside the main config; portal Browse; include added on save or first routed write; main-config route with badge; a new rule routed before a later rule file saves with a precedence note and status-line warning (later rules there win for the same keys), while a later empty list, a packaged target, or a target dropped from the merged entries still refuses; rows disable while blocked. |
@@ -182,17 +190,30 @@ cargo build
 
 CI runs fmt, clippy, build, and tests on every branch push (`.github/workflows/ci.yml`),
 and a push-only `package` job builds and verifies the artifacts; successful `main` builds
-also refresh the `continuous` prerelease after verification. 901 tests pass (512 unit,
-3 metadata-description integration, 29 packaging consistency, 357 headless journeys),
+also refresh the `continuous` prerelease after verification. 911 tests pass (515 unit,
+3 metadata-description integration, 36 packaging consistency, 357 headless journeys),
 none failing or ignored; journeys use the compiled Slint accessibility tree and need no
 display.
 
+Journeys reach a page through `TestApp::show_section`, which invokes the same
+`select-section` callback a sidebar click runs, because the testing backend cannot
+pointer-click a row clipped by the sidebar viewport; journeys that exercise pointer
+behaviour still click. The harness starts at 920×600, the documented minimum and
+`Theme.window-min-width`, instead of the testing backend's 800×600 fallback, which is
+narrower than any window a user can produce, so green covers the smallest reachable
+layout.
+
+Packaging builds `target/dist/vespera` with `--profile dist` (thin LTO, one codegen unit),
+while `cargo build --release` and `tools/install-local.sh` stay on the fast `release`
+profile, which pays no LTO. Both compiling CI jobs use `sccache` with `-fuse-ld=lld` and
+`CARGO_INCREMENTAL=0`.
+
 | Suite | Covers |
 | --- | --- |
-| Unit (`src/*.rs`) | Merge, comment preservation, rollback, crash recovery (published bytes, conflicts, corrupt markers, warning-only keep), the blocking-diagnostic policy (warning-only accepted, malformed report refused), includes, history, validation, routing, discovery/ignore, export (claimed timestamp windows, collision suffixes, first-free suffix), theme, tokenizer, prerequisites, chord normalization (exact normalized strings), action parsing, validator retry, single-instance locking, rule match selectors (exact layout, scrolling-column alone, only-window, output), Flatpak identity parsing and native-app-ID/Flatpak autostart selection, routed rule-order notes and merge order, 70 mimeapps preservation/freshness/backup/undo/symlink/refusal tests, desktop-entry and curated MIME discovery, conservative desktop-ID filtering, release-body parsing, dotted and prerelease version comparison, and update-settings defaults/round-trip/missing/corrupt/truncated. |
+| Unit (`src/*.rs`) | Merge, comment preservation, rollback, crash recovery (published bytes, conflicts, corrupt markers, warning-only keep), the blocking-diagnostic policy (warning-only accepted, malformed report refused), includes, history, validation, routing, discovery/ignore, export (claimed timestamp windows, collision suffixes, first-free suffix), theme, tokenizer, prerequisites, chord normalization (exact normalized strings), action parsing, validator retry, single-instance locking, rule match selectors (exact layout, scrolling-column alone, only-window, output), Flatpak identity parsing and native-app-ID/Flatpak autostart selection, routed rule-order notes and merge order, 72 mimeapps preservation/freshness/backup/undo/symlink/refusal tests, desktop-entry and curated MIME discovery, conservative desktop-ID filtering, release-body parsing, dotted and prerelease version comparison, and update-settings defaults/round-trip/missing/corrupt/truncated. |
 | `tests/metadata_descriptions.rs` | Generated descriptions, page map, parent-leaf sharing, removed options, pinned `0.1.0` / `2ccaa789a1fd` and 301-description count. |
 | `tests/ui_journeys.rs` | Navigation/search, control edits, undo/redo/reset/discard/save, accordion, Advanced, Dashboard Configuration/Compositor cards, the Updates card (initial lines, toggle persistence to Vespera's settings file, Check now disabled when the check is off, no install/download control, disabled Release page) and nav count pill, rule drafts/matches/layout/alone/only-window/output/notes, keybind pages/composer/wheel recording/conflict peers/layer scoping, raw gutter/highlighting/jumps, diagnostics (seeded include file/line/column, exact messages), close guard, routing, discovery/inventory/export, config-root promotion and pinned selections, packaged-config copy (offer, byte-exact, warning-only, refusals), conflicts, layout stability, About, workspace models, preview-journal crash recovery, state-root sweeping, second-thread root resolution, the General → Autostart native app-ID branch, 20 Default Apps page journeys (curated rows/current defaults, chooser search and Current badge, immediate save/undo, external-change protection, no global controls, keyboard focus loop, 920×600 layout, all-web MIME writes), and routed-rule precedence warnings (status note, validation warning, no error banner). |
-| `tests/packaging.rs` | Package identity and licence; `.deb`/`.rpm` metadata, dependencies, and disclaimers; the exact README independence disclaimer and a scan rejecting official, endorsed, affiliated, maintained-by, and member-of claims; asset install paths and sources, including the `freedesktop-desktop-entry` MPL-2.0 notice and its `CREDITS.md`/`PLAN.md` pins; desktop entry and icon identity; executable, offline packaging scripts; CI and release workflow pins kept in step. |
+| `tests/packaging.rs` | Package identity and licence; `.deb`/`.rpm` metadata, dependencies, and disclaimers; the exact README independence disclaimer and a scan rejecting official, endorsed, affiliated, maintained-by, and member-of claims; asset install paths and sources from `target/dist/vespera`, including the `freedesktop-desktop-entry` MPL-2.0 notice and its `CREDITS.md`/`PLAN.md` pins; desktop entry and icon identity; executable, offline packaging scripts on `--profile dist` while `tools/install-local.sh` stays `--release`; `[profile.dist]` ownership of LTO and codegen settings and `[profile.release]` staying on compiled-in defaults; CI and release workflow pins kept in step, including `--profile dist`, `sccache`, byte-identical `RUSTFLAGS`, and `lld` in every compiling job. |
 
 The rule and keybind corrections are pinned by
 `window_rule_matching_is_only_window_counts_minimized_floating_windows`,
@@ -234,11 +255,48 @@ The Default Apps page is pinned by
 `default_apps_page_fits_minimum_window_without_clipping`,
 `default_apps_chooser_tab_backtab_and_return_focus`, and
 `default_apps_chooser_writes_all_web_mimes`; 20 `default_apps_*` journeys run in total,
-alongside the 70 `mimeapps` unit tests.
+alongside the 72 `mimeapps` unit tests.
 
 Unit and journey names are in the suites; limits: [Known gaps](#known-gaps-and-issues).
 
 ## Known gaps and issues
+
+### Parked work
+
+**Portals page — dropped, not shipped.** A page for per-interface XDG desktop portal
+backend selection was designed, implemented, tested, and rejected four times in review. It
+is not in the shipped tree and has no milestone; do not describe it as shipped, planned, or
+coming soon.
+
+- **Why it was parked.** It writes session-wide portal configuration that affects every
+  application's file dialogs; `PLAN.md` scopes v1 to Umbriel configuration; and repeated
+  reviews found classes of bug from modelling `portals.conf` semantics incorrectly.
+- **Where the work is.** `/tmp/opencode/portals-parked.patch` (293 KB, 7 files, clean under
+  `git apply --check`). `/tmp` is ephemeral, so these findings are the real deliverable and
+  must be read before any future attempt.
+- **`portals.conf` semantics that the design got wrong** (the specification to follow on a
+  retry):
+  1. `xdg-desktop-portal` reads exactly one config per directory: for each lowercased
+     `XDG_CURRENT_DESKTOP` entry it tries `<desktop>-portals.conf`, else `portals.conf`.
+     They are alternatives, never precedence layers.
+  2. A write target must always be a `$XDG_CONFIG_HOME` file. System (`/etc/xdg`) and
+     vendor (`/usr/share`, data dirs) files are read-only, for display only, and must
+     never be loaded as the write object.
+  3. The created file must be one the portal will actually read: `umbriel-portals.conf`
+     only when the session's desktop list contains `umbriel`, otherwise `portals.conf`.
+  4. `*` means "first installed backend lexicographically" — an active preference, not
+     "no override". Removing a key is a separate operation.
+  5. `none` is case-sensitive. `default=none` disables only an interface with no key of
+     its own; an absent `UseIn` is not an unrestricted wildcard; `UseIn` matches every
+     `XDG_CURRENT_DESKTOP` entry.
+  6. GKeyFile has no inline comments: `#` is value data. This is the finding that produced
+     a real fix in shipped code (the Default Apps writer).
+  7. `XDG_DESKTOP_PORTAL_DIR`, when set, makes every other config directory irrelevant.
+     Desktop names must be validated (ASCII alphanumeric, `-`, `_`), and malformed
+     `.portal` D-Bus names rejected.
+  8. `xdg-desktop-portal-umbriel` implements InputCapture, ScreenCast, Screenshot, and
+     GlobalShortcuts — never FileChooser. Its shipped config sets `default=umbriel;gtk`
+     and a FileChooser backend of Luciole when installed, else gtk.
 
 ### High priority
 
@@ -280,8 +338,26 @@ Unit and journey names are in the suites; limits: [Known gaps](#known-gaps-and-i
   runner images differ; compare versions and payloads, not hashes.
 - Local packaging tools are absent on the current RakuOS 45 host: `cargo-deb` 3.8.0,
   `cargo-generate-rpm` 0.21.1, `appimagetool` 1.9.1, and `dpkg-deb` are not installed, so
-  `tools/package-local.sh` cannot build artifacts here. CI packaging and the test suite are
-  unaffected.
+  `tools/package-local.sh` cannot build artifacts here; it was syntax-checked, not run
+  end-to-end, and CI builds the artifacts. CI packaging and the test suite are unaffected.
+
+### Build profile and CI caching
+
+- `cargo deb --no-build` runs without `--profile dist`, so cargo-deb 3.8.0 classifies
+  `target/dist/vespera` as a non-built asset. Benign today: the package declares explicit
+  `depends`, has no `$auto`, the binary is already stripped, and the payload was verified
+  byte-identical to `target/dist/vespera`. It becomes relevant only if `$auto` dependency
+  generation or dbgsym generation is enabled.
+- sccache is pinned by version tag (`mozilla-actions/sccache-action@v0.0.9`), not by SHA,
+  consistent with the repository's other actions. It runs in the `package` job, which holds
+  job-level `contents: write`, so SHA pinning is stronger supply-chain hygiene if the
+  repository ever moves to SHA pins.
+- sccache shows no gain on the first run after landing (cold cache), and the `check` job
+  (`ubuntu-latest`) cannot share cache with `package` (`ubuntu-22.04`). Any CI speedup is
+  expected after the cache warms and is not yet measured.
+- Local packaging tools remain absent on this host, so the packaged artifacts were not
+  rebuilt locally; see the packaging bullet above. Reviewer verification of the `.deb` and
+  `.rpm` payloads is recorded in the Landed row.
 
 ### Save safety
 
@@ -344,12 +420,16 @@ Unit and journey names are in the suites; limits: [Known gaps](#known-gaps-and-i
 
 ### Default Apps
 
-- The backend and page are approved. `src/mimeapps.rs` preserves comments, line endings,
-  and unknown groups while rewriting `[Default Applications]`/`[Removed Associations]`;
-  it takes a private backup, refuses a file changed since load, atomically replaces the
+- The backend and page are landed: `2ddfc04` carries the writer and discovery, `ff8073c`
+  the page. `src/ini.rs` is the shared byte-preserving INI line model and writer;
+  `src/mimeapps.rs` rewrites `[Default Applications]`/`[Removed Associations]` in place,
+  takes a private backup, refuses a file changed since load, atomically replaces the
   target, and returns an undo handle. `src/desktop_entries.rs` discovers visible
-  `.desktop` entries and pins the curated category MIME lists. The backend, writer, MPL
-  notice, and packaging history is in `2ddfc04`; the page is uncommitted.
+  `.desktop` entries and pins the curated category MIME lists. GKeyFile has no inline
+  comments, so `#` is value data: `text/html=firefox.desktop # note` round-trips and is
+  replaced correctly, and the row displays the ` # note` text because that is what the
+  desktop environment reads. Choosing the current default renders identical bytes and
+  skips the backup, replace, and mtime change.
 - Low cleanup: the model's `empty` field is no longer read, and the row's `unset`
   presentation helper duplicates `current_text`; remove or consolidate them.
 - The chooser traps Tab/Escape and returns focus, but the dimmed page remains in the
@@ -531,15 +611,19 @@ Unit and journey names are in the suites; limits: [Known gaps](#known-gaps-and-i
 
 ## Recommended next steps
 
-1. **Packaging and robustness** — AUR/Nix, package signing or a repository if demand
+1. **Build pipeline follow-up** — read the next two CI runs to confirm the sccache hit rate;
+   the first run after landing is expected to be slower on a cold cache, and the `check`
+   job cannot share cache with `package`. Decide on SHA pinning for the sccache action if
+   the repository adopts SHA pins.
+2. **Packaging and robustness** — AUR/Nix, package signing or a repository if demand
    warrants, keyboard navigation and focus order; keep headless journeys in CI and add a
    separate screenshot job for layout/palette regressions.
-2. **Raw editor polish** — highlight opt-out or per-theme hue tuning if fixed hues
+3. **Raw editor polish** — highlight opt-out or per-theme hue tuning if fixed hues
    prove limiting.
-3. **Keybind polish** — saved named presets if live/curated ones prove insufficient.
-4. **Rule completeness** — cross-file consolidation, full match evaluator, bulk
+4. **Keybind polish** — saved named presets if live/curated ones prove insufficient.
+5. **Rule completeness** — cross-file consolidation, full match evaluator, bulk
    add/import.
-5. **Longer term** — maps/array editors, Noctalia config schema sidecar,
+6. **Longer term** — maps/array editors, Noctalia config schema sidecar,
    profiles/export/diff, a Flatpak host bridge, accessibility and i18n.
 
 ## Developer notes
@@ -551,7 +635,7 @@ Unit and journey names are in the suites; limits: [Known gaps](#known-gaps-and-i
 | `src/main.rs`, `src/lib.rs` | CLI/logging/instance entry; library target for tests. |
 | `src/app.rs` | UI state, callbacks, search, raw editor, rule/keybind models, autostart picker. |
 | `src/edit.rs`, `src/config.rs` | Preview/save/journal/rollback/doc edits including routed rule precedence; merge and provenance. |
-| `src/mimeapps.rs`, `src/desktop_entries.rs` | XDG mimeapps reader/writer and desktop-entry/MIME discovery (Default Apps backend and page). |
+| `src/ini.rs`, `src/mimeapps.rs`, `src/desktop_entries.rs` | Shared INI writer; XDG mimeapps reader/writer; desktop-entry/MIME discovery (Default Apps backend and page). |
 | `src/dependencies.rs`, `src/toml_syntax.rs` | Prerequisite table/gating; display-only tokenizer. |
 | `src/routing.rs`, `src/discovery.rs`, `src/export.rs` | Route sidecar; discovery/ignores; export. |
 | `src/file_picker.rs`, `src/watch.rs`, `src/instance.rs` | Portal pickers; watcher; instance lock. |

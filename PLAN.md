@@ -1,8 +1,8 @@
 # Vespera — a native settings app for Umbriel
 
 Status: M0–M3 first pass implemented; M4 packaging (prebuilt AppImage, Debian `.deb`,
-RPM `.rpm`) landed; M5 desktop integration has the Default Apps page landed and approved
-in the working tree, with remaining polish open. This file owns architecture, decisions,
+RPM `.rpm`) landed; M5 desktop integration has the Default Apps page landed and committed
+as `ff8073c`, with remaining polish open. This file owns architecture, decisions,
 milestones, and the implementation summary.
 
 Vespera is a Rust GUI for configuring [Umbriel](https://github.com/noctalia-dev/umbriel)
@@ -121,13 +121,14 @@ without explicit maintainer approval.
 - Curated pages: General, Appearance, Colors, Animation, Layout, Input, Outputs,
   Keybinds, Window Rules, Layer Rules, Workspaces, Effects, Overview/Hot Corners,
   Scratchpads, Session/Environment, Security, Include/DRM, Diagnostics, Raw TOML.
-- Default Apps page for the XDG `mimeapps.list` (landed in the working tree): ten curated
+- Default Apps page for the XDG `mimeapps.list` (landed): ten curated
   categories (Web browser, Mail, File manager, Terminal, Text editor, Image viewer, Video
   player, Music player, Calendar, PDF viewer), an installed-application chooser with
   search and a current badge, immediate atomic save with private backup and page-local
   undo, and `freedesktop-desktop-entry` discovery. A category choice writes every MIME in that
   category. The page has no global Save or preview; external edits are detected and never
-  overwritten.
+  overwritten. Values are read as the desktop environment reads them, so `#` is part of a
+  value rather than an inline comment, and choosing the current default writes nothing.
 - Read, edit, reset, undo/redo, comment-preserving writes.
 - Live preview through `umbriel config set`, with safe cancel/restore.
 - Validate before save with inline diagnostics (file, line, column).
@@ -156,6 +157,8 @@ without explicit maintainer approval.
 - Not a control panel for arbitrary Wayland compositors.
 - Not a general TOML editor; the raw editor is a fallback, not the product.
 - Not a replacement for Noctalia's own settings window.
+- Not a session-wide XDG desktop portal configuration tool. A Portals page was designed
+  and parked without a milestone; see the Parked work section in `.opencode/STATUS.md`.
 - No privileged operations, silent sudo, or automatic session restart.
 - No telemetry, accounts, or network services, beyond one recorded exception: a
   read-only `GET` to this repository's public GitHub Releases API to learn the latest
@@ -214,6 +217,7 @@ src/
   instance.rs      single-instance advisory lock
   metadata.rs      curated labels/descriptions, keybind metadata
   mimeapps.rs      XDG mimeapps.list reader/writer, atomic save, backup, undo
+  ini.rs           shared byte-preserving INI writer for `mimeapps.list`
   routing.rs       route sidecar and validation
   schema.rs        Umbriel schema types
   theme.rs         Noctalia palette import, M3 roles
@@ -583,8 +587,10 @@ Target behavior, not a description of current state.
 - **M4 — Polish and distribution (in progress).** Prebuilt x86_64 AppImage, `.deb`, and
   `.rpm` artifacts from tag-triggered stable releases landed, plus a rolling `continuous`
   prerelease refreshed from successful `main` builds, each shipping the project licence,
-  `CREDITS.md`, and the third-party MIT and MPL notices. Theme preview canvas, conflict
-  handling, accessibility pass, AUR/Nix, and Flatpak remain open.
+  `CREDITS.md`, and the third-party MIT and MPL notices. Packaged artifacts build from a
+  separate `dist` profile (thin LTO, one codegen unit) into `target/dist/vespera`, leaving
+  `cargo build --release` and `tools/install-local.sh` on the fast `release` profile. Theme
+  preview canvas, conflict handling, accessibility pass, AUR/Nix, and Flatpak remain open.
 - **M5 — Desktop integration (landed; polish remains).** Default Apps page for the XDG
   `mimeapps.list`: ten flat curated rows (Web browser, Mail, File manager, Terminal, Text
   editor, Image viewer, Video player, Music player, Calendar, PDF viewer), an
@@ -592,7 +598,7 @@ Target behavior, not a description of current state.
   with private backup and page-local undo, and `.desktop`/MIME discovery through
   `freedesktop-desktop-entry` 0.8.4 (`default-features = false`, MPL-2.0). A category
   choice writes every MIME in that category; the page has no global Save or preview. The
-  page is approved and uncommitted on `2ddfc04`. Remaining M5 polish: the chooser traps
+  page is approved and committed as `ff8073c`. Remaining M5 polish: the chooser traps
   keyboard focus but the dimmed page remains in the screen-reader tree, and there is no
   live watcher for external `mimeapps.list` changes after a save.
 

@@ -121,6 +121,7 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `src/edit.rs` | Writes |
 | `src/dependencies.rs` | Prereqs |
 | `src/mimeapps.rs` | XDG mimeapps reader/writer |
+| `src/ini.rs` | Shared INI writer (`mimeapps.list`) |
 | `src/desktop_entries.rs` | Desktop-entry/MIME discovery |
 | `src/config.rs` | Merge |
 | `src/discovery.rs` | Discovery |
@@ -163,8 +164,9 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `opencode.json` | Manager agent |
 | `.opencode/agents/` | Subagents |
 
-The Default Apps backend and page (`src/mimeapps.rs`, `src/desktop_entries.rs`,
-`ui/app.slint`) are landed, approved, and uncommitted; the page is user-visible.
+The Default Apps backend and page (`src/mimeapps.rs`, `src/ini.rs`,
+`src/desktop_entries.rs`, `ui/app.slint`) are landed and committed (`ff8073c`); the page is
+user-visible. `src/ini.rs` is the shared byte-preserving INI writer.
 
 ## Build, run, and check
 
@@ -184,6 +186,10 @@ cargo run -- --config ~/.config/umbriel/config.toml --umbriel /usr/bin/umbriel
 ```
 
 Environment: `VESPERA_CONFIG`, `VESPERA_UMBRIEL`, `UMBRIEL_BIN`, `RUST_LOG`.
+
+Packaged artifacts build the `dist` profile (`lto = "thin"`, `codegen-units = 1`) into
+`target/dist/vespera`; `cargo build --release` and `tools/install-local.sh` stay on the
+fast `release` profile, which pays no LTO.
 
 Build local packages into `target/package/`:
 

@@ -29,6 +29,12 @@ interface.
   - **Action required:** saved entries are not migrated. Remove an old host executable,
     an existing `/app/...` path, or an incorrect `flatpak run ...` value from
     General → Autostart and add the application again with **Pick app…**.
+- **Default Apps no longer corrupts a hand-written value containing `#`.** The XDG
+  `mimeapps.list` format has no inline comments, so `text/html=firefox.desktop # note` is
+  one value. Vespera previously read it as `firefox.desktop` and could rewrite it as
+  `newapp.desktop # note`, which is not a valid desktop ID; it now round-trips and is
+  replaced correctly. A row shows such a value including the ` # note` text, because that
+  is what the desktop environment reads. No action required.
 - **Window Rules routed before a later rule file now save with a precedence warning.**
   Adding a Window Rule to a routed file that loads before a later rule file writes the rule
   there instead of refusing. The route is unchanged and no existing include is reordered;
@@ -40,11 +46,18 @@ interface.
 
 ### Changed
 
+- **Source installs build faster.** `tools/install-local.sh` now builds the `release`
+  profile without link-time optimization, so it compiles in less time and installs a larger
+  binary (about 46 MB). The packaged AppImage, `.deb`, and `.rpm` artifacts use a separate
+  `dist` profile and are unchanged in size and behavior. No action is required.
 - The File Routing notice for a destination before a later same-kind rule now says new
   rules there will be ordered before that file and that its later rules win for the same
   keys. **Use main config** remains available when last precedence is wanted.
 - The save status line appends such rule-order notes after `Saved` and any
   validation-warning count.
+- Choosing the app that is already the default no longer rewrites `mimeapps.list`: when
+  the result would be identical there is no backup, no atomic replace, and no modification
+  time change. No action required.
 
 ## [0.1.0] — 2026-11-30
 

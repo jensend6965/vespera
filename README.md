@@ -69,7 +69,9 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Default Apps page for the XDG `mimeapps.list`: ten curated categories, an installed-app
   chooser with search and a Current badge, immediate atomic saves with backups and
   page-local **Undo last change**, and external-edit protection. The page has no global
-  Save or preview.
+  Save or preview. Re-choosing the app that is already the default leaves the file
+  untouched, and a hand-written value is read exactly as the desktop environment reads it,
+  where `#` is part of the value, not an inline comment.
 
 ## Themes
 
@@ -192,6 +194,11 @@ tools/install-local.sh
 Builds a release binary and installs it under `$XDG_BIN_HOME` (default `~/.local/bin`),
 with a desktop entry and icon under `$XDG_DATA_HOME` (default `~/.local/share`).
 
+A source install builds the fast `release` profile: no LTO, so it compiles quickly and
+installs a larger binary (about 46 MB). The packaged AppImage, `.deb`, and `.rpm` artifacts
+use the `dist` profile instead (thin LTO, one codegen unit, stripped debuginfo), which
+builds more slowly and ships the same binary size as before.
+
 ## Testing
 
 ```sh
@@ -201,12 +208,13 @@ cargo build
 cargo test
 ```
 
-901 tests: 512 unit, 3 metadata-description integration, 29 packaging consistency, and 357
+911 tests: 515 unit, 3 metadata-description integration, 36 packaging consistency, and 357
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on every push, pull request, and manual dispatch. On a push, a second job builds the
-AppImage, `.deb`, and `.rpm`, verifies them with `tools/verify-packages.sh`, and uploads
-`vespera-x86_64` as a workflow artifact kept for three days; successful `main` builds
-also refresh the rolling `continuous` prerelease with the same artifacts and `SHA256SUMS`.
+AppImage, `.deb`, and `.rpm` with the `dist` profile through `sccache` and `lld`, verifies
+them with `tools/verify-packages.sh`, and uploads `vespera-x86_64` as a workflow artifact
+kept for three days; successful `main` builds also refresh the rolling `continuous`
+prerelease with the same artifacts and `SHA256SUMS`.
 Branch pushes build, verify, and upload the workflow artifact without publishing, and pull
 requests run the checks only. Versioned GitHub Releases still need a `v<version>` tag
 matching the version in `Cargo.toml`, handled by the release workflow, which re-runs the
