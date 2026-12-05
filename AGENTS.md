@@ -22,7 +22,7 @@ sets `default_agent` to `vespera-orchestrator` (manager mode by default); others
 | Rust logic, config parsing/writing, validation, atomic writes, undo, CLI, build wiring | `@vespera-dev` |
 | Unit tests, Slint UI journeys, config-safety regressions, coverage gaps | `@vespera-tester` |
 | Root-causing build, test, runtime, Slint, and config-corruption failures | `@vespera-debugger` |
-| Slint layout, components, design tokens, accessibility, visual polish | `@vespera-ux` |
+| Slint layout, components, design tokens, accessibility, visual polish; uses the local `vespera-design-review` skill | `@vespera-ux` |
 | Read-only review of config safety, security, branding, licensing, scope, design, tests | `@vespera-reviewer` |
 | README, PLAN, STATUS, CREDITS, AGENTS.md, CONTRIBUTING.md, SECURITY.md, .github/, and docs/ updates | `@vespera-docs` |
 
@@ -60,10 +60,12 @@ sets `default_agent` to `vespera-orchestrator` (manager mode by default); others
 
 ### Agent configuration and resume
 
-`opencode.json`, `AGENTS.md`, `.opencode/agents/`, and `.opencode/STATUS.md` are
-intentionally tracked in git. The local `.gitignore` keeps matching patterns for them so
-stray local files stay out of the index; these paths were force-added with `git add -f`.
-A fresh clone restores the orchestrator configuration and the specialist roster.
+`opencode.json`, `AGENTS.md`, `.opencode/agents/`, `.opencode/skills/`, and
+`.opencode/STATUS.md` are intentionally tracked in git. The local `.gitignore` keeps
+matching patterns for them so stray local files stay out of the index; these paths were
+force-added with `git add -f`. A fresh clone restores the orchestrator configuration, the
+specialist roster, and the project skills. New skill files under `.opencode/` still need
+`git add -f`.
 
 To resume work after a machine reinstall:
 
@@ -186,6 +188,7 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `LICENSES/` | Third-party MIT/MPL notices |
 | `opencode.json` | Manager agent |
 | `.opencode/agents/` | Subagents |
+| `.opencode/skills/` | Project skills (design review) |
 
 The Default Apps backend (`src/mimeapps.rs`, `src/ini.rs`, `src/desktop_entries.rs`) is
 committed as `2ddfc04`, and its page (`ui/app.slint`) as `ff8073c`; the page is

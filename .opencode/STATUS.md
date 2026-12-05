@@ -1,25 +1,24 @@
 # Vespera — project status and handoff
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 **State:** M0–M3 first pass implemented, including raw TOML syntax highlighting. M5
 desktop integration: the Default Apps backend and page are landed and approved. 929 tests:
 516 unit, 3 metadata-description integration, 37 packaging consistency, and 373 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
-architecture and decisions. 0.1.1 is released: local HEAD and `origin/main` are `3771fec`
-("release: 0.1.1"), annotated tag `v0.1.1` (`ca2a9ba`) is pushed, release run `47524093950`
-succeeded, and `Vespera v0.1.1` is GitHub Latest with its four assets; `v0.1.0` remains
-present but is no longer Latest. This STATUS correction is a docs-only follow-up to the
-release commit and will be committed after. The Portals page was dropped and is parked with
-no milestone ([Parked work](#parked-work)).
+architecture and decisions. 0.1.1 is released: release commit `3771fec` ("release: 0.1.1"),
+annotated tag `v0.1.1` (`ca2a9ba`) is pushed, release run `47524093950` succeeded, and
+`Vespera v0.1.1` is GitHub Latest with its four assets; `v0.1.0` remains present but is no
+longer Latest. Current local HEAD and `origin/main` are `d4a954d` ("docs: record the 0.1.1
+release"). The design-review skill change is the uncommitted docs/agent-config follow-up.
+The Portals page was dropped and is parked with no milestone ([Parked work](#parked-work)).
 
 ## Checkpoint
 
-Checkpoint: `3771fec` (2026-12-05), the released "release: 0.1.1" commit; local HEAD and
-`origin/main` both point to `3771fec523c64d92b7dbf091b182d368435f8290`. Annotated tag
-`v0.1.1` (`ca2a9ba9b0f1ae577c4582e7bf298d058e48fa8d`) dereferences to that commit and is
-pushed. This STATUS correction is a docs-only follow-up to the release commit and awaits
-the orchestrator's commit.
+Checkpoint: the 0.1.1 release commit is `3771fec` (2026-12-05, "release: 0.1.1");
+annotated tag `v0.1.1` (`ca2a9ba9b0f1ae577c4582e7bf298d058e48fa8d`) dereferences to it
+and is pushed. Current local HEAD and `origin/main` are `d4a954d` ("docs: record the
+0.1.1 release"). The design-review skill change is uncommitted.
 
 ### 0.1.1 release checkpoint
 
@@ -126,6 +125,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Date | Item |
 | --- | --- |
+| 2026-12-05 | Local `vespera-design-review` skill added for `@vespera-ux` (`.opencode/skills/vespera-design-review/SKILL.md`). Original Vespera content: no npm package, no vendored third-party skill text, no telemetry, and no runtime dependency; `opencode.json` is untouched. The workflow reads `docs/DESIGN.md` and `ui/theme.slint`, renders exact 920×600 and 1180×780 captures (private headless compositor when tiling clamps the window size), inspects page-triggered overlays, uses journeys for interaction states the screenshot example cannot seed, and reports P0–P3 evidence-ranked findings with token-level fixes before editing. The ux agent description, body, and least-privilege skill permission are wired to it; `AGENTS.md` records the skills path. Test counts and release state are unchanged: no tests or dependencies added, 929 tests still pass, and 0.1.1 remains the release. |
 | 2026-12-05 | 0.1.1 released. Release commit `3771fec` ("release: 0.1.1"); annotated tag `v0.1.1` (`ca2a9ba9b0f1ae577c4582e7bf298d058e48fa8d`) dereferences to `3771fec`; local HEAD and `origin/main` are `3771fec`. Release run `47524093950` succeeded in 10m50s and published `Vespera v0.1.1` at 2026-12-05T13:27:06Z (draft false, prerelease false, Latest). Release body is the curated `CHANGELOG.md` `[0.1.1]` section (134 lines) with the wheel action-required note and no generated or install sections. Assets (bytes / SHA-256): AppImage 14,326,264 / `789cf59df1b63e5e752b760a584272c68fee929e89160c6f5d632faa12243157`; `.deb` 10,524,460 / `13ebeddde624410dbd727ae864bdbd9ea6af72901352583094a5f2ae81086dd9`; RPM 11,362,916 / `905cdb31628f2b429125841cb632098a391e4f9234f17d7c802118fd85713075`; `SHA256SUMS` 279 / `dc7494eb49c6b98876f3cedfe7eac37687baccc6a271a42043c667335c735e93`; each matches the API digest, `SHA256SUMS`, and an independent download-and-check. v0.1.0 remains present but is no longer Latest; the release is not immutable (deferred). |
 | 2026-12-05 | Metadata regenerated for Umbriel 0.1.0 revision `b111b9e3ff63` (commit `2026-12-03`). The asset covers 307 of 490 leaves (63%) on the 586-entry / 490-leaf / 23-section schema, six more described leaves than the preceding metadata asset. `input.mouse.scroll_wheel_step` moved to `layout.scrolling.scroll_step`; new descriptions include `window_rule[].match.is_fullscreen`, `appearance.blur.client_requests`, `input.focus.refocus_raises`, and the `input.mouse.scroll_factor` family. `tests/metadata_descriptions.rs` pins the revision, 307 descriptions, the removed path, and the new text. |
 | 2026-12-05 | Window-rule matching evaluates `match.is_fullscreen` from the live `fullscreen` flag deserialized in `src/umbriel.rs`. `match.is_cast_target` and `match.at_startup` lack a live data source, and the workspace selectors on scratchpad windows (`match.layout`, `match.is_alone`, `match.is_only_window`) remain unavailable because `umbriel windows` reports an empty workspace for them; every other selector is evaluated. Test: `window_rule_live_match_count_is_fullscreen` covers true/false selectors, app-ID combinations, and the non-matching case. |
@@ -604,6 +604,12 @@ coming soon.
 
 ### UX polish
 
+- First design-review pilot on the Dashboard found, as follow-ups not part of the skill
+  change: (P1) the discovery overlay's fixed 520 px height leaves ~295 px of empty list
+  with two rows, and it lacks a dialog focus trap, role, Escape handling, and initial
+  focus; (P2) the scrollbar handle misses 3:1 contrast, the read-only root says "No TOML
+  files found", and the Dashboard Metadata revision is proportional while About uses mono.
+  No test counts change.
 - No confirmation when reloading raw content and discarding edits (the button is
   explicit); no "remove key from file" reset (per-row revert removes pending edits
   only); no hover tooltips for paths or reset buttons; no Save/Discard/Cancel close
@@ -713,6 +719,7 @@ coming soon.
 | `tests/packaging.rs` | Packaging metadata and artifact consistency. |
 | `Cargo.toml` | Manifest; `cargo-deb` and `cargo-generate-rpm` metadata. |
 | `examples/screenshot.rs` | Dev-only README screenshot capture (not built into the app). |
+| `.opencode/skills/` | Project skills, including the local design-review skill for `@vespera-ux`. |
 
 ### Invariants
 
