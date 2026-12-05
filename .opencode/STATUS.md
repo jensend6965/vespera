@@ -6,22 +6,21 @@ Last updated: 2026-12-05
 desktop integration: the Default Apps backend and page are landed and approved. 927 tests:
 516 unit, 3 metadata-description integration, 36 packaging consistency, and 372 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
-architecture and decisions. `origin/main` is `f20746a`; local commits `73f80b0` (process
-discipline) and `5fc2ded` (push-state correction) are unpushed, and local HEAD is
-`5fc2ded`. Nine files are uncommitted: `README.md`, `src/app.rs`, `src/config.rs`,
-`tests/support/mod.rs`, `tests/ui_journeys.rs`, and `ui/app.slint` for the wheel-direction,
-search-memoization, merged Action-field, and README-imagery changes, plus this docs pass's
-`CHANGELOG.md`, `.opencode/STATUS.md`, and `docs/DESIGN.md` edits. None of it is committed
-or pushed. The Portals page was dropped and is parked with no milestone
-([Parked work](#parked-work)).
+architecture and decisions. `origin/main` and local HEAD are both `caabb04`
+("fix(keybinds): correct wheel direction and merge catalog search"), which contains the
+nine-file fix set; the earlier `73f80b0` (process discipline) and `5fc2ded` (push-state
+correction) are now pushed ancestors, and the working tree was clean at `caabb04`. This
+STATUS correction is a docs-only follow-up to that commit. The Portals page was dropped and
+is parked with no milestone ([Parked work](#parked-work)).
 
 ## Checkpoint
 
-Checkpoint at `f20746a` (2026-12-04): the pushed "Record dist profile, Default Apps
-corrections, parked Portals" documentation commit, level with `origin/main` per
-`git ls-remote`. It follows `3072831` (Default Apps `#`-value and no-op-save corrections,
-plus the journey-harness changes), which follows `30b6904` (build-speed profile split),
-which follows `ff8073c` (2026-12-04), the pushed "Add Default Apps page" commit. `ff8073c`
+Previous checkpoint: `f20746a` (2026-12-04), the pushed "Record dist profile, Default Apps
+corrections, parked Portals" documentation commit, which was level with `origin/main` per
+`git ls-remote` at the time. It follows `3072831` (Default Apps `#`-value and no-op-save
+corrections, plus the journey-harness changes), which follows `30b6904` (build-speed
+profile split), which follows `ff8073c` (2026-12-04), the pushed "Add Default Apps page"
+commit. `ff8073c`
 follows `2ddfc04` (2026-12-04), the pushed
 "Add native autostart app IDs and Default Apps backend" commit, which follows `f4df38d`
 (2026-12-04), the pushed "Fix Flatpak autostart IDs and routed rule precedence" commit,
@@ -36,26 +35,26 @@ branch push with a push-only package job), `82cbbed` (distinct Outputs row label
 refresh). GitHub repository is `vespera-umbriel-gui-settings`; `origin` uses that slug, and
 the release-check endpoint built from it returns HTTP 200.
 
-`f20746a` remains the last pushed commit. The unpushed local commits are `73f80b0`
-("process discipline rules and the gate correction") and `5fc2ded` ("docs: correct the
-recorded push state"), the latter being local HEAD; `git ls-remote origin main` still
-reports `f20746a296de783d8900e382fb1c38dc4c219a5c	refs/heads/main`. The working tree is
-not clean: `README.md`, `src/app.rs`, `src/config.rs`, `tests/support/mod.rs`,
-`tests/ui_journeys.rs`, and `ui/app.slint` are modified and uncommitted for the
-wheel-direction fix, rule-entry memoization, merged Action field, and README imagery
-restructure; this docs pass also modifies `CHANGELOG.md`, `.opencode/STATUS.md`, and
-`docs/DESIGN.md`. Nothing in the working tree is committed or pushed.
+Checkpoint at `caabb04` (2026-12-05): local HEAD and `origin/main`, per a push of
+`f20746a..caabb04 main -> main`; `git ls-remote origin main` reports
+`caabb045a6fb6481e912b1a2023dd2e6797b989b	refs/heads/main`. The fix set — `README.md`,
+`src/app.rs`, `src/config.rs`, `ui/app.slint`, `tests/ui_journeys.rs`,
+`tests/support/mod.rs`, `CHANGELOG.md`, `docs/DESIGN.md`, and `.opencode/STATUS.md` — is
+committed and pushed in that commit. The earlier `73f80b0` ("process discipline rules and
+the gate correction") and `5fc2ded` ("docs: correct the recorded push state") are now
+pushed ancestors. The working tree was clean at `caabb04`; this STATUS correction is a
+docs-only follow-up to that commit.
 `~/.local/bin/vespera` was built locally from the fast `release` profile at
 `73f80b0` (46,348,080 B), not from `dist` and not installed by CI; it predates the
-uncommitted code changes. The `30b6904` split moves packaged builds to `--profile dist`
+code changes in `caabb04`. The `30b6904` split moves packaged builds to `--profile dist`
 and adds sccache and `lld` to both compiling CI jobs, so the next `main` push refresh of
 the `continuous` prerelease is the first run that measures the cache; its result is not
 recorded here yet.
 
-Gate on the uncommitted tree: 927 tests (516 unit, 3 metadata-description, 36 packaging
+Gate at `caabb04`: 927 tests (516 unit, 3 metadata-description, 36 packaging
 consistency, 372 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
 `cargo clippy --all-targets -- -D warnings` clean.
-`origin/main` at `f20746a` carries the seven packaging tests added by `30b6904`;
+`f20746a` carried the seven packaging tests added by `30b6904`;
 `2ddfc04` carried 875 tests (506 unit, 3 metadata-description, 29 for packaging
 consistency, 337 headless journeys).
 `f4df38d` carried 788 tests (424 unit, 3 metadata-description, 24 packaging consistency,
