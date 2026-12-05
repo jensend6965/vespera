@@ -8,14 +8,83 @@ interface.
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-05
+
 ### Added
 
+- **A redesigned Dashboard.** The old summary grid is replaced by **Configuration**
+  (config file, source, includes, and pending edits, with **Open folder** and **Export
+  copy**), **Compositor** (installed Umbriel, the pinned metadata revision and commit date
+  with a matches/differs pill, the schema line, and live counts), and **Updates** cards. A
+  **Config files** card lists the TOML files with content in the folder, showing each
+  file's routing impact, with **Rescan**, **Open folder**, and **Export copy** actions; its
+  rows offer **Include**, **Exclude**, and **Unignore**. The Diagnostics sidebar item shows
+  the blocking-issue count, and the About page gains a **Schema** card with the option
+  count, the pinned metadata, and the write-safety summary.
+- **Notify-only release check.** One read-only `GET` to this repository's public GitHub
+  Releases API; the Dashboard **Updates** card shows the current and latest published
+  versions and marks an update only when the published version is strictly newer.
+  **Release page** opens the release in a browser. The startup check is on by default and
+  can be turned off; with it off, Vespera makes no outbound request at all, including the
+  manual **Check now**. It never downloads, executes, installs, or replaces anything, and
+  `.deb`/`.rpm` updates stay with the package manager. Failure is silent, and the
+  preference is stored in Vespera's own settings file, never Umbriel's configuration.
+- **Live Outputs choices.** When an output advertises modes, the Mode row becomes a
+  dropdown of `WxH@Hz` values plus `highest_refresh` and `highest_resolution`, with a text
+  field otherwise. Position is a two-field X/Y editor that never writes an empty array and
+  keeps typed values after a rejected commit.
+- **Copy a distribution's configuration on first run.** When Vespera falls back to a
+  packaged system configuration and no user config exists, the Dashboard offers **Copy
+  configuration**, which copies the packaged bytes exactly, validates them, and turns
+  editing on; **Create blank configuration** writes the starter file as the secondary
+  action. No offer is made over an explicit or environment-pinned selection.
 - **Default Apps page.** A new sidebar page lists ten curated categories (Web browser,
   Mail, File manager, Terminal, Text editor, Image viewer, Video player, Music player,
   Calendar, PDF viewer) with the current default. Choosing an installed application
   searches by name or app ID, marks the current choice, and saves immediately to the XDG
   `mimeapps.list` with a private backup and page-local **Undo last change**. External edits
   are detected and not overwritten, and the page has no global Save or preview.
+
+### Changed
+
+- **The keybind Action field searches the action catalog inline.** New keybind and Change
+  action share one Action field that filters the catalog as you type (fuzzy and
+  case-insensitive), with the results directly below it; the separate **Find an action** box
+  is gone. In New keybind, text not picked from the list is used as the action exactly as
+  typed; in Change action, typing only filters the catalog and the binding keeps its current
+  action until you pick a replacement. Picking an action that takes arguments opens its
+  argument editor. Because the typed text is the filter, pick the action first and then fill
+  in its arguments; typing an argument draft first hides the row you would click.
+- **The UI font follows the desktop interface font.** The family comes from the desktop's
+  configured font (`gsettings`, then GTK `settings.ini`, then `Sans`), including desktops
+  that use a coding font; paths, raw TOML, and code keep the separate monospace family.
+- **Option descriptions were refreshed for Umbriel 0.1.0 revision `b111b9e3ff63`
+  (commit `2026-12-03`).** The asset now covers 307 of 490 leaves (63%) on the 586-entry /
+  490-leaf schema. `input.mouse.scroll_wheel_step` moved to
+  `layout.scrolling.scroll_step`, and new descriptions cover
+  `window_rule[].match.is_fullscreen`, `appearance.blur.client_requests`,
+  `input.focus.refocus_raises`, and the `input.mouse.scroll_factor` family.
+- **Source installs build faster.** `tools/install-local.sh` now builds the `release`
+  profile without link-time optimization, so it compiles in less time and installs a larger
+  binary (about 46 MB). The packaged AppImage, `.deb`, and `.rpm` artifacts use a separate
+  `dist` profile and are unchanged in size and behavior. No action is required.
+- **Refresh picks up a new user config.** Refresh and Rescan re-resolve the main config and
+  promote a user configuration that has appeared, while never replacing a writable user
+  root or downgrading one that disappears; `--config` and `$VESPERA_CONFIG` stay pinned.
+- **Packages include the Default Apps page and its MPL-2.0 notice.** Prebuilt artifacts now
+  also ship the `freedesktop-desktop-entry` notice; the 0.1.0 artifacts predate both the
+  notice and the page.
+- **A rolling `continuous` prerelease.** Successful `main` builds publish an unsigned
+  `continuous` prerelease with the AppImage, `.deb`, `.rpm`, and `SHA256SUMS`; versioned
+  releases remain tag-triggered.
+- The File Routing notice for a destination before a later same-kind rule now says new
+  rules there will be ordered before that file and that its later rules win for the same
+  keys. **Use main config** remains available when last precedence is wanted.
+- The save status line appends such rule-order notes after `Saved` and any
+  validation-warning count.
+- Choosing the app that is already the default no longer rewrites `mimeapps.list`: when
+  the result would be identical there is no backup, no atomic replace, and no modification
+  time change. No action required.
 
 ### Fixed
 
@@ -24,11 +93,27 @@ interface.
   the opposite `WheelLeft` or `WheelRight`. It now records all four directions from the
   scroll direction Umbriel receives.
   - **Action required:** a wheel binding recorded with an earlier Vespera build now fires
-    on the opposite physical direction. Re-record it with the chord recorder, or swap
-    `WheelUp`/`WheelDown` and `WheelLeft`/`WheelRight` for that binding in the TOML.
-- **Sidebar search stays responsive with rules configured.** The search re-read and
-  re-parsed every loaded config file on each keystroke; rule entries are now read once per
-  loaded configuration, so typing in the search field no longer stalls. No action required.
+    in the opposite scroll direction Umbriel receives. Re-record it with the chord recorder,
+    or swap `WheelUp`/`WheelDown` and `WheelLeft`/`WheelRight` for that binding in the TOML.
+- **Window rules evaluate `match.is_fullscreen`.** The live window list now exposes the
+  fullscreen flag, so rules that match or exclude fullscreen windows show the correct live
+  match count. `match.is_cast_target` and `match.at_startup` still lack a live data source,
+  and the workspace selectors on scratchpad windows (`match.layout`, `match.is_alone`,
+  `match.is_only_window`) remain unavailable because `umbriel windows` reports an empty
+  workspace for them.
+- **Warning-only configurations save again.** Umbriel reports `valid: false` whenever any
+  diagnostic exists, warnings included, so a save whose only diagnostics were warnings was
+  refused. Every write now blocks only on a diagnostic other than a warning, reports
+  warnings after a successful save, and recovery keeps a save that produced no blocking
+  diagnostics.
+- **Outputs labels are no longer ambiguous.** The output card's workspace layout setting
+  reads **Layout mode** instead of sharing **Mode** with the display mode, and screen cast
+  effect has its own label.
+- **Dashboard detail rows stay legible.** The divider was vertically centred on the row and
+  could cut through the text; it is now anchored to the row top.
+- **Every toolbar action is keyboard-reachable.** Secondary toolbar actions join the tab
+  order, activate with Return or Space, show a focus ring, and do not take focus when
+  disabled; hidden **Unsaved** and **Conflict** badges no longer reserve width.
 - **Autostart uses the native app ID and `flatpak run` for Flatpak.** The General →
   Autostart app picker now adds the bare app ID reported by `umbriel windows` for a native
   window (for example `dev.noctalia.luciole`, `dev.vespera.Vespera`, or `steam`) instead
@@ -45,6 +130,9 @@ interface.
   `newapp.desktop # note`, which is not a valid desktop ID; it now round-trips and is
   replaced correctly. A row shows such a value including the ` # note` text, because that
   is what the desktop environment reads. No action required.
+- **Sidebar search stays responsive with rules configured.** The search re-read and
+  re-parsed every loaded config file on each keystroke; rule entries are now read once per
+  loaded configuration, so typing in the search field no longer stalls. No action required.
 - **Window Rules routed before a later rule file now save with a precedence warning.**
   Adding a Window Rule to a routed file that loads before a later rule file writes the rule
   there instead of refusing. The route is unchanged and no existing include is reordered;
@@ -53,29 +141,6 @@ interface.
   loaded later; the main config is the only target always after it. A later empty
   `window_rule = []`, a packaged target, or a target dropped from the merged configuration
   still blocks the save.
-
-### Changed
-
-- **The keybind Action field searches the action catalog inline.** New keybind and Change
-  action share one Action field that filters the catalog as you type (fuzzy and
-  case-insensitive), with the results directly below it; the separate **Find an action** box
-  is gone. In New keybind, text not picked from the list is used as the action exactly as
-  typed; in Change action, typing only filters the catalog and the binding keeps its current
-  action until you pick a replacement. Picking an action that takes arguments opens its
-  argument editor. Because the typed text is the filter, pick the action first and then fill
-  in its arguments; typing an argument draft first hides the row you would click.
-- **Source installs build faster.** `tools/install-local.sh` now builds the `release`
-  profile without link-time optimization, so it compiles in less time and installs a larger
-  binary (about 46 MB). The packaged AppImage, `.deb`, and `.rpm` artifacts use a separate
-  `dist` profile and are unchanged in size and behavior. No action is required.
-- The File Routing notice for a destination before a later same-kind rule now says new
-  rules there will be ordered before that file and that its later rules win for the same
-  keys. **Use main config** remains available when last precedence is wanted.
-- The save status line appends such rule-order notes after `Saved` and any
-  validation-warning count.
-- Choosing the app that is already the default no longer rewrites `mimeapps.list`: when
-  the result would be identical there is no backup, no atomic replace, and no modification
-  time change. No action required.
 
 ## [0.1.0] — 2026-11-30
 

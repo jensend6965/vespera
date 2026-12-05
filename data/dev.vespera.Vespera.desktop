@@ -2,7 +2,7 @@
 Type=Application
 Name=Vespera
 GenericName=Compositor Settings
-Comment=Configure the Umbriel Wayland compositor
+Comment=Unofficial settings GUI for the Umbriel Wayland compositor
 Exec=vespera
 Icon=dev.vespera.Vespera
 Terminal=false

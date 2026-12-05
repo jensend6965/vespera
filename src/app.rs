@@ -7709,7 +7709,11 @@ fn output_descriptor(output: &umbriel::OutputInfo) -> Option<String> {
 }
 
 /// `match.is_cast_target` and `match.at_startup` have no live data source in
-/// Umbriel 0.1.0, so a rule using them is only partly evaluated.
+/// Umbriel 0.1.0, so a rule using them is only partly evaluated. The workspace
+/// selectors (`match.layout`, `match.is_alone`, `match.is_only_window`) remain
+/// unavailable for scratchpad windows because `umbriel windows` reports an empty
+/// workspace for them; every other selector, including `match.is_fullscreen`, is
+/// evaluated.
 fn unevaluated_window_selector_note(rule: &Value) -> Option<String> {
     let configured = |suffix: &str| config::value_at_suffix(rule, suffix).is_some();
     match (
@@ -7738,6 +7742,7 @@ fn window_rule_matches(
         && bool_matches(get("match.is_floating"), window.floating)
         && bool_matches(get("match.is_focused"), window.focused)
         && bool_matches(get("match.is_pinned"), window.pinned)
+        && bool_matches(get("match.is_fullscreen"), window.fullscreen)
         && bool_matches(get("match.is_dialog"), !window.parent.is_empty())
         && bool_matches(get("match.is_scratchpad"), !window.scratchpad.is_empty())
         && bool_matches(get("match.is_alone"), workspace.is_alone(window))

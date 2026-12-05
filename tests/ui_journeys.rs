@@ -900,10 +900,12 @@ fn about_page_shows_version_license_and_disclaimer() {
     settle(300);
     assert_eq!(app.ui.get_page_title().as_str(), "About");
 
+    // Follow the crate version so a release bump does not need a test edit.
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     for text in [
         "About Vespera",
         "A native settings app for the Umbriel Wayland compositor.",
-        "Version 0.1.0",
+        version.as_str(),
         "GPL-3.0-or-later",
         "Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.",
         "Umbriel provides the configuration schema and user documentation that Vespera reads (MIT).",
@@ -1911,6 +1913,64 @@ fn window_rule_live_match_count_covers_is_maximized() {
     assert!(
         !detail.contains("2 windows"),
         "is_maximized = false counted maximized windows: {detail}"
+    );
+}
+
+const RULE_FULLSCREEN_SCHEMA: &str = r#"{
+    "version": "test",
+    "options": [
+        {"path": "window_rule[].match.app_id", "type": "string_or_string_array", "default": ""},
+        {"path": "window_rule[].match.is_fullscreen", "type": "bool", "default": false}
+    ]
+}"#;
+
+/// The live match count follows `match.is_fullscreen`: `true` counts only the
+/// fullscreen window, and `false` matches only the windowed one. Both windows sit
+/// on the same output and workspace, so no other selector can separate them.
+#[test]
+fn window_rule_live_match_count_is_fullscreen() {
+    let app = TestApp::new(
+        "rule-match-fullscreen",
+        "[[window_rule]]\nmatch.is_fullscreen = true\n\n\
+         [[window_rule]]\nmatch.is_fullscreen = false\n\n\
+         [[window_rule]]\nmatch.app_id = \"^full$\"\nmatch.is_fullscreen = false\n\n\
+         [[window_rule]]\nmatch.app_id = \"^windowed$\"\nmatch.is_fullscreen = true\n",
+        RULE_FULLSCREEN_SCHEMA,
+    );
+    refresh_live_rule_state(
+        &app,
+        r#"[
+            {"id":"win-full","app_id":"full","title":"Game","output":"DP-1","workspace":"DP-1:1","fullscreen":true},
+            {"id":"win-windowed","app_id":"windowed","title":"Editor","output":"DP-1","workspace":"DP-1:1","fullscreen":false}
+        ]"#,
+        r#"[
+            {"id":"DP-1:1","name":"main","index":1,"active":true,"layout":"dwindle"}
+        ]"#,
+    );
+
+    app.click_sidebar("Window Rules");
+    settle(300);
+    let rules = app.ui.get_rules();
+    assert_eq!(rules.row_count(), 4);
+    assert_eq!(
+        rules.row_data(0).unwrap().match_text.as_str(),
+        "1 window",
+        "is_fullscreen = true should match only the fullscreen window"
+    );
+    assert_eq!(
+        rules.row_data(1).unwrap().match_text.as_str(),
+        "1 window",
+        "is_fullscreen = false should match only the windowed window"
+    );
+    assert_eq!(
+        rules.row_data(2).unwrap().match_text.as_str(),
+        "0 windows",
+        "is_fullscreen = false must not match the fullscreen window"
+    );
+    assert_eq!(
+        rules.row_data(3).unwrap().match_text.as_str(),
+        "0 windows",
+        "is_fullscreen = true must not match the windowed window"
     );
 }
 

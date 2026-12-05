@@ -43,9 +43,13 @@ green, light, violet, and blue palettes.
 **Edit safely**
 
 - Live preview for scalar values through `umbriel config set`, restored on discard, undo,
-  or failure.
+  or failure. Restart-required options and workspace inventory keys never preview; they
+  stay pending until Save.
 - Comment- and format-preserving `toml_edit` writes to the owning file.
-- Validation before and after save, timestamped backups, and automatic rollback.
+- A save that changes only the main config is validated before it replaces the file. Saves
+  that add an include, span several files, or write through a route are validated after
+  publishing and rolled back if they fail; only a diagnostic other than a warning blocks a
+  save, and warnings are reported after it. Timestamped backups accompany config saves.
 - Undo/redo, per-row revert, restart badges, and crash recovery for interrupted saves and
   preview overrides; a hand edit made after a crash is kept, not overwritten.
 - One-second watcher for external file changes, with an explicit refresh.
@@ -58,6 +62,8 @@ green, light, violet, and blue palettes.
 
 **Organize**
 
+- Dashboard cards for configuration facts, the installed Umbriel and pinned metadata, and
+  the update check, plus a Config files inventory with Include/Exclude and routing impact.
 - Main config plus required and optional includes, with per-leaf provenance.
 - Per-section file routing and discovery of unloaded `.toml` files.
 - Window, layer, workspace, scratchpad, and security-context rules; window and layer rules
@@ -70,11 +76,11 @@ green, light, violet, and blue palettes.
   (`make model serial`; used when any EDID field exists, with missing fields rendered
   `Unknown`; connector-only when none do). Layer rules match namespace and layer, with the
   startup note.
-- Keybind list, chord recorder, and duplicate detection. The Action field searches the
-  action catalog as you type (fuzzy, case-insensitive) with results inline; in New keybind,
-  text not picked from the list becomes the action as typed, while in Change action typing
-  only filters the catalog and picking an action applies it. Picking an action that takes
-  arguments opens its composer.
+- Keybind list, chord recorder (keys and wheel directions with a modifier), and duplicate
+  detection. The Action field searches the action catalog as you type (fuzzy,
+  case-insensitive) with results inline; in New keybind, text not picked from the list
+  becomes the action as typed, while in Change action typing only filters the catalog and
+  picking an action applies it. Picking an action that takes arguments opens its composer.
   A layer is the strict `submap[name]` chord prefix, so whitespace before it or a malformed
   bracket is part of the chord; peers are compared after normalizing modifier names, order,
   and keysym case (`Super+K` and `Super+k` conflict). `super`, `logo`, and `win` all mean
@@ -85,8 +91,9 @@ green, light, violet, and blue palettes.
 - Palette import from the system theme files, plus an About page with license and credits.
 - Follows the running Noctalia palette; the same Dashboard is shown in the green, light,
   violet, and blue palettes at the top.
-- Notify-only update check: one request to the public GitHub Releases API, disableable,
-  and it never downloads or installs anything.
+- Notify-only update check: a read-only GitHub Releases API request, on by default and
+  disableable, and it never downloads, installs, or replaces anything; off means no
+  outbound request at all.
 
 **Desktop**
 
@@ -137,9 +144,9 @@ same three artifacts and `SHA256SUMS`. Stale assets from earlier builds are remo
 carries only the current build. It is an unsigned automated build of the latest `main`
 commit, not a stable release; versioned releases stay tag-triggered.
 
-Each artifact carries the project licence, `CREDITS.md`, and the third-party MIT and MPL
-notices, covering the Umbriel-derived descriptions, the Noctalia design language, and the
-Default Apps page.
+Packages from 0.1.1 onward include the Default Apps page and carry the project licence,
+`CREDITS.md`, and the third-party MIT and MPL notices. The 0.1.0 artifacts predate the MPL
+notice and the page; they carry the licence, `CREDITS.md`, and the MIT notices.
 
 Download the artifacts and `SHA256SUMS` from the same release, then check them from that
 directory:
@@ -158,7 +165,8 @@ chmod +x vespera-<version>-x86_64.AppImage
 ```
 
 The AppImage needs FUSE 2. If `libfuse2` is missing (common on Ubuntu 22.04+ and Debian
-12) or FUSE is otherwise unavailable, install `libfuse2` or run the file with
+12) or FUSE is otherwise unavailable, install `libfuse2` (or `libfuse2t64` on newer
+Ubuntu/Debian; on Fedora and RakuOS, `fuse` and `fuse-libs`) or run the file with
 `--appimage-extract-and-run`.
 
 **Debian and Ubuntu**
@@ -184,10 +192,12 @@ Flatpak is planned for later: the sandbox cannot execute the host `umbriel` bina
 
 ### Build and install from source
 
-Requires Rust 1.95 or newer (edition 2024; see
-[`rust-toolchain.toml`](rust-toolchain.toml)), plus `pkg-config`, `libfontconfig1-dev`, and
-`libfreetype-dev` on Debian/Ubuntu; `pkgconf`, `fontconfig`, and `freetype2` on Arch;
-`pkgconf-pkg-config`, `fontconfig-devel`, and `freetype-devel` on Fedora and RakuOS.
+Requires Rust 1.95 or newer (`rust-version` in `Cargo.toml`;
+[`rust-toolchain.toml`](rust-toolchain.toml) selects the stable channel), a C/C++ toolchain
+(`build-essential` on Debian/Ubuntu, `gcc` and `gcc-c++` on Fedora and RakuOS, `base-devel`
+on Arch), plus `pkg-config`, `libfontconfig1-dev`, and `libfreetype-dev` on Debian/Ubuntu;
+`pkgconf`, `fontconfig`, and `freetype2` on Arch; `pkgconf-pkg-config`, `fontconfig-devel`,
+and `freetype-devel` on Fedora and RakuOS.
 
 ```sh
 tools/install-local.sh
@@ -210,7 +220,7 @@ cargo build
 cargo test
 ```
 
-927 tests: 516 unit, 3 metadata-description integration, 36 packaging consistency, and 372
+929 tests: 516 unit, 3 metadata-description integration, 37 packaging consistency, and 373
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on every push, pull request, and manual dispatch. On a push, a second job builds the
 AppImage, `.deb`, and `.rpm` with the `dist` profile through `sccache` and `lld`, verifies
@@ -234,7 +244,8 @@ and the test suite.
 Bug reports and feature requests are welcome through the issue templates. **Pull requests
 are not being accepted for now**; the project is release-based and can be built from source
 during the early preview. See [CONTRIBUTING.md](CONTRIBUTING.md) for details, and
-[SECURITY.md](SECURITY.md) to report a vulnerability privately.
+[SECURITY.md](SECURITY.md) to report a vulnerability privately. Architecture, scope, and
+milestones are in [PLAN.md](PLAN.md).
 
 ## Credits
 

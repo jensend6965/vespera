@@ -380,6 +380,27 @@ fn workflow_step<'a>(workflow: &'a str, name: &str) -> &'a str {
     &workflow[start_offset..end_offset]
 }
 
+/// The trimmed lines of a shell `if` guard through its closing `fi`, so a
+/// workflow guard is pinned to print its diagnostic and exit non-zero instead of
+/// continuing to create a release.
+fn assert_guard_fails(lines: &[&str], guard: usize, message: &str, label: &str) {
+    let block: Vec<&str> = lines[guard..]
+        .iter()
+        .take_while(|line| **line != "fi")
+        .copied()
+        .collect();
+    assert!(
+        block
+            .iter()
+            .any(|line| line.contains("echo") && line.contains(message)),
+        "the {label} guard does not print `{message}`: {block:?}"
+    );
+    assert!(
+        block.contains(&"exit 1"),
+        "the {label} guard does not exit non-zero: {block:?}"
+    );
+}
+
 /// Leading spaces of a YAML line; the workflows indent with spaces only.
 fn indent_width(line: &str) -> usize {
     line.len() - line.trim_start().len()
@@ -1724,6 +1745,119 @@ fn ci_workflow_tests_every_branch_and_builds_packages_on_push() {
         publish_gate.contains("github.event_name==push")
             && publish_gate.contains("github.ref_type==tag"),
         "release.yml's `publish` job must publish only for a tag push, never a dispatch; its `if:` normalizes to `{publish_gate}`"
+    );
+}
+
+/// Stable release notes are curated in CHANGELOG.md. The publish step extracts
+/// the version section into a notes file and fails before touching a release
+/// when that section is missing or empty, instead of publishing generated notes.
+#[test]
+fn release_workflow_publishes_curated_changelog_notes_for_stable_releases() {
+    let workflow = text(".github/workflows/release.yml");
+    let step = workflow_step(&workflow, "Publish release");
+    let lines: Vec<&str> = step.lines().map(str::trim).collect();
+
+    assert!(
+        !step.contains("--generate-notes"),
+        "release.yml still asks gh for generated stable notes; CHANGELOG.md owns them: {step}"
+    );
+
+    let missing = lines
+        .iter()
+        .position(|line| line.contains(r#"grep -Fq "$heading" CHANGELOG.md"#))
+        .unwrap_or_else(|| {
+            panic!("release.yml does not check CHANGELOG.md for the release heading: {step}")
+        });
+    assert_guard_fails(
+        &lines,
+        missing,
+        "has no $heading section",
+        "missing-section",
+    );
+
+    let empty = lines
+        .iter()
+        .position(|line| line.contains(r#"grep -q '[^[:space:]]' "$notes""#))
+        .unwrap_or_else(|| {
+            panic!("release.yml does not reject an empty extracted notes file: {step}")
+        });
+    assert_guard_fails(&lines, empty, "section is empty", "empty-section");
+
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(r#"notes="$RUNNER_TEMP/"#)),
+        "release.yml does not extract the notes into a file under RUNNER_TEMP: {step}"
+    );
+    assert!(
+        step.contains(r#"awk -v heading="$heading""#)
+            && step.contains(r#"CHANGELOG.md > "$notes""#),
+        "release.yml does not extract the version section from CHANGELOG.md into the notes file: {step}"
+    );
+
+    let create = shell_command_text(step, "gh release create");
+    assert!(
+        create.contains(r#"--notes-file "$notes""#),
+        "the stable release must publish the curated CHANGELOG notes with --notes-file \"$notes\": {create}"
+    );
+
+    let commands = shell_command_text(step, "gh release");
+    let view_at = commands.find("gh release view").unwrap_or_else(|| {
+        panic!("the stable release is not probed with `gh release view` before creation: {step}")
+    });
+    let create_at = commands
+        .find("gh release create")
+        .expect("`gh release create` disappeared after it was found");
+    assert!(
+        view_at < create_at,
+        "the stable release must be probed with `gh release view` before `gh release create`: {commands}"
+    );
+
+    // A tag push starts with no checkout, so `CHANGELOG.md` is absent unless the
+    // publish job fetches it. The checkout must run before the notes extraction
+    // and must not persist the write-scoped token.
+    let workflow_lines: Vec<&str> = workflow.lines().collect();
+    let jobs = yaml_entry(&workflow_lines, 0, "jobs").expect("release.yml has no `jobs:` section");
+    let (_, publish) = yaml_entries(&jobs, 2)
+        .into_iter()
+        .find(|(name, _)| name == "publish")
+        .unwrap_or_else(|| panic!("release.yml has no `publish` job"));
+    let steps = ci_job_steps(&publish);
+    let checkout_at = steps
+        .iter()
+        .position(|step| ci_step_uses(step, "uses: actions/checkout"))
+        .unwrap_or_else(|| {
+            panic!(
+                "release.yml's `publish` job has no `actions/checkout` step, so a tag push cannot read CHANGELOG.md: {publish:#?}"
+            )
+        });
+    let publish_at = steps
+        .iter()
+        .position(|step| yaml_scalar(step) == "Publish release")
+        .unwrap_or_else(|| panic!("release.yml's `publish` job has no `Publish release` step"));
+    assert!(
+        checkout_at < publish_at,
+        "the `actions/checkout` step must run before `Publish release` reads CHANGELOG.md; checkout is step {checkout_at}, publish is step {publish_at}"
+    );
+
+    let checkout = &steps[checkout_at];
+    let checkout_first = checkout.first().expect("checkout step is empty");
+    let checkout_indent = indent_width(checkout_first);
+    let checkout_with = yaml_entry(checkout, checkout_indent + 2, "with").unwrap_or_else(|| {
+        panic!(
+            "the `actions/checkout` step in the `publish` job has no `with:` block, so it cannot disable persisted credentials"
+        )
+    });
+    let persist = yaml_entry(&checkout_with, checkout_indent + 4, "persist-credentials")
+        .unwrap_or_else(|| {
+            panic!(
+                "the `actions/checkout` step in the `publish` job does not set `with.persist-credentials`, so the write-scoped job token is stored in the workspace"
+            )
+        });
+    assert_eq!(
+        yaml_scalar(&persist),
+        "false",
+        "the `actions/checkout` step in the `publish` job must set `persist-credentials: false`"
     );
 }
 

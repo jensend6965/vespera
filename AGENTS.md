@@ -7,8 +7,9 @@ Vespera is an unofficial, community-built settings GUI for the
 Noctalia v5 visual language. It is **not** part of the Noctalia project, and nothing here
 may imply otherwise. `PLAN.md` owns architecture, milestones, licensing, and scope;
 `README.md` is the user summary. Status: M0–M3 first pass (schema browser, safe editing,
-rules/keybinds/raw, prerequisites, metadata) and M4 packaging (prebuilt x86_64
-AppImage/.deb/.rpm); see `.opencode/STATUS.md`.
+rules/keybinds/raw, prerequisites, metadata), M4 packaging (prebuilt x86_64
+AppImage/.deb/.rpm), and M5 Default Apps (landed); 929 tests; 0.1.1 is the current release
+(tagged after the release gate); see `.opencode/STATUS.md`.
 
 ## Agent orchestration and routing
 
@@ -59,10 +60,10 @@ sets `default_agent` to `vespera-orchestrator` (manager mode by default); others
 
 ### Agent configuration and resume
 
-`opencode.json`, `AGENTS.md`, `.opencode/agents/`, and `.opencode/STATUS.md` are tracked in
-git even though the local `.gitignore` still matches them, so they were force-added with
-`git add -f`. A fresh clone restores the orchestrator configuration and the specialist
-roster.
+`opencode.json`, `AGENTS.md`, `.opencode/agents/`, and `.opencode/STATUS.md` are
+intentionally tracked in git. The local `.gitignore` keeps matching patterns for them so
+stray local files stay out of the index; these paths were force-added with `git add -f`.
+A fresh clone restores the orchestrator configuration and the specialist roster.
 
 To resume work after a machine reinstall:
 
@@ -102,7 +103,9 @@ Any new file added under these ignored paths needs `git add -f` as well.
 
 - Vespera never corrupts a hand-written config: preserve comments, ordering, and formatting;
   never round-trip through `toml::Value`.
-- Validate before saving; show diagnostics with file, line, and column.
+- Validate before publishing a single-file save, and validate after publishing (with
+  rollback) when includes, multiple files, or routes are involved; show diagnostics with
+  file, line, and column.
 - Write atomically, keep a backup, support undo.
 - Live preview restores the previous state on cancel or failure.
 - Never run privileged operations, invoke silent `sudo`, or restart the session
@@ -150,6 +153,7 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `src/file_picker.rs` | Pickers |
 | `src/schema.rs` | Types |
 | `src/umbriel.rs` | Adapter |
+| `src/update.rs` | Release check |
 | `src/metadata.rs` | Metadata |
 | `src/theme.rs` | Palette |
 | `src/toml_syntax.rs` | Tokenizer |
@@ -177,13 +181,14 @@ Any new file added under these ignored paths needs `git add -f` as well.
 | `.github/` | CI and issue templates |
 | `PLAN.md` | Architecture |
 | `.opencode/STATUS.md` | State |
+| `CHANGELOG.md` | Release notes |
 | `CREDITS.md` | Credits |
 | `LICENSES/` | Third-party MIT/MPL notices |
 | `opencode.json` | Manager agent |
 | `.opencode/agents/` | Subagents |
 
-The Default Apps backend and page (`src/mimeapps.rs`, `src/ini.rs`,
-`src/desktop_entries.rs`, `ui/app.slint`) are landed and committed (`ff8073c`); the page is
+The Default Apps backend (`src/mimeapps.rs`, `src/ini.rs`, `src/desktop_entries.rs`) is
+committed as `2ddfc04`, and its page (`ui/app.slint`) as `ff8073c`; the page is
 user-visible. `src/ini.rs` is the shared byte-preserving INI writer.
 
 ## Build, run, and check
@@ -252,9 +257,9 @@ Needs Wayland or winit; `build.rs` compiles Slint (`ui/app.slint` errors).
   test-first, not test-after.
 - Every bug fix lands with a regression test that fails before the fix and names the bug;
   a fix without one is incomplete.
-- Config-safety behavior (validation before save, atomic write, backup, rollback, crash
-  recovery, preview restore) never changes without a test that would fail if the
-  guarantee regressed.
+- Config-safety behavior (pre-publish single-file validation, post-publish validation and
+  rollback, atomic write, backup, crash recovery, preview restore) never changes without a
+  test that would fail if the guarantee regressed.
 
 ### Working style
 

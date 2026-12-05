@@ -96,6 +96,49 @@ fn generated_metadata_covers_new_docs_and_drops_removed_options() {
     assert!(descriptions.contains_key("window_rule[].border_effect_unfocused"));
     assert!(!descriptions.contains_key("animation.windows_resize.wait_for_redraw"));
 
+    // Upstream moved the layout scroll step out of the mouse settings; the old
+    // path must stay gone and the new one must carry the layout-only caveat.
+    assert!(
+        !descriptions.contains_key("input.mouse.scroll_wheel_step"),
+        "input.mouse.scroll_wheel_step was renamed upstream and must not return"
+    );
+    assert_eq!(
+        description(&metadata, "layout.scrolling.scroll_step"),
+        "Logical pixels the strip moves per layout-scroll-* action, 1 to 1000. \
+         Global only. Scrolling inside applications is unaffected."
+    );
+
+    // The wheel multiplier is new and distinct from the touchpad multiplier.
+    let wheel_scroll_factor = "Application wheel scroll multiplier, 0.1 to 10.0, or per axis: \
+                               { horizontal = 2.0, vertical = 1.5 }.";
+    assert_eq!(
+        description(&metadata, "input.mouse.scroll_factor"),
+        wheel_scroll_factor
+    );
+    assert_eq!(
+        description(&metadata, "input.mouse.scroll_factor.horizontal"),
+        wheel_scroll_factor
+    );
+    assert_eq!(
+        description(&metadata, "input.mouse.scroll_factor.vertical"),
+        wheel_scroll_factor
+    );
+
+    // Fresh state and pointer descriptions from the regenerated docs.
+    assert_eq!(
+        description(&metadata, "window_rule[].match.is_fullscreen"),
+        "Fullscreen."
+    );
+    assert_eq!(
+        description(&metadata, "appearance.blur.client_requests"),
+        "Honor blur regions that clients request for their own surface."
+    );
+    assert_eq!(
+        description(&metadata, "input.focus.refocus_raises"),
+        "Raise the refocused window above its neighbors. Applies on workspace/output switch, \
+         layer unfocus, or closing a floating window. false keeps refocus to focus only."
+    );
+
     assert_eq!(
         metadata["umbriel_version"].as_str(),
         Some("0.1.0"),
@@ -103,12 +146,12 @@ fn generated_metadata_covers_new_docs_and_drops_removed_options() {
     );
     assert_eq!(
         metadata["umbriel_revision"].as_str(),
-        Some("2ccaa789a1fd"),
+        Some("b111b9e3ff63"),
         "metadata was generated from a different Umbriel revision"
     );
     assert_eq!(
         descriptions.len(),
-        301,
+        307,
         "the generated description count moved; regenerate and re-pin"
     );
 }

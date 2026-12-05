@@ -6,38 +6,31 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem. Please redact personal paths and config values,
-        and never attach your full real config. Security issues belong in the private
-        Security Advisories, not here.
+        Keep reports short, and redact personal paths and config values; never attach a
+        full real config. Security issues belong in the private
+        [Security Advisories](https://github.com/jensend6965/vespera-umbriel-gui-settings/security/advisories/new)
+        instead.
   - type: input
-    id: vespera-version
+    id: versions
     attributes:
-      label: Vespera version
-      description: Output of `vespera --version`.
-      placeholder: "vespera 0.1.0"
-    validations:
-      required: true
-  - type: input
-    id: umbriel-version
-    attributes:
-      label: Umbriel version and revision
-      description: Output of `umbriel --version`.
-      placeholder: "0.1.0 (2ccaa789a1fd)"
+      label: Versions
+      description: Output of `vespera --version` and `umbriel --version`, including the Umbriel revision if shown.
+      placeholder: "vespera 0.1.1 / Umbriel 0.1.0 (b111b9e3ff63)"
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: Distribution and session
-      description: Distribution, version, and compositor/session type.
-      placeholder: "Fedora 42, Wayland session"
+      label: System
+      description: Distribution, session, and install method (AppImage, .deb, .rpm, or source build); say whether the config is a single file or uses includes.
+      placeholder: "Fedora 42, Wayland, .rpm; single config file"
     validations:
       required: true
   - type: textarea
-    id: steps
+    id: what-happened
     attributes:
-      label: Steps to reproduce
-      description: The smallest sequence that shows the problem.
+      label: What happened?
+      description: The steps that trigger it, what you expected, and what happened instead.
       placeholder: |
         1. Run `vespera --config /tmp/vespera-test/config.toml`
         2. Open section ...
@@ -47,19 +40,13 @@ body:
   - type: textarea
     id: expected
     attributes:
-      label: Expected behavior
+      label: Expected behavior (optional)
     validations:
-      required: true
-  - type: textarea
-    id: actual
-    attributes:
-      label: Actual behavior
-    validations:
-      required: true
+      required: false
   - type: textarea
     id: logs
     attributes:
-      label: Logs
+      label: Logs (optional)
       description: A short `RUST_LOG=debug` excerpt around the failure, with personal data removed.
       render: text
     validations:
@@ -69,5 +56,5 @@ body:
     attributes:
       label: Config safety
       options:
-        - label: I reproduced this with a temporary config, and I have not attached a full real config.
+        - label: I reproduced this with a temporary config and did not attach my full real config.
           required: true

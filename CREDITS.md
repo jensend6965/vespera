@@ -12,9 +12,10 @@ shell by the Noctalia contributors.
 
 - Project: https://github.com/noctalia-dev/noctalia
 - License: MIT
-- Inspiration: design language only (radii, spacing, type scale, Material 3 color roles,
-  grouped settings rows). No Noctalia C++ code or assets are copied, and no Noctalia
-  logo or application artwork is used.
+- Inspiration: the radius scale follows Noctalia v5 `lib/ui/style.h` under MIT and is
+  cited in `ui/theme.slint`; the wider spacing scale and the control sizes are Vespera's
+  own adaptation, alongside the Material 3 color-role vocabulary and grouped settings rows.
+  No Noctalia palette colors, logos, wordmarks, icons, or application artwork are copied.
 - The upstream MIT notice for the referenced material is in
   `LICENSES/Noctalia-MIT.txt`.
 - Attribution: see the "Design language" section of `PLAN.md`.
@@ -52,6 +53,13 @@ Slint is used under its GPLv3 option.
 MIT/Apache-2.0 licenses. `ashpd` (MIT; https://github.com/bilelmoussaoui/ashpd)
 opens the XDG desktop file chooser portal. See `Cargo.lock` for the exact
 dependency set.
+
+`ureq` 2.12.1 (MIT OR Apache-2.0; https://github.com/algesten/ureq) performs the read-only
+GitHub Releases API request behind the documented notify-only release check in
+`src/update.rs`. It uses rustls, so no OpenSSL or native-tls is linked.
+
+`tracing-subscriber` 0.3 (MIT; https://github.com/tokio-rs/tracing) initializes logging
+and the `RUST_LOG` filter.
 
 `freedesktop-desktop-entry` 0.8.4 is used unmodified as a Rust dependency
 (`default-features = false`) for the Default Apps backend, not as copied source. It is

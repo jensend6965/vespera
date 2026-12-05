@@ -22,11 +22,12 @@ logos, wordmarks, and app icons are never used.
 M0–M3 first pass landed: schema browser and merge, safe editing with
 preview/backup/rollback and published-byte crash recovery, rules with live match evaluation
 (exact layout, scrolling-column alone, pinned-aware only-window with minimized peers,
-descriptor-aware output selectors; cast-target/startup flagged as not evaluated),
-layer-scoped keybind conflict details, routing and discovery, raw TOML with display-only
-syntax highlighting, option prerequisites, first-run creation of a missing user config,
-and generated metadata for Umbriel 0.1.0 revision `2ccaa789a1fd` (301 descriptions of 484
-leaves, 62%). M4 is in progress: tag-triggered stable releases publish prebuilt x86_64
+descriptor-aware output selectors, fullscreen state; cast-target/startup flagged as not
+evaluated), layer-scoped keybind conflict details, routing and discovery, raw TOML with
+display-only syntax highlighting, option prerequisites, first-run creation of a missing
+user config, and generated metadata for Umbriel 0.1.0 revision `b111b9e3ff63` (commit
+`2026-12-03`; 307 descriptions of 490 leaves, 63%, on the 586-entry / 490-leaf schema). M4
+is in progress: tag-triggered stable releases publish prebuilt x86_64
 AppImage, Debian `.deb`, and RPM `.rpm` artifacts with SHA-256 checksums, and a rolling
 `continuous` prerelease is refreshed from successful `main` builds, while the theme
 preview canvas, accessibility pass, AUR/Nix, and Flatpak remain open. Distribution is a
@@ -44,7 +45,7 @@ changes.
 
 | Capability | Interface | Use in Vespera |
 | --- | --- | --- |
-| Option schema | `umbriel config schema --json` | Controls, ranges, enums, defaults (580 entries, 484 leaves, 23 sections) |
+| Option schema | `umbriel config schema --json` | Controls, ranges, enums, defaults (586 entries, 490 leaves, 23 sections) |
 | Validation | `umbriel config validate --json` | Inline diagnostics with file/line/column; block bad saves |
 | Read effective value | `umbriel config get <key> --json` | Verify merged config and capture preview overrides |
 | Runtime override | `umbriel config set <key> <toml>` | Live preview without saving |
@@ -316,9 +317,13 @@ from Umbriel's Markdown option tables; curated overrides in `src/metadata.rs` wi
    sorted descriptions. Never hand-edit it.
 
 The asset records the Umbriel build it came from. Current: version `0.1.0`, revision
-`2ccaa789a1fd`, 301 of 484 leaves (62%). Curated overrides cover the most important
-pages; the largest remaining holes are per-event `animation.*` and the `scratchpad`,
-`workspace`, and `input` families.
+`b111b9e3ff63` (commit `2026-12-03`), 307 of 490 leaves (63%) on the 586-entry / 490-leaf,
+23-section schema. Curated overrides cover the most important pages; the largest remaining
+holes are per-event `animation.*` and the `scratchpad`, `workspace`, and `input` families.
+The refresh renamed `input.mouse.scroll_wheel_step` to
+`layout.scrolling.scroll_step` and added descriptions for
+`window_rule[].match.is_fullscreen`, `appearance.blur.client_requests`,
+`input.focus.refocus_raises`, and the `input.mouse.scroll_factor` family.
 
 **Upstream check (mandatory before changing descriptions):**
 
@@ -486,8 +491,8 @@ Current live data comes from one-shot CLI queries: outputs, windows, layers, wor
 reload or Refresh, not on a push stream. No IPC socket is required.
 
 Window rules are evaluated against the last live window and workspace lists: app ID,
-title, XDG tag, output, content type, floating/focused/pinned/dialog/scratchpad state,
-maximized and maximized-to-edges flags, `match.layout`, `match.is_alone`, and
+title, XDG tag, output, content type, floating/focused/pinned/fullscreen/dialog/scratchpad
+state, maximized and maximized-to-edges flags, `match.layout`, `match.is_alone`, and
 `match.is_only_window`. `match.layout` is an exact enum (`scrolling`, `dwindle`, `master`,
 `stacking`) as a string or array. `match.is_alone` mirrors Umbriel's scrolling-column rule:
 only tiled windows count, a scrolling workspace matches every window of its only occupied

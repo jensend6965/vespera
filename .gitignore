@@ -6,7 +6,9 @@
 __pycache__/
 *.py[cod]
 
-# Local-only AI tooling and working notes
+# Agent tooling and handoff notes are intentionally tracked: these paths were force-added
+# with `git add -f`. The patterns stay so stray local files remain out of the index; any new
+# file under them also needs `git add -f`.
 /AGENTS.md
 /STATUS.md
 /opencode.json

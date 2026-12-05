@@ -1,10 +1,10 @@
 [package]
 name = "vespera"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
-description = "A native settings app for the Umbriel Wayland compositor"
+description = "Unofficial native settings app for the Umbriel Wayland compositor"
 repository = "https://github.com/jensend6965/vespera-umbriel-gui-settings"
 readme = "README.md"
 keywords = ["wayland", "compositor", "settings", "slint", "umbriel"]

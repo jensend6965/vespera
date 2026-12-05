@@ -3662,7 +3662,7 @@ export component AppWindow inherits Window {
                                 }
 
                                 Text {
-                                    text: "Changes preview live through Umbriel before you commit them, and every save is validated first. Vespera writes the files atomically, keeps a backup, and keeps an undo history for the session.";
+                                    text: "Changes preview live through Umbriel before you commit them. Single-file saves are validated before publishing; multi-file and routed saves are validated immediately after and rolled back on failure. Vespera writes files atomically, keeps a backup, and keeps an undo history for the session.";
                                     color: Theme.on-surface-variant;
                                     font-family: Theme.font-family;
                                     font-size: Theme.font-caption;

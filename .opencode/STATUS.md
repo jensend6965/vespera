@@ -3,58 +3,43 @@
 Last updated: 2026-12-05
 
 **State:** M0–M3 first pass implemented, including raw TOML syntax highlighting. M5
-desktop integration: the Default Apps backend and page are landed and approved. 927 tests:
-516 unit, 3 metadata-description integration, 36 packaging consistency, and 372 headless
+desktop integration: the Default Apps backend and page are landed and approved. 929 tests:
+516 unit, 3 metadata-description integration, 37 packaging consistency, and 373 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
-architecture and decisions. `origin/main` and local HEAD are both `caabb04`
-("fix(keybinds): correct wheel direction and merge catalog search"), which contains the
-nine-file fix set; the earlier `73f80b0` (process discipline) and `5fc2ded` (push-state
-correction) are now pushed ancestors, and the working tree was clean at `caabb04`. This
-STATUS correction is a docs-only follow-up to that commit. The Portals page was dropped and
-is parked with no milestone ([Parked work](#parked-work)).
+architecture and decisions. The current release is 0.1.1, prepared but not committed or
+tagged: local HEAD is still `58f2d40` ("docs: record the pushed fix set"), and the release
+batch is uncommitted in the worktree. The release commit, tag `v0.1.1`, and push follow a
+green release gate. The Portals page was dropped and is parked with no milestone
+([Parked work](#parked-work)).
 
 ## Checkpoint
 
-Previous checkpoint: `f20746a` (2026-12-04), the pushed "Record dist profile, Default Apps
-corrections, parked Portals" documentation commit, which was level with `origin/main` per
-`git ls-remote` at the time. It follows `3072831` (Default Apps `#`-value and no-op-save
-corrections, plus the journey-harness changes), which follows `30b6904` (build-speed
-profile split), which follows `ff8073c` (2026-12-04), the pushed "Add Default Apps page"
-commit. `ff8073c`
-follows `2ddfc04` (2026-12-04), the pushed
-"Add native autostart app IDs and Default Apps backend" commit, which follows `f4df38d`
-(2026-12-04), the pushed "Fix Flatpak autostart IDs and routed rule precedence" commit,
-which follows `2543c3c` (2026-12-03), the RakuOS 45 host checkpoint. `2543c3c` follows
-`af44093` ("Record the live continuous release"), a docs-only commit that records the
-published `continuous` prerelease; `af44093` follows `25b3f7b` (the previous checkpoint).
-`083905a` (README palette captures, the rolling `continuous` prerelease and its hardening,
-and the tracked agent configuration and handoff files) is also pushed. Earlier pushed
-commits are `57599ad` (system UI font and `DetailRow` dividers), `812ac52` (CI on every
-branch push with a push-only package job), `82cbbed` (distinct Outputs row labels),
-`72077e1` (README hero, Outputs gallery image, and palette section), and `3464ed8` (hero
-refresh). GitHub repository is `vespera-umbriel-gui-settings`; `origin` uses that slug, and
-the release-check endpoint built from it returns HTTP 200.
+Previous checkpoint: `caabb04` (2026-12-05), the pushed "fix(keybinds): correct wheel
+direction and merge catalog search" commit, which follows `f20746a` (dist profile, Default
+Apps corrections, parked Portals) and the earlier pushes. The current local HEAD is
+`58f2d40` ("docs: record the pushed fix set"); the 0.1.1 release batch is uncommitted.
 
-Checkpoint at `caabb04` (2026-12-05): local HEAD and `origin/main`, per a push of
-`f20746a..caabb04 main -> main`; `git ls-remote origin main` reports
-`caabb045a6fb6481e912b1a2023dd2e6797b989b	refs/heads/main`. The fix set — `README.md`,
-`src/app.rs`, `src/config.rs`, `ui/app.slint`, `tests/ui_journeys.rs`,
-`tests/support/mod.rs`, `CHANGELOG.md`, `docs/DESIGN.md`, and `.opencode/STATUS.md` — is
-committed and pushed in that commit. The earlier `73f80b0` ("process discipline rules and
-the gate correction") and `5fc2ded` ("docs: correct the recorded push state") are now
-pushed ancestors. The working tree was clean at `caabb04`; this STATUS correction is a
-docs-only follow-up to that commit.
-`~/.local/bin/vespera` was built locally from the fast `release` profile at
-`73f80b0` (46,348,080 B), not from `dist` and not installed by CI; it predates the
-code changes in `caabb04`. The `30b6904` split moves packaged builds to `--profile dist`
-and adds sccache and `lld` to both compiling CI jobs, so the next `main` push refresh of
-the `continuous` prerelease is the first run that measures the cache; its result is not
-recorded here yet.
+### 0.1.1 release checkpoint (pre-commit)
 
-Gate at `caabb04`: 927 tests (516 unit, 3 metadata-description, 36 packaging
-consistency, 372 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
-`cargo clippy --all-targets -- -D warnings` clean.
-`f20746a` carried the seven packaging tests added by `30b6904`;
+The 0.1.1 release is prepared in the worktree and is not committed or tagged. Uncommitted
+release-batch files: `src/app.rs`, `src/umbriel.rs`, `Cargo.toml`, `Cargo.lock`,
+`assets/metadata.generated.json`, `.github/workflows/release.yml`,
+`data/dev.vespera.Vespera.desktop`, `ui/app.slint`, `ui/theme.slint`, `README.md`,
+`PLAN.md`, `.opencode/STATUS.md`, `AGENTS.md`, `CHANGELOG.md`, `CREDITS.md`, `.gitignore`,
+`.github/ISSUE_TEMPLATE/bug_report.yml`, `tests/metadata_descriptions.rs`,
+`tests/packaging.rs`, and `tests/ui_journeys.rs`. `Cargo.toml` and `Cargo.lock` are 0.1.1;
+the metadata asset is regenerated from Umbriel 0.1.0 revision `b111b9e3ff63` (commit
+`2026-12-03`). After the gate passes, commit the batch, push it, then create and push tag
+`v0.1.1`; the release workflow extracts the `[0.1.1]` section from `CHANGELOG.md` for the
+release notes. A post-release follow-up should only record the release commit and tag
+hashes, the workflow run, and the three artifact sizes/SHA-256 values from `SHA256SUMS`.
+
+### Release gate
+
+The gate for the 0.1.1 release commit is 929 tests (516 unit, 3 metadata-description, 37
+packaging consistency, 373 headless journeys), 0 failed, 0 ignored; the release commit
+re-runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+Earlier gates: `f20746a` carried the seven packaging tests added by `30b6904`;
 `2ddfc04` carried 875 tests (506 unit, 3 metadata-description, 29 for packaging
 consistency, 337 headless journeys).
 `f4df38d` carried 788 tests (424 unit, 3 metadata-description, 24 packaging consistency,
@@ -63,13 +48,17 @@ metadata-description, 24 packaging consistency, 334 headless journeys). Commit `
 carried 763 tests (404 unit, 3 metadata-description, 22 packaging consistency, 334 headless
 journeys).
 
+### Historical 0.1.0 artifacts
+
 CI run `46984264784` on `25b3f7b` passed: the `fmt, clippy, build, test` job took 7m16s,
 then `Build packages` verified, uploaded, and published. Publish created the `continuous`
 prerelease, a prerelease rather than Latest, with four assets: `SHA256SUMS` (279 B),
 `vespera-0.1.0-x86_64.AppImage` (14,076,408 B), `vespera_0.1.0_amd64.deb` (9,811,048 B),
 and `vespera-0.1.0-1.x86_64.rpm` (11,150,290 B). Its body reads "Automated unsigned build
 of main at 25b3f7bd1358562012046f65079884fe057a36b3. Verify SHA256SUMS before use. Stable
-releases use version tags." `v0.1.0` remains Latest and untouched.
+releases use version tags." At the time, `v0.1.0` remained Latest and untouched; it stays
+Latest until `v0.1.1` is published. The v0.1.0 release object was recreated after
+publication, so `v0.1.1` is the new stable anchor; never move a published tag.
 
 The earlier `72077e1` run (`46947805652`, 13m46s) passed both jobs and predates the
 `continuous` prerelease.
@@ -80,34 +69,27 @@ The earlier `72077e1` run (`46947805652`, 13m46s) passed both jobs and predates 
 | `vespera_0.1.0_amd64.deb` | `161fa19fc2f3bbaa04259a86edb35a7c6e3a1c4a5802bc3179205dbc96d442e8` | 9,791,876 |
 | `vespera-0.1.0-1.x86_64.rpm` | `b597323c6822f46f6d160b140952b01092389f40f483f08688a5f0c6990f14dd` | 11,129,480 |
 
-Artifacts sit in `target/package/`; `~/.local/bin/vespera` reports `vespera 0.1.0`
-(binary SHA-256
-`2ce15e8a42c9fab0d264cf7b91ebe31bbd9f79d5e96776904b83e19ba27994e9`, the local `release`
-build of `73f80b0`, 46,348,080 B). They
-describe `72077e1` and were not rebuilt for `3464ed8`; they remain valid there because
-that commit changes only a docs screenshot. The table predates `2ddfc04`, so it does not
-include the fixes. Rebuild them after any code, manifest, or packaging change.
+These hashes describe the 0.1.0 release and are historical; 0.1.1 assets are recorded only
+after the tag. Release notes state user-facing changes and required actions only; install
+steps and platform requirements stay in `README.md` (`CONTRIBUTING.md`, `AGENTS.md`).
 
-Release notes for that commit state user-facing changes and required actions only;
-install steps and platform requirements stay in `README.md` (`CONTRIBUTING.md`,
-`AGENTS.md`).
+### Environment
 
-Environment at `2ddfc04`: the project host is RakuOS 45 (Fedora 45 base, immutable bootc
+Environment at 0.1.1: the project host is RakuOS 45 (Fedora 45 base, immutable bootc
 image, packages layered with `rum`); the toolchain and build-dependency install is in the
-Landed table. `/usr/bin/umbriel` is Umbriel 0.1.0 built without git metadata, so
-`umbriel config schema --json` reports `revision: null`. The schema shape still matches the
-documented pinned shape — 580 entries / 484 leaves / 23 sections — and all 301 generated
-descriptions resolve to installed paths, so no schema path moved. Because this build
-reports `revision: null`, description text cannot be revision-checked; regeneration
-remains unverified. On this build the Dashboard **Metadata** pill reads "differs" and the
-**Umbriel** row is blank; accepted as-is per maintainer decision.
+Landed table. The installed `umbriel` is 0.1.0 at revision `b111b9e3ff63` (commit
+`2026-12-03`). `umbriel config schema --json` reports 586 entries / 490 leaves / 23
+sections, and all 307 generated descriptions resolve to installed paths. The pinned
+metadata revision matches the installed schema, so the Dashboard **Metadata** pill reads
+"matches".
 
 ## Where it lives
 
 - Project: this repository root (git).
 - Handoff note: this file, `.opencode/STATUS.md`, and the agent configuration
-  (`opencode.json`, `AGENTS.md`, `.opencode/agents/`) are tracked in git, so they travel
-  with a clone even though local ignore rules still match them.
+  (`opencode.json`, `AGENTS.md`, `.opencode/agents/`) are intentionally tracked in git.
+  `.gitignore` keeps matching patterns so stray local files stay out of the index; new
+  files under those paths need `git add -f`.
 - `PLAN.md` architecture/milestones; `README.md` user summary; `CREDITS.md` credits;
   `docs/` screenshots; `docs/DESIGN.md` design truth.
 - Build/run: `cargo build`, `cargo run`; install with `tools/install-local.sh` or a
@@ -128,7 +110,12 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Date | Item |
 | --- | --- |
-| 2026-12-05 | Keybind wheel recorder direction corrected. The recorder maps a positive Slint/winit vertical scroll delta to `WheelUp` and a positive horizontal delta to `WheelLeft`; both axes were inverted, and a negative delta now maps to `WheelDown`/`WheelRight`. Verified against winit 0.30.13 X11 buttons 4/5/6/7 and its Wayland negation, and against Umbriel's `src/input/cursor.cpp` axis mapping. A wheel binding recorded by an earlier Vespera build now fires the opposite physical direction and must be re-recorded or swapped in the TOML; `CHANGELOG.md` carries the action-required note. Tests: six new wheel journeys (four directions with Meta, Ctrl+Shift+Meta, dual-axis vertical precedence) plus the existing bare-wheel, consumption, and Escape journeys (9 wheel-related tests). |
+| 2026-12-05 | 0.1.1 release preparation (uncommitted). `Cargo.toml`/`Cargo.lock` move to 0.1.1 and the package description and desktop `Comment` say "Unofficial"; the release workflow extracts the `## [<version>]` CHANGELOG section into `RUNNER_TEMP`, rejects a missing or empty section before creating or updating a release, and publishes it with `--notes-file` instead of `--generate-notes`. `tests/packaging.rs` pins the curated-notes path. Tag `v0.1.1` is not created; it follows the release commit and gate. |
+| 2026-12-05 | Metadata regenerated for Umbriel 0.1.0 revision `b111b9e3ff63` (commit `2026-12-03`). The asset covers 307 of 490 leaves (63%) on the 586-entry / 490-leaf / 23-section schema, six more described leaves than the preceding metadata asset. `input.mouse.scroll_wheel_step` moved to `layout.scrolling.scroll_step`; new descriptions include `window_rule[].match.is_fullscreen`, `appearance.blur.client_requests`, `input.focus.refocus_raises`, and the `input.mouse.scroll_factor` family. `tests/metadata_descriptions.rs` pins the revision, 307 descriptions, the removed path, and the new text. |
+| 2026-12-05 | Window-rule matching evaluates `match.is_fullscreen` from the live `fullscreen` flag deserialized in `src/umbriel.rs`. `match.is_cast_target` and `match.at_startup` lack a live data source, and the workspace selectors on scratchpad windows (`match.layout`, `match.is_alone`, `match.is_only_window`) remain unavailable because `umbriel windows` reports an empty workspace for them; every other selector is evaluated. Test: `window_rule_live_match_count_is_fullscreen` covers true/false selectors, app-ID combinations, and the non-matching case. |
+| 2026-12-05 | About-page write-safety wording and Noctalia token provenance corrected. `ui/app.slint` now says single-file saves are validated before publishing, while multi-file and routed saves are validated immediately after and rolled back on failure. `ui/theme.slint` cites Noctalia v5 `lib/ui/style.h` (MIT; `LICENSES/Noctalia-MIT.txt`) for the radius scale; the wider spacing scale and the control sizes are Vespera's own adaptation, and palette roles and defaults are Vespera's own. |
+| 2026-12-05 | Public-readiness documentation corrections. README qualifies preview and validation behavior, links `PLAN.md`, adds the C/C++ toolchain and Rust 1.95+ prerequisites, and records artifact/MPL/FUSE details. CREDITS adds `ureq` 2.12.1 and `tracing-subscriber` 0.3 and corrects Noctalia token provenance. AGENTS records M5, 929 tests, `src/update.rs`/`CHANGELOG.md`, the Default Apps commit split, and that the agent files are tracked. The bug-report template asks for install method and config layout; `.gitignore` states the tracked agent paths were force-added. |
+| 2026-12-05 | Keybind wheel recorder direction corrected. The recorder maps a positive Slint/winit vertical scroll delta to `WheelUp` and a positive horizontal delta to `WheelLeft`; both axes were inverted, and a negative delta now maps to `WheelDown`/`WheelRight`. Verified against winit 0.30.13 X11 buttons 4/5/6/7 and its Wayland negation, and against Umbriel's `src/input/cursor.cpp` axis mapping. A wheel binding recorded by an earlier Vespera build now fires in the opposite scroll direction Umbriel receives and must be re-recorded or swapped in the TOML; `CHANGELOG.md` carries the action-required note. Tests: six new wheel journeys (four directions with Meta, Ctrl+Shift+Meta, dual-axis vertical precedence) plus the existing bare-wheel, consumption, and Escape journeys (9 wheel-related tests). |
 | 2026-12-05 | Rule-entry memoization for sidebar search. `ConfigModel::rule_entries` re-read and re-parsed every loaded config file on every call: roughly 1,234 calls and 79 ms of parsing per keystroke. Entries are now memoized per loaded config snapshot and invalidated naturally on reload and save. Release measurements on the 586-entry real-schema fixture with 40 keybinds and 12 window rules: query `a` 111.4→22.3 ms, `bl` 52.2→10.6 ms, `blur` 35.0→7.3 ms, `window` 107.9→20.8 ms; the cache is a pure hit after the first render, and result-row digests are byte-identical to a cache-bypass run. The remaining 3–13 ms is the prerequisite gate scan, an optional follow-up. Test: `rule_entries_uses_the_loaded_snapshot_without_rereading_files`. |
 | 2026-12-05 | Keybind Action field is the live catalog search. New and Change action share one Action and Chord row (Record only for New); the Action field is labelled "Action" with placeholder "Search action catalog", and the separate "Find an action" input and card are gone, with results rendered directly below the field. Filtering is fuzzy and case-insensitive over name, usage, and description, and ranked; the settings-page search is unchanged. In New keybind, text not picked from the list is used as the action exactly as typed; in Change action the field is search-only and the binding keeps its current action until a catalog pick. Picking an action that takes arguments opens the composer. Limitation, not a bug: a typed argument draft filters out the catalog row for that action, so pick the action first, then fill its arguments; the New hint says "Pick an action first if it takes arguments". |
 | 2026-12-05 | README imagery restructured. The hero image is removed from the README; `docs/screenshot-hero.png` stays on disk but is now unreferenced. The palette montage, four Dashboard captures, and the collapsed animated preview move to the top, the `## Themes` section is removed, and a Features bullet says Vespera follows the running Noctalia palette with the same Dashboard shown in the green, light, violet, and blue palettes at the top. |
@@ -154,7 +141,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 | 2026-12-02 | Notify-only release check. `src/update.rs` makes one read-only `GET` to `https://api.github.com/repos/jensend6965/vespera-umbriel-gui-settings/releases/latest` through `ureq` 2.12.1 with rustls TLS (no OpenSSL or native-tls), sending a `vespera/<version>` `User-Agent` and `Accept: application/vnd.github+json` under one 5 s budget covering connect, read, write, and the whole request, with `https_only(true)`, no retries, and no fallback host. It runs at startup only when `check_for_updates` is true (default true) on a background thread named `vespera-update-check` and marshals the result back with `slint::invoke_from_event_loop`; **Check now** is disabled while the check is off, and the Rust callback returns early without a request, so off means no outbound request at all, manual included. The toggle saves first to Vespera's own `$XDG_CONFIG_HOME/vespera/settings.toml` (fallback `$HOME/.config/vespera/settings.toml`, and an empty `XDG_CONFIG_HOME` counts as unset) with an atomic temp-plus-rename write, mode `0644`, never to Umbriel's configuration; a save failure keeps the old value and shows an error banner. An unreachable or failed request is silent: no banner, no retry, and the card keeps its previous state ("Not checked yet" initially). On success the new Dashboard **Updates** card shows the latest tag with a leading `v`/`V` stripped and an "update available" word pill only when the published version is strictly newer (missing and non-numeric components count as 0; a final release beats its own prerelease, and prerelease identifiers compare numerically so `rc10` beats `rc2`). The stored release URL is not displayed; it only enables **Release page**, which refuses any scheme other than `https`. The card offers only **Check now** and **Release page**; it never downloads, executes, installs, or replaces anything, and `.deb`/`.rpm` installs stay with the package manager. Unit tests cover release parsing, dotted and prerelease comparison, and settings defaults/round-trip/missing/corrupt/truncated; journeys mirror the card wiring offline (initial lines, toggle persistence, Check now disabled when the check is off, no install/download control, Release page disabled until a URL arrives). 758 tests (401 unit, 3 metadata-description integration, 21 packaging consistency, 333 headless journeys), 0 failed, 0 ignored. |
 | 2026-12-02 | Dashboard revamp, wheel-chord recording, and a journey-harness `HOME` leak fix. The Dashboard's 2×2 summary grid and the old preview/write-safety panel are gone, replaced by two section cards: **Configuration** (File, Source, Includes, Pending; Open folder and Export copy) and **Compositor** (Umbriel installed line, Metadata with the pinned revision, its commit date, and a "matches"/"differs" pill, Schema, live counts), above the kept **Config files** panel. A new `DetailRow` component renders the label/value rows; the summary component and its dedicated height token are deleted. Config-file rows now keep one right-aligned action cluster and show routing impact (`N sections`); `Load`/`Ignore` read **Include**/**Exclude** (callbacks unchanged, **Unignore** untouched), and absent actions no longer reserve width. The sidebar Diagnostics item carries a blocking-issue count pill and the accessible name `Diagnostics, N blocking issues` (`Diagnostics` at zero). About gained a **Schema** card with `schema_line`, the pinned metadata revision and commit date, and a preview/validation/atomic-write/undo explainer. The metadata asset gained `umbriel_commit_date` (`2026-11-29` for revision `2ccaa789a1fd`); the 301 descriptions are byte-identical. The chord recorder captures `WheelUp`/`WheelDown`/`WheelLeft`/`WheelRight` with modifiers through a scoped `scroll-event` overlay that consumes the wheel instead of scrolling the editor; a bare wheel is refused with `Hold a modifier and scroll.` because Umbriel requires a modifier, and Escape and focus loss still cancel. The journey harness now resolves fixture roots under `SERIAL` and caches the real `HOME`, so a plain app built on a second thread cannot land under a discovery app's temporary tree and leave a recreated tree behind; a second-thread regression test covers it. 758 tests (401 unit, 3 metadata-description integration, 21 packaging consistency, 333 headless journeys), 0 failed, 0 ignored. |
 | 2026-12-02 | Config-root re-resolution, first-run copying of the packaged configuration, and one validation policy at every write gate. The main config path was resolved once at startup, so a user config created later stayed invisible: Rescan kept re-reading the packaged file and editing stayed off. Refresh (and Rescan, which shares it) now re-resolves the root and **promotes** a user config that has appeared; promotion upgrades only, a writable user config is never replaced, and a user root that disappears keeps its path so the first-run card returns (deliberately no downgrade, unlike Umbriel's reload). `--config`/`$VESPERA_CONFIG` stay pinned; a new `ConfigSource` classification (`Explicit`, `Environment`, `User`, `Packaged`, `MissingUser`) names the selection, the selected root is logged, and a status line names it on switch. The watcher also baselines the missing preferred user config, so creating it raises the existing external-change banner while reload stays explicit. When a packaged config is selected, no user config exists, and the target resolves inside the user roots, the Dashboard now offers **Copy configuration** (primary) with **Create blank configuration** (secondary): the copy writes the packaged bytes verbatim (no `toml_edit` in the write path, so comments, ordering, and include lines survive), validates a staged candidate in the destination directory, publishes atomically with a no-clobber hard link (a `create_new` copy fallback), mode `0644`, never modifies the packaged file, and refuses an existing file or dangling symlink; success promotes the root, enables editing, and clears the offer. One `blocking_diagnostics` helper now governs all seven write gates (raw pre-publish and post-publish, creation, routed pre-publish and post-publish, crash recovery, and include install): Umbriel reports `valid: false` whenever any diagnostic exists, warnings included, so a missing include made a config "invalid" and every gate but creation refused it. A gate now blocks only when a diagnostic severity is not exactly `warning`, or when `valid` is false with no diagnostics, and reports warnings after success. Recovery keeps a save whose report is non-blocking and drops the marker; blocking reports still restore published bytes, conflicts still keep the marker, and a validation that cannot run still keeps it for the next start. 758 tests (401 unit, 3 metadata-description integration, 21 packaging consistency, 333 headless journeys), 0 failed, 0 ignored. |
-| 2026-12-02 | Test-driven development adopted as policy and the existing suite audited and repaired; production behavior unchanged. `CONTRIBUTING.md` gains a tracked **Development workflow** section: test-first for `src/`/`ui/` changes, a failing regression test for every bug fix, a test for every config-safety guarantee, the fmt/clippy/test/review gate, and a headless offline suite; `AGENTS.md` carries the same policy but is gitignored, so the tracked copy lives in `CONTRIBUTING.md`. Save/rollback tests now prove a rejected write never publishes: the target's inode and mtime stay put, the validator sees only the staged candidate, and no transaction marker is written. Five edit tests that silently returned when no `umbriel` binary was installed became fake-binary tests (four renamed so no test claims real-schema integration), and that module passes with `PATH=/nonexistent`; export collision tests claim a timestamp window and assert the exact `-0`/`-1` suffix, backed by a deterministic first-free-suffix test; the validator-retry test holds the script open, expects the busy error, proves the retry elapsed a lower bound, then succeeds; the single-instance test keeps a duplicated descriptor open, then waits to a deadline that reports elapsed time. A preview-journal test whose seeded journal the harness deleted before construction became a real crash-recovery journey, and the unused `StateMode::Reserved`/`with_reserved_state` harness mode was removed; the diagnostic-jump test seeds a real include diagnostic before construction instead of rewriting `validate.json` after it, and pins its file, line, and column; chord normalization pins exact normalized strings; restart-required revalidation and badges cover every restart-required key; diagnostic and backup-status messages pin exact text and paths; HOME/TMPDIR fixtures use a temp home, a cwd guard, and an outside-home probe with a `/var/tmp` fallback that panics rather than testing an editable config; shared state roots are swept after 24 hours instead of accumulating; and `tests/packaging.rs` pins the exact README independence disclaimer and rejects added official, endorsed, affiliated, maintained-by, and member-of claims. The suite finished green, 0 failed and 0 ignored. |
+| 2026-12-02 | Test-driven development adopted as policy and the existing suite audited and repaired; production behavior unchanged. `CONTRIBUTING.md` gains a tracked **Development workflow** section: test-first for `src/`/`ui/` changes, a failing regression test for every bug fix, a test for every config-safety guarantee, the fmt/clippy/test/review gate, and a headless offline suite; `AGENTS.md` carries the same policy. Save/rollback tests now prove a rejected write never publishes: the target's inode and mtime stay put, the validator sees only the staged candidate, and no transaction marker is written. Five edit tests that silently returned when no `umbriel` binary was installed became fake-binary tests (four renamed so no test claims real-schema integration), and that module passes with `PATH=/nonexistent`; export collision tests claim a timestamp window and assert the exact `-0`/`-1` suffix, backed by a deterministic first-free-suffix test; the validator-retry test holds the script open, expects the busy error, proves the retry elapsed a lower bound, then succeeds; the single-instance test keeps a duplicated descriptor open, then waits to a deadline that reports elapsed time. A preview-journal test whose seeded journal the harness deleted before construction became a real crash-recovery journey, and the unused `StateMode::Reserved`/`with_reserved_state` harness mode was removed; the diagnostic-jump test seeds a real include diagnostic before construction instead of rewriting `validate.json` after it, and pins its file, line, and column; chord normalization pins exact normalized strings; restart-required revalidation and badges cover every restart-required key; diagnostic and backup-status messages pin exact text and paths; HOME/TMPDIR fixtures use a temp home, a cwd guard, and an outside-home probe with a `/var/tmp` fallback that panics rather than testing an editable config; shared state roots are swept after 24 hours instead of accumulating; and `tests/packaging.rs` pins the exact README independence disclaimer and rejects added official, endorsed, affiliated, maintained-by, and member-of claims. The suite finished green, 0 failed and 0 ignored. |
 | 2026-12-01 | Prebuilt releases. A tag-triggered `.github/workflows/release.yml` on `ubuntu-22.04` (glibc 2.35 baseline) runs `cargo test --locked`, builds a release binary, and produces x86_64 AppImage, Debian `.deb`, and RPM `.rpm` artifacts through `tools/package-local.sh --no-build`; `tools/package-appimage.sh` builds the AppImage, and `tools/verify-packages.sh` checks every artifact's exact payload allowlist, package identity and version, the glibc 2.35 floor and RPM fontconfig/libgcc requirements, and `vespera --version`. `Cargo.toml` carries `.deb` and `.rpm` metadata: version 0.1.0, Vespera contributors, GPL-3.0-or-later, runtime dependencies (`libc6 (>= 2.35)`, `libfontconfig1`, `libgcc-s1`; `glibc >= 2.35`, `fontconfig`, `libgcc`), an empty Debian revision (`revision = ""`, keeping the artifact `vespera_<version>_amd64.deb`), and assets installing the binary, desktop file, SVG icon, README, CHANGELOG, and the licence and credits: the `.deb` puts LICENSE (as `copyright`), `README.md`, `CHANGELOG.md`, `CREDITS.md`, and both MIT notices (`LICENSES/Noctalia-MIT.txt`, `LICENSES/Umbriel-MIT.txt`) under `/usr/share/doc/vespera/`; the RPM puts the licence, `CREDITS.md`, and the notices under `/usr/share/licenses/vespera/` and `README.md`/`CHANGELOG.md` under `/usr/share/doc/vespera/`; the AppImage carries the licence at `usr/share/licenses/vespera/LICENSE` and `CREDITS.md` plus the notices under `usr/share/doc/vespera/`. The release job installs `rpm` and `rpm2cpio` (the jammy package provides `rpm2archive`) but not `cpio`; after the identity, version, and `Requires` checks, the verifier streams an RPM's payload with `rpm2archive -`, lists and extracts it with `tar`, enforces the exact allowlist, fails on an empty payload, and reports a non-zero exit status with the payload byte count and a no-stderr note. The workflow and packaging scripts read the version from a `[package]`-scoped `Cargo.toml` parse, and `tools/package-local.sh` and `tools/package-appimage.sh` refuse a non-x86_64 host. Releases attach the artifacts with `SHA256SUMS`: appimagetool 1.9.1 and the type-2 runtime 20251108 are pinned by URL and verified against workflow SHA-256 digests, while `cargo-deb` 3.8.0 and `cargo-generate-rpm` 0.21.1 are version-pinned installs from crates.io. `workflow_dispatch` builds without publishing; publishing requires a `v<Cargo version>` tag. Flatpak is deferred: the sandbox needs `flatpak-spawn --host` for the host `umbriel` binary and `--filesystem=home` for full config editing. `tools/install-local.sh` remains the source install. |
 | 2026-11-30 | Release hardening. Crash recovery is published-byte aware: `save-transaction.json` records each target's original and published bytes and mode, so on the next start a file still matching `published` is restored to its original bytes (or removed when the save created it), a file still matching `original` is left alone, and anything else is a conflict left untouched with the marker kept and an error naming the paths; a merged config with no blocking diagnostics drops the marker, and a hand edit made after a crash is never overwritten. An unreadable marker moves to `save-transaction.corrupt.json` and saving continues, while a readable marker still blocks a new save. A validation that cannot run keeps the marker and retries on the next start. Startup recovery failures, conflicts, corrupt-marker notices, and journal failures appear in the UI. Private state writers refuse symlinked state paths (`$XDG_STATE_HOME/vespera`, journal, backups, marker); a raw save whose target cannot be read fails before writing; first-run creation falls back to a no-clobber `create_new` write when hard links are unsupported; backup names include a hash of the full target path; and the pending banner no longer says "Previewing" when only restart-required keys wait for Save. |
 | 2026-11-30 | Config-safety hardening. A preview backup is dropped only after its restore succeeds: failures stay in the session and the journal, surface on discard and save (logged on close), and are retried on the next start; close is never blocked, and journal recovery keeps entries whose restore fails. Backups are written to `0600` files, fsynced, and read back before the first rename, so a backup failure aborts with every target untouched. Main-config-only saves pre-validate the staged same-directory candidate; every save records a `save-transaction.json` marker with each target's exact bytes and mode, multi-file and routed saves publish behind it, and failures roll back through a same-directory temp plus rename. An interrupted save is reconciled on the next start: kept when the merged config has no blocking diagnostics, otherwise restored from the marker. Restart-required keys (`general.autostart`, `general.xwayland`, `general.xwayland_native_resolution`, `general.xwayland_xsettings`, and `drm.*`) get no live override anywhere, including pre-save revalidation. Keybind rewrites stay in `toml_edit`. The state directory Vespera creates for its journals, backups, and markers is `0700`, and those files and the state temp files are `0600`; user config modes are untouched. |
@@ -183,7 +170,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Area | State |
 | --- | --- |
-| Foundation | Rust 2024, Slint 1.19 (GPLv3 option), GPL-3.0-or-later; live schema (`umbriel config schema --json`): 580 entries / 484 leaves / 23 sections; merge of main, `include.files`, and `include.optional.files` with Umbriel rules and per-leaf/rule provenance. |
+| Foundation | Rust 2024, Slint 1.19 (GPLv3 option), GPL-3.0-or-later; live schema (`umbriel config schema --json`): 586 entries / 490 leaves / 23 sections; merge of main, `include.files`, and `include.optional.files` with Umbriel rules and per-leaf/rule provenance. |
 | Packaging | Tag-triggered `.github/workflows/release.yml` on `ubuntu-22.04` (glibc 2.35 baseline) builds x86_64 AppImage, Debian `.deb`, and RPM `.rpm` artifacts after `cargo test --locked`, from a `--profile dist` binary at `target/dist/vespera` (thin LTO, one codegen unit) with `sccache` and `lld`; `tools/verify-packages.sh` checks each artifact, reading the `.rpm` payload with `rpm2archive` and `tar` (the release job installs `rpm` and `rpm2cpio`, not `cpio`), and `SHA256SUMS` is attached to the GitHub Release. `tools/package-local.sh [--no-build] [--verify]` builds the same set locally from the same profile. `Cargo.toml` declares `.deb`/`.rpm` runtime dependencies (`libc6 (>= 2.35)`/`libfontconfig1`/`libgcc-s1`; `glibc >= 2.35`/`fontconfig`/`libgcc`) and installs the binary, desktop file, SVG icon, LICENSE/copyright, README, CHANGELOG, `CREDITS.md`, the third-party MIT notices, and the `freedesktop-desktop-entry` MPL-2.0 notice. AppImage tooling is pinned (appimagetool 1.9.1, type-2 runtime 20251108) and checksum-verified. The packages do not bundle Umbriel, which remains a runtime dependency. Artifacts are unsigned with no package repository or auto-update; x86_64 only; AppImage needs FUSE (`libfuse2`) or `--appimage-extract-and-run`. Flatpak is deferred pending a `flatpak-spawn --host` bridge and `--filesystem=home`; source install remains via `tools/install-local.sh`. |
 | Theming and shell | Noctalia palette from generated GTK CSS with Qt fallback; token-only `ui/theme.slint` (`docs/DESIGN.md` is design truth); radii follow `appearance.corner_radius`; original `ui/icons/`; flat rows in bordered group panels, accordion tabs, search, Advanced gating, wrapping header, 1180×780 preferred / 920×600 minimum, `dev.vespera.Vespera` app id, single-instance lock. |
 | Pages | Dashboard with **Configuration**, **Compositor**, and **Updates** `DetailRow` cards plus the **Config files** inventory; Diagnostics with a blocking-count nav pill; About (`--section about`) with version/licence, the disclaimer, credits, and a **Schema** card (schema line, pinned metadata revision and commit date, write-safety explainer); per-output tabs whose Mode row is a live-mode dropdown of `WxH@Hz` values plus `highest_refresh`/`highest_resolution` when an output advertises modes (a text field otherwise), and whose `position` row is two integer fields, X then Y, that never write `[]`; inline string arrays; descriptions from Umbriel's MIT docs plus `src/metadata.rs`. |
@@ -197,7 +184,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 | Prerequisites | Static table in `src/dependencies.rs`; same-page off switch hides dependents, cross-file/runtime prerequisites keep the row with `Needs …` + notice, configured/pending rows never hide, informational notices have no badge, all-hidden groups drop; Raw, Diagnostics, and keybinds are not gated. |
 | Workspace inventory | `output.<name>.workspaces` is Dynamic (`"dynamic"`/omitted), Fixed count (1–64), or Named list (1–64 unique non-empty); non-inventory values show `Invalid value`; `min_workspaces` requires dynamic; model switches are pending edits and inventory keys never preview. |
 | Config files | Discovery of unloaded `.toml` files with whole-file **Include** or **Exclude**; routing impact (`N sections`) on each row; ignore manifest `$XDG_STATE_HOME/vespera/discovered.json`; Dashboard **Config files** card with **Rescan**, **Open folder**, **Export copy**. |
-| Rules | Window, layer, workspace, scratchpad, security-context; draft adds, delete, same-file reorder (cross-file refused); window and layer rules show live match counts from the last live query. Window rules evaluate `match.layout` as an exact enum (empty array unconstrained), scrolling-column `match.is_alone` (tiled only; every window of a scrolling workspace's only occupied column matches), `match.is_only_window` (floating and minimized peers count; pinned and scratchpad peers are ignored, and such a window itself never matches), and `match.output` (regex/substring against the connector or the monitor descriptor `<make> <model> <serial>`, used when any EDID field exists with missing fields rendered `Unknown`; connector-only when no EDID field exists, and no output never matches a configured selector). Rules using `match.is_cast_target`/`match.at_startup` carry a not-evaluated note. Layer rules match namespace and layer only, with the startup note. Apply-only. |
+| Rules | Window, layer, workspace, scratchpad, security-context; draft adds, delete, same-file reorder (cross-file refused); window and layer rules show live match counts from the last live query. Window rules evaluate `match.layout` as an exact enum (empty array unconstrained), scrolling-column `match.is_alone` (tiled only; every window of a scrolling workspace's only occupied column matches), `match.is_only_window` (floating and minimized peers count; pinned and scratchpad peers are ignored, and such a window itself never matches), `match.is_fullscreen` (the live fullscreen flag), and `match.output` (regex/substring against the connector or the monitor descriptor `<make> <model> <serial>`, used when any EDID field exists with missing fields rendered `Unknown`; connector-only when no EDID field exists, and no output never matches a configured selector). Rules using `match.is_cast_target`/`match.at_startup` carry a not-evaluated note. Layer rules match namespace and layer only, with the startup note. Apply-only. |
 | Keybinds | Paged list/detail with search; New and Change action share one Action field that fuzzy-searches the action catalog inline (case-insensitive over name/usage/description, results below the field; in New keybind, typed text not picked from the list is used as the action as typed, while in Change action typing only filters and the binding keeps its current action until a catalog pick; picking an action that takes arguments opens the composer), with a Change chord editor and Record for New; the recorder covers keys plus `WheelUp`/`WheelDown`/`WheelLeft`/`WheelRight` with modifiers, mapped from the scroll direction Umbriel receives (positive vertical delta is `WheelUp`, positive horizontal is `WheelLeft`; a bare wheel is refused with `Hold a modifier and scroll.`); catalog from `umbriel msg --help`; exact duplicates block and normalized duplicates warn. Conflicts are scoped to the strict `submap[name]` chord prefix (leading whitespace, an empty name, or a missing `]` is part of the chord; the table `submap` field is a post-action transition, not layer membership). Normalization folds modifier names, order, and keysym case (`Super+K` = `Super+k`); `super`/`logo`/`win` all mean Super, `meta` is not an alias, and a spaced `Super + K` is invalid and never normalizes. The detail page lists peers as full `chord · layer · source · action` in a list capped at `keybind-conflict-max-height` under a fixed header, inside a panel bound to `content-inner-width - panel-padding * 2`; exact-duplicate messages name the source file and layer; no preview. Writes stay in `toml_edit`, so regular tables, inline tables, and scalar bindings are updated in place with decor and comments preserved, and a scalar promoted to a table keeps its original decor. The row's `Conflict` badge renders with `if`, so a conflict-free row leaves its eliding action text the full width. |
 | Raw TOML | Exact-text editor with gutter, caret band, horizontal scrollbar; display-only highlighting for headers, keys, operators, strings, numbers, booleans, dates, comments, plain; syntax check before write, validation with rollback, diagnostics jump; the `Unsaved` badge renders only while dirty, so it reserves no width. |
 
@@ -212,8 +199,8 @@ cargo build
 
 CI runs fmt, clippy, build, and tests on every branch push (`.github/workflows/ci.yml`),
 and a push-only `package` job builds and verifies the artifacts; successful `main` builds
-also refresh the `continuous` prerelease after verification. 927 tests pass (516 unit,
-3 metadata-description integration, 36 packaging consistency, 372 headless journeys),
+also refresh the `continuous` prerelease after verification. 929 tests pass (516 unit,
+3 metadata-description integration, 37 packaging consistency, 373 headless journeys),
 none failing or ignored; journeys use the compiled Slint accessibility tree and need no
 display.
 
@@ -233,9 +220,9 @@ profile, which pays no LTO. Both compiling CI jobs use `sccache` with `-fuse-ld=
 | Suite | Covers |
 | --- | --- |
 | Unit (`src/*.rs`) | Merge, comment preservation, rollback, crash recovery (published bytes, conflicts, corrupt markers, warning-only keep), the blocking-diagnostic policy (warning-only accepted, malformed report refused), includes, history, validation, routing, discovery/ignore, export (claimed timestamp windows, collision suffixes, first-free suffix), theme, tokenizer, prerequisites, chord normalization (exact normalized strings), wheel direction mapping, action parsing, validator retry, single-instance locking, rule-entry snapshot memoization, rule match selectors (exact layout, scrolling-column alone, only-window, output), Flatpak identity parsing and native-app-ID/Flatpak autostart selection, routed rule-order notes and merge order, 72 mimeapps preservation/freshness/backup/undo/symlink/refusal tests, desktop-entry and curated MIME discovery, conservative desktop-ID filtering, release-body parsing, dotted and prerelease version comparison, and update-settings defaults/round-trip/missing/corrupt/truncated. |
-| `tests/metadata_descriptions.rs` | Generated descriptions, page map, parent-leaf sharing, removed options, pinned `0.1.0` / `2ccaa789a1fd` and 301-description count. |
-| `tests/ui_journeys.rs` | Navigation/search, control edits, undo/redo/reset/discard/save, accordion, Advanced, Dashboard Configuration/Compositor cards, the Updates card (initial lines, toggle persistence to Vespera's settings file, Check now disabled when the check is off, no install/download control, disabled Release page) and nav count pill, rule drafts/matches/layout/alone/only-window/output/notes, keybind pages/merged Action field search/composer/wheel-direction recording/conflict peers/layer scoping, raw gutter/highlighting/jumps, diagnostics (seeded include file/line/column, exact messages), close guard, routing, discovery/inventory/export, config-root promotion and pinned selections, packaged-config copy (offer, byte-exact, warning-only, refusals), conflicts, layout stability, About, workspace models, preview-journal crash recovery, state-root sweeping, second-thread root resolution, the General → Autostart native app-ID branch, 20 Default Apps page journeys (curated rows/current defaults, chooser search and Current badge, immediate save/undo, external-change protection, no global controls, keyboard focus loop, 920×600 layout, all-web MIME writes), and routed-rule precedence warnings (status note, validation warning, no error banner). |
-| `tests/packaging.rs` | Package identity and licence; `.deb`/`.rpm` metadata, dependencies, and disclaimers; the exact README independence disclaimer and a scan rejecting official, endorsed, affiliated, maintained-by, and member-of claims; asset install paths and sources from `target/dist/vespera`, including the `freedesktop-desktop-entry` MPL-2.0 notice and its `CREDITS.md`/`PLAN.md` pins; desktop entry and icon identity; executable, offline packaging scripts on `--profile dist` while `tools/install-local.sh` stays `--release`; `[profile.dist]` ownership of LTO and codegen settings and `[profile.release]` staying on compiled-in defaults; CI and release workflow pins kept in step, including `--profile dist`, `sccache`, byte-identical `RUSTFLAGS`, and `lld` in every compiling job. |
+| `tests/metadata_descriptions.rs` | Generated descriptions, page map, parent-leaf sharing, removed options, the renamed `layout.scrolling.scroll_step` and removed `input.mouse.scroll_wheel_step`, pinned `0.1.0` / `b111b9e3ff63` and 307-description count. |
+| `tests/ui_journeys.rs` | Navigation/search, control edits, undo/redo/reset/discard/save, accordion, Advanced, Dashboard Configuration/Compositor cards, the Updates card (initial lines, toggle persistence to Vespera's settings file, Check now disabled when the check is off, no install/download control, disabled Release page) and nav count pill, rule drafts/matches/layout/alone/only-window/output/fullscreen/notes, keybind pages/merged Action field search/composer/wheel-direction recording/conflict peers/layer scoping, raw gutter/highlighting/jumps, diagnostics (seeded include file/line/column, exact messages), close guard, routing, discovery/inventory/export, config-root promotion and pinned selections, packaged-config copy (offer, byte-exact, warning-only, refusals), conflicts, layout stability, About, workspace models, preview-journal crash recovery, state-root sweeping, second-thread root resolution, the General → Autostart native app-ID branch, 20 Default Apps page journeys (curated rows/current defaults, chooser search and Current badge, immediate save/undo, external-change protection, no global controls, keyboard focus loop, 920×600 layout, all-web MIME writes), and routed-rule precedence warnings (status note, validation warning, no error banner). |
+| `tests/packaging.rs` | Package identity and licence; `.deb`/`.rpm` metadata, dependencies, and disclaimers; the exact README independence disclaimer and a scan rejecting official, endorsed, affiliated, maintained-by, and member-of claims; asset install paths and sources from `target/dist/vespera`, including the `freedesktop-desktop-entry` MPL-2.0 notice and its `CREDITS.md`/`PLAN.md` pins; desktop entry and icon identity; executable, offline packaging scripts on `--profile dist` while `tools/install-local.sh` stays `--release`; `[profile.dist]` ownership of LTO and codegen settings and `[profile.release]` staying on compiled-in defaults; CI and release workflow pins kept in step, including `--profile dist`, `sccache`, byte-identical `RUSTFLAGS`, and `lld` in every compiling job; curated stable release notes extracted from the `CHANGELOG.md` version section into `RUNNER_TEMP`, rejected when the section is missing or empty, and published with `--notes-file` instead of `--generate-notes`. |
 
 The rule and keybind corrections are pinned by
 `window_rule_matching_is_only_window_counts_minimized_floating_windows`,
@@ -250,6 +237,7 @@ The rule and keybind corrections are pinned by
 `window_rule_live_match_count_is_alone_in_a_scrolling_column`,
 `window_rule_live_match_count_is_only_window_ignores_pinned_peers`,
 `window_rule_live_match_count_is_only_window_counts_minimized_peers`,
+`window_rule_live_match_count_is_fullscreen`,
 `window_rule_live_match_count_honors_output_selector`,
 `window_rule_live_match_count_honors_output_descriptor`,
 `window_rule_live_match_count_uses_a_partial_edid_descriptor`,
@@ -328,6 +316,26 @@ coming soon.
   signing, repository, or auto-update, and no non-x86_64 build. Artifacts target glibc
   2.35+; the AppImage needs FUSE (`libfuse2`) or `--appimage-extract-and-run`. Publishing
   requires a `v<Cargo version>` tag; `workflow_dispatch` only builds.
+
+### Public-release hardening (deferred)
+
+- **CI write scope and supply chain.** The `package` job holds job-level
+  `contents: write` on every branch push, and actions are pinned by tag
+  (`actions/checkout@v5`, `actions/upload-artifact@v4`,
+  `mozilla-actions/sccache-action@v0.0.9`). Add Dependabot and CodeQL, and pin every action
+  to a commit SHA.
+- **GitHub protections.** There is no branch or tag protection and no immutable releases.
+  The rolling `continuous` tag does not identify the build it carries; use a per-build tag
+  before enabling release immutability so a refresh never has to move a protected tag.
+- **Commit identity history.** Seven historical commits carry a personal email address.
+  They are already public; the maintainer decides whether to rewrite history or accept it.
+- **Release anchors.** The v0.1.0 release object was recreated after publication. v0.1.1 is
+  the new stable anchor; never move a published tag.
+- **PR-era files.** `CODE_OF_CONDUCT.md`, a pull-request template, DCO/CLA, and
+  `cargo-deny`/`cargo audit` are still missing. `.github/workflows/close-pull-requests.yml`
+  stays until pull requests open.
+- **Unreferenced asset.** `docs/screenshot-hero.png` remains on disk but is not referenced
+  by the README; either use it or delete it.
 
 ### Packaging
 
@@ -470,7 +478,7 @@ coming soon.
   path-like values; a future relaxation could allow internal ASCII spaces while still
   rejecting leading/trailing whitespace and `#`.
 - The MPL-2.0 notice `LICENSES/freedesktop-desktop-entry-MPL-2.0.txt` is committed in
-  `2ddfc04`. Existing artifacts predate it.
+  `2ddfc04`. Artifacts from 0.1.1 onward ship it; the 0.1.0 artifacts predate it.
 - `mimeapps.list` is shared with the desktop environment and other tools. The freshness
   check protects a Vespera save, but another writer can still change the file afterward;
   reload before editing.
@@ -515,7 +523,7 @@ coming soon.
 - Workspace inventory keys have no live preview by design. Named → Fixed → Named
   re-seeds numeric names; Undo/Reset restores the previous names, but the seed is not
   preserved.
-- Metadata coverage is 301 of 484 leaves (62%); the rest use heuristics, with the
+- Metadata coverage is 307 of 490 leaves (63%); the rest use heuristics, with the
   largest holes in per-event `animation.*` and the `scratchpad`, `workspace`, and
   `input` families. Tests never compare the asset with the installed schema; CI has no
   Umbriel, so the manual revision check in `PLAN.md` catches staleness.
@@ -644,22 +652,27 @@ coming soon.
 
 ## Recommended next steps
 
-1. **Build pipeline follow-up** — read the next two CI runs to confirm the sccache hit rate;
+1. **Public-release hardening** — address the deferred items in
+   [Public-release hardening](#public-release-hardening-deferred): CI write scope, action
+   SHA pins, Dependabot/CodeQL, GitHub protections and per-build `continuous` tags, the
+   historical commit-email decision, the v0.1.1 anchor, the missing PR-era files, and the
+   unreferenced hero image.
+2. **Build pipeline follow-up** — read the next two CI runs to confirm the sccache hit rate;
    the first run after landing is expected to be slower on a cold cache, and the `check`
    job cannot share cache with `package`. Decide on SHA pinning for the sccache action if
    the repository adopts SHA pins.
-2. **Packaging and robustness** — AUR/Nix, package signing or a repository if demand
+3. **Packaging and robustness** — AUR/Nix, package signing or a repository if demand
    warrants, keyboard navigation and focus order; keep headless journeys in CI and add a
    separate screenshot job for layout/palette regressions.
-3. **Raw editor polish** — highlight opt-out or per-theme hue tuning if fixed hues
+4. **Raw editor polish** — highlight opt-out or per-theme hue tuning if fixed hues
    prove limiting.
-4. **Keybind polish** — saved named presets if live/curated ones prove insufficient, and
+5. **Keybind polish** — saved named presets if live/curated ones prove insufficient, and
    keyboard-focusable action-catalog rows (an accessibility follow-up).
-5. **Search polish (optional)** — cache or narrow the `gate_for_key` prerequisite scan so
+6. **Search polish (optional)** — cache or narrow the `gate_for_key` prerequisite scan so
    broad sidebar queries stay under about 10 ms.
-6. **Rule completeness** — cross-file consolidation, full match evaluator, bulk
+7. **Rule completeness** — cross-file consolidation, full match evaluator, bulk
    add/import.
-7. **Longer term** — maps/array editors, Noctalia config schema sidecar,
+8. **Longer term** — maps/array editors, Noctalia config schema sidecar,
    profiles/export/diff, a Flatpak host bridge, accessibility and i18n.
 
 ## Developer notes
@@ -772,7 +785,9 @@ coming soon.
 1. Update the version in `Cargo.toml` and `CHANGELOG.md`, then commit.
 2. Push a `v<version>` tag that matches the Cargo version. `.github/workflows/release.yml`
    runs the tests, builds and verifies the x86_64 AppImage, `.deb`, and `.rpm` artifacts,
-   uploads them with `SHA256SUMS`, and creates or updates the GitHub Release.
+   uploads them with `SHA256SUMS`, and creates or updates the GitHub Release. Stable notes
+   come from the `## [<version>]` section of `CHANGELOG.md`; a missing or empty section
+   fails before any release is created or updated.
 3. `workflow_dispatch` builds and uploads the same artifacts without publishing.
 
 Build the same packages locally with `tools/package-local.sh --verify`; artifacts land in

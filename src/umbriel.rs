@@ -154,6 +154,8 @@ pub struct WindowInfo {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
+    pub fullscreen: bool,
+    #[serde(default)]
     pub maximized: bool,
     #[serde(default)]
     pub maximized_to_edges: bool,
@@ -188,6 +190,7 @@ impl Default for WindowInfo {
             focused: false,
             active: false,
             pinned: false,
+            fullscreen: false,
             maximized: false,
             maximized_to_edges: false,
             minimized: false,
