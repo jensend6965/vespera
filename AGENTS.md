@@ -8,8 +8,8 @@ Noctalia v5 visual language. It is **not** part of the Noctalia project, and not
 may imply otherwise. `PLAN.md` owns architecture, milestones, licensing, and scope;
 `README.md` is the user summary. Status: M0–M3 first pass (schema browser, safe editing,
 rules/keybinds/raw, prerequisites, metadata), M4 packaging (prebuilt x86_64
-AppImage/.deb/.rpm), and M5 Default Apps (landed); 929 tests; 0.1.1 is the current release
-(tagged after the release gate); see `.opencode/STATUS.md`.
+AppImage/.deb/.rpm), and M5 Default Apps (landed); 929 tests; 0.1.1 is the current release;
+see `.opencode/STATUS.md`.
 
 ## Agent orchestration and routing
 

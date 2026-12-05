@@ -6,39 +6,54 @@ Last updated: 2026-12-05
 desktop integration: the Default Apps backend and page are landed and approved. 929 tests:
 516 unit, 3 metadata-description integration, 37 packaging consistency, and 373 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
-architecture and decisions. The current release is 0.1.1, prepared but not committed or
-tagged: local HEAD is still `58f2d40` ("docs: record the pushed fix set"), and the release
-batch is uncommitted in the worktree. The release commit, tag `v0.1.1`, and push follow a
-green release gate. The Portals page was dropped and is parked with no milestone
-([Parked work](#parked-work)).
+architecture and decisions. 0.1.1 is released: local HEAD and `origin/main` are `3771fec`
+("release: 0.1.1"), annotated tag `v0.1.1` (`ca2a9ba`) is pushed, release run `47524093950`
+succeeded, and `Vespera v0.1.1` is GitHub Latest with its four assets; `v0.1.0` remains
+present but is no longer Latest. This STATUS correction is a docs-only follow-up to the
+release commit and will be committed after. The Portals page was dropped and is parked with
+no milestone ([Parked work](#parked-work)).
 
 ## Checkpoint
 
-Previous checkpoint: `caabb04` (2026-12-05), the pushed "fix(keybinds): correct wheel
-direction and merge catalog search" commit, which follows `f20746a` (dist profile, Default
-Apps corrections, parked Portals) and the earlier pushes. The current local HEAD is
-`58f2d40` ("docs: record the pushed fix set"); the 0.1.1 release batch is uncommitted.
+Checkpoint: `3771fec` (2026-12-05), the released "release: 0.1.1" commit; local HEAD and
+`origin/main` both point to `3771fec523c64d92b7dbf091b182d368435f8290`. Annotated tag
+`v0.1.1` (`ca2a9ba9b0f1ae577c4582e7bf298d058e48fa8d`) dereferences to that commit and is
+pushed. This STATUS correction is a docs-only follow-up to the release commit and awaits
+the orchestrator's commit.
 
-### 0.1.1 release checkpoint (pre-commit)
+### 0.1.1 release checkpoint
 
-The 0.1.1 release is prepared in the worktree and is not committed or tagged. Uncommitted
-release-batch files: `src/app.rs`, `src/umbriel.rs`, `Cargo.toml`, `Cargo.lock`,
-`assets/metadata.generated.json`, `.github/workflows/release.yml`,
-`data/dev.vespera.Vespera.desktop`, `ui/app.slint`, `ui/theme.slint`, `README.md`,
-`PLAN.md`, `.opencode/STATUS.md`, `AGENTS.md`, `CHANGELOG.md`, `CREDITS.md`, `.gitignore`,
-`.github/ISSUE_TEMPLATE/bug_report.yml`, `tests/metadata_descriptions.rs`,
-`tests/packaging.rs`, and `tests/ui_journeys.rs`. `Cargo.toml` and `Cargo.lock` are 0.1.1;
-the metadata asset is regenerated from Umbriel 0.1.0 revision `b111b9e3ff63` (commit
-`2026-12-03`). After the gate passes, commit the batch, push it, then create and push tag
-`v0.1.1`; the release workflow extracts the `[0.1.1]` section from `CHANGELOG.md` for the
-release notes. A post-release follow-up should only record the release commit and tag
-hashes, the workflow run, and the three artifact sizes/SHA-256 values from `SHA256SUMS`.
+GitHub release `Vespera v0.1.1` is published (`draft: false`, `prerelease: false`) at
+2026-12-05T13:27:06Z and `/releases/latest` resolves to v0.1.1; `v0.1.0` remains present
+but is no longer Latest. Release run `47524093950` (tag push `v0.1.1`) succeeded in 10m50s
+(13:16:22Z–13:27:12Z): "Build and verify packages" 10m31s, "Publish GitHub Release" 12s
+(checkout → download → curated notes → publish), and `Test (cargo test --locked)` passed.
+Companion CI on the same SHA passed fmt, clippy, build, and test. The release is not
+immutable (deferred hardening).
+
+The release body is the curated `CHANGELOG.md` `[0.1.1]` section (134 lines), including the
+wheel action-required note, with no generated notes or install sections; only the heading was
+stripped and blank lines differ. Exactly four assets were published; each SHA-256 matches the
+GitHub API digest, `SHA256SUMS`, and an independent download-and-check:
+
+| Asset | Bytes | SHA-256 |
+| --- | --- | --- |
+| `vespera-0.1.1-x86_64.AppImage` | 14,326,264 | `789cf59df1b63e5e752b760a584272c68fee929e89160c6f5d632faa12243157` |
+| `vespera_0.1.1_amd64.deb` | 10,524,460 | `13ebeddde624410dbd727ae864bdbd9ea6af72901352583094a5f2ae81086dd9` |
+| `vespera-0.1.1-1.x86_64.rpm` | 11,362,916 | `905cdb31628f2b429125841cb632098a391e4f9234f17d7c802118fd85713075` |
+| `SHA256SUMS` | 279 | `dc7494eb49c6b98876f3cedfe7eac37687baccc6a271a42043c667335c735e93` |
+
+The same-commit CI refresh of the `continuous` prerelease carries 0.1.1 filenames; its
+AppImage and `.deb` are byte-identical to the release assets, while its RPM is 7 bytes larger
+(11,362,923 vs 11,362,916) per the documented runner nondeterminism, and each asset matches
+its own `SHA256SUMS`.
 
 ### Release gate
 
-The gate for the 0.1.1 release commit is 929 tests (516 unit, 3 metadata-description, 37
-packaging consistency, 373 headless journeys), 0 failed, 0 ignored; the release commit
-re-runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+The released 0.1.1 gate is 929 tests (516 unit, 3 metadata-description, 37 packaging
+consistency, 373 headless journeys), 0 failed, 0 ignored; the release workflow's
+`Test (cargo test --locked)` passed, and companion CI passed `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, build, and test.
 Earlier gates: `f20746a` carried the seven packaging tests added by `30b6904`;
 `2ddfc04` carried 875 tests (506 unit, 3 metadata-description, 29 for packaging
 consistency, 337 headless journeys).
@@ -56,9 +71,10 @@ prerelease, a prerelease rather than Latest, with four assets: `SHA256SUMS` (279
 `vespera-0.1.0-x86_64.AppImage` (14,076,408 B), `vespera_0.1.0_amd64.deb` (9,811,048 B),
 and `vespera-0.1.0-1.x86_64.rpm` (11,150,290 B). Its body reads "Automated unsigned build
 of main at 25b3f7bd1358562012046f65079884fe057a36b3. Verify SHA256SUMS before use. Stable
-releases use version tags." At the time, `v0.1.0` remained Latest and untouched; it stays
-Latest until `v0.1.1` is published. The v0.1.0 release object was recreated after
-publication, so `v0.1.1` is the new stable anchor; never move a published tag.
+releases use version tags." At the time, `v0.1.0` was Latest and untouched; `v0.1.1`
+succeeded it on 2026-12-05, and `v0.1.0` remains present but is no longer Latest. The
+v0.1.0 release object was recreated after publication, so `v0.1.1` is the stable anchor;
+never move a published tag.
 
 The earlier `72077e1` run (`46947805652`, 13m46s) passed both jobs and predates the
 `continuous` prerelease.
@@ -69,9 +85,9 @@ The earlier `72077e1` run (`46947805652`, 13m46s) passed both jobs and predates 
 | `vespera_0.1.0_amd64.deb` | `161fa19fc2f3bbaa04259a86edb35a7c6e3a1c4a5802bc3179205dbc96d442e8` | 9,791,876 |
 | `vespera-0.1.0-1.x86_64.rpm` | `b597323c6822f46f6d160b140952b01092389f40f483f08688a5f0c6990f14dd` | 11,129,480 |
 
-These hashes describe the 0.1.0 release and are historical; 0.1.1 assets are recorded only
-after the tag. Release notes state user-facing changes and required actions only; install
-steps and platform requirements stay in `README.md` (`CONTRIBUTING.md`, `AGENTS.md`).
+These hashes describe the 0.1.0 release and are historical; the 0.1.1 assets are recorded
+above. Release notes state user-facing changes and required actions only; install steps and
+platform requirements stay in `README.md` (`CONTRIBUTING.md`, `AGENTS.md`).
 
 ### Environment
 
@@ -110,7 +126,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Date | Item |
 | --- | --- |
-| 2026-12-05 | 0.1.1 release preparation (uncommitted). `Cargo.toml`/`Cargo.lock` move to 0.1.1 and the package description and desktop `Comment` say "Unofficial"; the release workflow extracts the `## [<version>]` CHANGELOG section into `RUNNER_TEMP`, rejects a missing or empty section before creating or updating a release, and publishes it with `--notes-file` instead of `--generate-notes`. `tests/packaging.rs` pins the curated-notes path. Tag `v0.1.1` is not created; it follows the release commit and gate. |
+| 2026-12-05 | 0.1.1 released. Release commit `3771fec` ("release: 0.1.1"); annotated tag `v0.1.1` (`ca2a9ba9b0f1ae577c4582e7bf298d058e48fa8d`) dereferences to `3771fec`; local HEAD and `origin/main` are `3771fec`. Release run `47524093950` succeeded in 10m50s and published `Vespera v0.1.1` at 2026-12-05T13:27:06Z (draft false, prerelease false, Latest). Release body is the curated `CHANGELOG.md` `[0.1.1]` section (134 lines) with the wheel action-required note and no generated or install sections. Assets (bytes / SHA-256): AppImage 14,326,264 / `789cf59df1b63e5e752b760a584272c68fee929e89160c6f5d632faa12243157`; `.deb` 10,524,460 / `13ebeddde624410dbd727ae864bdbd9ea6af72901352583094a5f2ae81086dd9`; RPM 11,362,916 / `905cdb31628f2b429125841cb632098a391e4f9234f17d7c802118fd85713075`; `SHA256SUMS` 279 / `dc7494eb49c6b98876f3cedfe7eac37687baccc6a271a42043c667335c735e93`; each matches the API digest, `SHA256SUMS`, and an independent download-and-check. v0.1.0 remains present but is no longer Latest; the release is not immutable (deferred). |
 | 2026-12-05 | Metadata regenerated for Umbriel 0.1.0 revision `b111b9e3ff63` (commit `2026-12-03`). The asset covers 307 of 490 leaves (63%) on the 586-entry / 490-leaf / 23-section schema, six more described leaves than the preceding metadata asset. `input.mouse.scroll_wheel_step` moved to `layout.scrolling.scroll_step`; new descriptions include `window_rule[].match.is_fullscreen`, `appearance.blur.client_requests`, `input.focus.refocus_raises`, and the `input.mouse.scroll_factor` family. `tests/metadata_descriptions.rs` pins the revision, 307 descriptions, the removed path, and the new text. |
 | 2026-12-05 | Window-rule matching evaluates `match.is_fullscreen` from the live `fullscreen` flag deserialized in `src/umbriel.rs`. `match.is_cast_target` and `match.at_startup` lack a live data source, and the workspace selectors on scratchpad windows (`match.layout`, `match.is_alone`, `match.is_only_window`) remain unavailable because `umbriel windows` reports an empty workspace for them; every other selector is evaluated. Test: `window_rule_live_match_count_is_fullscreen` covers true/false selectors, app-ID combinations, and the non-matching case. |
 | 2026-12-05 | About-page write-safety wording and Noctalia token provenance corrected. `ui/app.slint` now says single-file saves are validated before publishing, while multi-file and routed saves are validated immediately after and rolled back on failure. `ui/theme.slint` cites Noctalia v5 `lib/ui/style.h` (MIT; `LICENSES/Noctalia-MIT.txt`) for the radius scale; the wider spacing scale and the control sizes are Vespera's own adaptation, and palette roles and defaults are Vespera's own. |
