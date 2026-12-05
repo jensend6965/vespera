@@ -19,6 +19,16 @@ interface.
 
 ### Fixed
 
+- **Keybind wheel recording uses the correct direction.** The chord recorder had both
+  wheel axes inverted: scrolling up recorded `WheelDown`, and horizontal scrolls recorded
+  the opposite `WheelLeft` or `WheelRight`. It now records all four directions from the
+  scroll direction Umbriel receives.
+  - **Action required:** a wheel binding recorded with an earlier Vespera build now fires
+    on the opposite physical direction. Re-record it with the chord recorder, or swap
+    `WheelUp`/`WheelDown` and `WheelLeft`/`WheelRight` for that binding in the TOML.
+- **Sidebar search stays responsive with rules configured.** The search re-read and
+  re-parsed every loaded config file on each keystroke; rule entries are now read once per
+  loaded configuration, so typing in the search field no longer stalls. No action required.
 - **Autostart uses the native app ID and `flatpak run` for Flatpak.** The General →
   Autostart app picker now adds the bare app ID reported by `umbriel windows` for a native
   window (for example `dev.noctalia.luciole`, `dev.vespera.Vespera`, or `steam`) instead
@@ -46,6 +56,14 @@ interface.
 
 ### Changed
 
+- **The keybind Action field searches the action catalog inline.** New keybind and Change
+  action share one Action field that filters the catalog as you type (fuzzy and
+  case-insensitive), with the results directly below it; the separate **Find an action** box
+  is gone. In New keybind, text not picked from the list is used as the action exactly as
+  typed; in Change action, typing only filters the catalog and the binding keeps its current
+  action until you pick a replacement. Picking an action that takes arguments opens its
+  argument editor. Because the typed text is the filter, pick the action first and then fill
+  in its arguments; typing an argument draft first hides the row you would click.
 - **Source installs build faster.** `tools/install-local.sh` now builds the `release`
   profile without link-time optimization, so it compiles in less time and installs a larger
   binary (about 46 MB). The packaged AppImage, `.deb`, and `.rpm` artifacts use a separate

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -27,6 +28,8 @@ pub struct ConfigModel {
     pub messages: Vec<String>,
     pub configured: HashSet<String>,
     pub hashes: HashMap<PathBuf, u64>,
+    /// Memoized rule entries per rule kind for this loaded snapshot.
+    pub rule_entries_cache: RefCell<HashMap<String, Vec<RuleEntry>>>,
 }
 
 impl ConfigModel {
@@ -671,6 +674,18 @@ impl ConfigModel {
     /// Rule entries in merged order: required includes, optional includes, then
     /// the including file, matching Umbriel's array-of-tables merge.
     pub fn rule_entries(&self, kind: &str) -> Vec<RuleEntry> {
+        let cached = self.rule_entries_cache.borrow().get(kind).cloned();
+        if let Some(entries) = cached {
+            return entries;
+        }
+        let entries = self.read_rule_entries(kind);
+        self.rule_entries_cache
+            .borrow_mut()
+            .insert(kind.to_string(), entries.clone());
+        entries
+    }
+
+    fn read_rule_entries(&self, kind: &str) -> Vec<RuleEntry> {
         let mut entries = Vec::new();
         for file in &self.loaded {
             let Ok(text) = fs::read_to_string(file) else {
@@ -1084,6 +1099,47 @@ mod tests {
         assert_eq!(
             base.get("window_rule").unwrap().as_array().unwrap().len(),
             2
+        );
+    }
+
+    #[test]
+    fn rule_entries_uses_the_loaded_snapshot_without_rereading_files() {
+        let home = crate::test_support::TempHome::new("rule-entries-snapshot");
+        let root = home.path("config.toml");
+        fs::write(
+            &root,
+            "[general]\nmod_key = \"Super\"\n\n[[window_rule]]\nmatch.app_id = [\"a\"]\n",
+        )
+        .unwrap();
+
+        let model = ConfigModel::load(&root);
+        let first = model.rule_entries("window_rule");
+        assert_eq!(first.len(), 1);
+
+        // Rewrite the file behind the loaded model. A snapshot-backed
+        // `rule_entries` must keep returning the single entry it loaded.
+        fs::write(
+            &root,
+            "[general]\nmod_key = \"Super\"\n\n[[window_rule]]\nmatch.app_id = [\"a\"]\n\n[[window_rule]]\nmatch.app_id = [\"b\"]\n",
+        )
+        .unwrap();
+
+        let second = model.rule_entries("window_rule");
+        assert_eq!(
+            second.len(),
+            first.len(),
+            "rule_entries used the config snapshot loaded at ConfigModel::load"
+        );
+        let app_id = |entry: &RuleEntry| {
+            value_at_suffix(&entry.value, "match.app_id")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            app_id(&second[0]),
+            app_id(&first[0]),
+            "rule_entries must keep the first entry loaded with the model"
         );
     }
 

@@ -340,7 +340,6 @@ struct Snapshot {
     keybind_editor_is_rename: bool,
     keybind_editor_title: String,
     keybind_editor_hint: String,
-    keybind_editor_chord: String,
     keybind_editor_ready: bool,
     keybind_rename_ready: bool,
     keybind_can_change_action: bool,
@@ -349,7 +348,6 @@ struct Snapshot {
     keybind_chord_warning: String,
     keybind_chord_blocked: bool,
     actions: Vec<ActionItem>,
-    action_query: String,
     action_args: Vec<ActionArgItem>,
     action_composer_open: bool,
     action_composer_name: String,
@@ -2522,6 +2520,7 @@ impl App {
             state.keybind_detail_open = false;
             state.keybind_editor = Some(KeybindEditor::New { previous_selection });
             state.action_composer = None;
+            state.action_query.clear();
             state.error_message.clear();
         }
         ui.set_new_keybind_chord(SharedString::default());
@@ -2552,6 +2551,7 @@ impl App {
                 previous_selection: Some(chord.clone()),
             });
             state.action_composer = None;
+            state.action_query.clear();
             state.error_message.clear();
         }
         ui.set_new_keybind_chord(SharedString::from(chord));
@@ -2681,6 +2681,7 @@ impl App {
             state.keybind_detail_open = previous_selection.is_some();
             state.selected_keybind = previous_selection;
             state.action_composer = None;
+            state.action_query.clear();
             state.error_message.clear();
         }
         ui.set_new_keybind_chord(SharedString::default());
@@ -2987,6 +2988,7 @@ impl App {
                 custom,
                 previous_text,
             });
+            state.action_query.clear();
             state.error_message.clear();
         }
         ui.set_new_keybind_action(SharedString::from(line));
@@ -3018,7 +3020,11 @@ impl App {
                 if self.inner.borrow().keybind_editor.is_none() {
                     self.open_keybind_add(ui);
                 }
-                self.inner.borrow_mut().action_composer = None;
+                {
+                    let mut state = self.inner.borrow_mut();
+                    state.action_composer = None;
+                    state.action_query.clear();
+                }
                 ui.set_new_keybind_action(SharedString::from(name));
                 self.render(ui);
             }
@@ -3162,6 +3168,7 @@ impl App {
                 {
                     let mut state = self.inner.borrow_mut();
                     state.action_composer = None;
+                    state.action_query.clear();
                     state.status_message = format!("Press Add keybind to use {line}");
                 }
                 ui.set_new_keybind_action(SharedString::from(line));
@@ -4348,16 +4355,12 @@ impl App {
         ui.set_keybind_chord_blocked(snapshot.keybind_chord_blocked);
         ui.set_keybind_editor_title(SharedString::from(snapshot.keybind_editor_title));
         ui.set_keybind_editor_hint(SharedString::from(snapshot.keybind_editor_hint));
-        ui.set_keybind_editor_chord(SharedString::from(snapshot.keybind_editor_chord));
         ui.set_keybind_editor_ready(snapshot.keybind_editor_ready);
         ui.set_keybind_rename_ready(snapshot.keybind_rename_ready);
         ui.set_keybind_can_change_action(snapshot.keybind_can_change_action);
         ui.set_keybind_can_change_chord(snapshot.keybind_can_change_chord);
         ui.set_keybind_catalog_hint(SharedString::from(snapshot.keybind_catalog_hint));
         ui.set_actions(ModelRc::new(VecModel::from(snapshot.actions)));
-        if ui.get_action_query().as_str() != snapshot.action_query {
-            ui.set_action_query(SharedString::from(snapshot.action_query.clone()));
-        }
         sync_action_args_model(&self.action_args_model, snapshot.action_args);
         ui.set_action_composer_open(snapshot.action_composer_open);
         ui.set_action_composer_name(SharedString::from(snapshot.action_composer_name));
@@ -4506,12 +4509,6 @@ impl App {
             .keybind_editor
             .as_ref()
             .is_some_and(KeybindEditor::is_rename);
-        let keybind_editor_chord = state
-            .keybind_editor
-            .as_ref()
-            .and_then(KeybindEditor::chord)
-            .map(str::to_string)
-            .unwrap_or_default();
         let keybind_editor_title = match state.keybind_editor.as_ref() {
             Some(KeybindEditor::New { .. }) => "New keybind".to_string(),
             Some(KeybindEditor::Existing { chord, .. }) => format!("Change action for {chord}"),
@@ -4571,10 +4568,14 @@ impl App {
         let keybind_can_change_chord = keybind_can_change_action;
         let keybind_catalog_hint = match state.keybind_editor.as_ref() {
             Some(KeybindEditor::New { .. }) => {
-                "Pick the action for the new keybind, then record its chord.".to_string()
+                "Type to search the catalog. Pick an action first if it takes arguments; text \
+                 not picked from the list is used as the action as typed."
+                    .to_string()
             }
-            Some(KeybindEditor::Existing { chord, .. }) => {
-                format!("Pick a replacement action for {chord}.")
+            Some(KeybindEditor::Existing { .. }) => {
+                "Type to search the catalog. The binding keeps its current action until you pick \
+                 a replacement; an action that takes arguments opens its argument editor."
+                    .to_string()
             }
             Some(KeybindEditor::Rename { .. }) | None => String::new(),
         };
@@ -4918,7 +4919,6 @@ impl App {
             keybind_editor_is_rename,
             keybind_editor_title,
             keybind_editor_hint,
-            keybind_editor_chord,
             keybind_editor_ready,
             keybind_rename_ready,
             keybind_can_change_action,
@@ -4927,7 +4927,6 @@ impl App {
             keybind_chord_warning,
             keybind_chord_blocked,
             actions,
-            action_query: state.action_query.clone(),
             action_args,
             action_composer_open,
             action_composer_name,
@@ -6780,6 +6779,7 @@ fn finish_keybind_edit_state(state: &mut State, chord: &str) {
     state.keybind_detail_open = true;
     state.keybind_editor = None;
     state.action_composer = None;
+    state.action_query.clear();
 }
 
 #[derive(Debug, PartialEq)]
@@ -6951,18 +6951,35 @@ fn normalize_chord(chord: &str, mod_key: &str) -> Option<String> {
 }
 
 fn build_action_items(state: &State) -> Vec<ActionItem> {
-    let query = state.action_query.trim().to_lowercase();
-    state
-        .actions
-        .iter()
-        .filter(|action| {
-            query.is_empty()
-                || action.name.to_lowercase().contains(&query)
-                || action.usage.to_lowercase().contains(&query)
-                || action.description.to_lowercase().contains(&query)
-        })
+    let query = state.action_query.trim();
+    let mut matches: Vec<(&umbriel::ActionInfo, i64)> = if query.is_empty() {
+        state.actions.iter().map(|action| (action, 0)).collect()
+    } else {
+        let matcher = SkimMatcherV2::default().ignore_case();
+        state
+            .actions
+            .iter()
+            .filter_map(|action| {
+                [&action.name, &action.usage, &action.description]
+                    .into_iter()
+                    .filter_map(|field| matcher.fuzzy_match(field, query))
+                    .max()
+                    .map(|score| (action, score))
+            })
+            .collect()
+    };
+    if !query.is_empty() {
+        matches.sort_by(|left, right| {
+            right
+                .1
+                .cmp(&left.1)
+                .then_with(|| left.0.name.cmp(&right.0.name))
+        });
+    }
+    matches
+        .into_iter()
         .take(300)
-        .map(|action| {
+        .map(|(action, _)| {
             let usage = action
                 .usage
                 .strip_prefix(&action.name)

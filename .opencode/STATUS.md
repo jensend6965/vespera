@@ -3,14 +3,17 @@
 Last updated: 2026-12-05
 
 **State:** M0–M3 first pass implemented, including raw TOML syntax highlighting. M5
-desktop integration: the Default Apps backend and page are landed and approved. 912 tests:
-515 unit, 3 metadata-description integration, 36 packaging consistency, and 358 headless
+desktop integration: the Default Apps backend and page are landed and approved. 927 tests:
+516 unit, 3 metadata-description integration, 36 packaging consistency, and 372 headless
 UI journeys. One `AppWindow`; prebuilt x86_64 AppImage/.deb/.rpm releases. `PLAN.md` owns
-architecture and decisions. `30b6904` (dist profile), `3072831` (Default Apps `#`-value and
-no-op-save corrections), and `f20746a` (documentation) are pushed; `origin/main` is
-`f20746a`. `73f80b0` (process discipline and the 912-test gate) is committed on local
-`main` and is the only unpushed commit at the time of writing. The Portals page
-was dropped and is parked with no milestone ([Parked work](#parked-work)).
+architecture and decisions. `origin/main` is `f20746a`; local commits `73f80b0` (process
+discipline) and `5fc2ded` (push-state correction) are unpushed, and local HEAD is
+`5fc2ded`. Nine files are uncommitted: `README.md`, `src/app.rs`, `src/config.rs`,
+`tests/support/mod.rs`, `tests/ui_journeys.rs`, and `ui/app.slint` for the wheel-direction,
+search-memoization, merged Action-field, and README-imagery changes, plus this docs pass's
+`CHANGELOG.md`, `.opencode/STATUS.md`, and `docs/DESIGN.md` edits. None of it is committed
+or pushed. The Portals page was dropped and is parked with no milestone
+([Parked work](#parked-work)).
 
 ## Checkpoint
 
@@ -33,23 +36,28 @@ branch push with a push-only package job), `82cbbed` (distinct Outputs row label
 refresh). GitHub repository is `vespera-umbriel-gui-settings`; `origin` uses that slug, and
 the release-check endpoint built from it returns HTTP 200.
 
-`f20746a` is the last pushed commit. `73f80b0` ("docs: add process discipline rules and
-correct the gate to 912 tests") is committed on local `main` and is the only unpushed
-commit at the time of writing; it is not pushed. `git log --oneline -1` reports
-`73f80b0 docs: add process discipline rules and correct the gate to 912 tests`, and
-`git ls-remote origin main` reports
-`f20746a296de783d8900e382fb1c38dc4c219a5c	refs/heads/main`. The working tree is
-otherwise clean, and `~/.local/bin/vespera` corresponds to `73f80b0`, built locally from
-the fast `release` profile (46,348,080 B), not from `dist` and not installed by CI. The
-`30b6904` split moves packaged builds to `--profile dist` and adds sccache and `lld` to
-both compiling CI jobs, so the next `main` push refresh of the `continuous` prerelease is
-the first run that measures the cache; its result is not recorded here yet.
+`f20746a` remains the last pushed commit. The unpushed local commits are `73f80b0`
+("process discipline rules and the gate correction") and `5fc2ded` ("docs: correct the
+recorded push state"), the latter being local HEAD; `git ls-remote origin main` still
+reports `f20746a296de783d8900e382fb1c38dc4c219a5c	refs/heads/main`. The working tree is
+not clean: `README.md`, `src/app.rs`, `src/config.rs`, `tests/support/mod.rs`,
+`tests/ui_journeys.rs`, and `ui/app.slint` are modified and uncommitted for the
+wheel-direction fix, rule-entry memoization, merged Action field, and README imagery
+restructure; this docs pass also modifies `CHANGELOG.md`, `.opencode/STATUS.md`, and
+`docs/DESIGN.md`. Nothing in the working tree is committed or pushed.
+`~/.local/bin/vespera` was built locally from the fast `release` profile at
+`73f80b0` (46,348,080 B), not from `dist` and not installed by CI; it predates the
+uncommitted code changes. The `30b6904` split moves packaged builds to `--profile dist`
+and adds sccache and `lld` to both compiling CI jobs, so the next `main` push refresh of
+the `continuous` prerelease is the first run that measures the cache; its result is not
+recorded here yet.
 
-Gate on the current working tree: 912 tests (515 unit, 3 metadata-description, 36 packaging
-consistency, 358 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
-`cargo clippy --all-targets -- -D warnings` clean. `origin/main` at `f20746a` carries the
-seven packaging tests added by `30b6904`; `2ddfc04` carried 875 tests
-(506 unit, 3 metadata-description, 29 for packaging consistency, 337 headless journeys).
+Gate on the uncommitted tree: 927 tests (516 unit, 3 metadata-description, 36 packaging
+consistency, 372 headless journeys), 0 failed, 0 ignored; `cargo fmt --check` and
+`cargo clippy --all-targets -- -D warnings` clean.
+`origin/main` at `f20746a` carries the seven packaging tests added by `30b6904`;
+`2ddfc04` carried 875 tests (506 unit, 3 metadata-description, 29 for packaging
+consistency, 337 headless journeys).
 `f4df38d` carried 788 tests (424 unit, 3 metadata-description, 24 packaging consistency,
 337 headless journeys). `2543c3c` carried the `af44093` gate: 765 tests (404 unit, 3
 metadata-description, 24 packaging consistency, 334 headless journeys). Commit `3464ed8`
@@ -121,6 +129,10 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 
 | Date | Item |
 | --- | --- |
+| 2026-12-05 | Keybind wheel recorder direction corrected. The recorder maps a positive Slint/winit vertical scroll delta to `WheelUp` and a positive horizontal delta to `WheelLeft`; both axes were inverted, and a negative delta now maps to `WheelDown`/`WheelRight`. Verified against winit 0.30.13 X11 buttons 4/5/6/7 and its Wayland negation, and against Umbriel's `src/input/cursor.cpp` axis mapping. A wheel binding recorded by an earlier Vespera build now fires the opposite physical direction and must be re-recorded or swapped in the TOML; `CHANGELOG.md` carries the action-required note. Tests: six new wheel journeys (four directions with Meta, Ctrl+Shift+Meta, dual-axis vertical precedence) plus the existing bare-wheel, consumption, and Escape journeys (9 wheel-related tests). |
+| 2026-12-05 | Rule-entry memoization for sidebar search. `ConfigModel::rule_entries` re-read and re-parsed every loaded config file on every call: roughly 1,234 calls and 79 ms of parsing per keystroke. Entries are now memoized per loaded config snapshot and invalidated naturally on reload and save. Release measurements on the 586-entry real-schema fixture with 40 keybinds and 12 window rules: query `a` 111.4→22.3 ms, `bl` 52.2→10.6 ms, `blur` 35.0→7.3 ms, `window` 107.9→20.8 ms; the cache is a pure hit after the first render, and result-row digests are byte-identical to a cache-bypass run. The remaining 3–13 ms is the prerequisite gate scan, an optional follow-up. Test: `rule_entries_uses_the_loaded_snapshot_without_rereading_files`. |
+| 2026-12-05 | Keybind Action field is the live catalog search. New and Change action share one Action and Chord row (Record only for New); the Action field is labelled "Action" with placeholder "Search action catalog", and the separate "Find an action" input and card are gone, with results rendered directly below the field. Filtering is fuzzy and case-insensitive over name, usage, and description, and ranked; the settings-page search is unchanged. In New keybind, text not picked from the list is used as the action exactly as typed; in Change action the field is search-only and the binding keeps its current action until a catalog pick. Picking an action that takes arguments opens the composer. Limitation, not a bug: a typed argument draft filters out the catalog row for that action, so pick the action first, then fill its arguments; the New hint says "Pick an action first if it takes arguments". |
+| 2026-12-05 | README imagery restructured. The hero image is removed from the README; `docs/screenshot-hero.png` stays on disk but is now unreferenced. The palette montage, four Dashboard captures, and the collapsed animated preview move to the top, the `## Themes` section is removed, and a Features bullet says Vespera follows the running Noctalia palette with the same Dashboard shown in the green, light, violet, and blue palettes at the top. |
 | 2026-12-05 | Default Apps `#`-value and no-op-save corrections (`3072831`). `src/ini.rs` is the shared byte-preserving INI line model and writer. GKeyFile has no inline comments, so `text/html=firefox.desktop # hand note` is one value: it now round-trips byte-identically and is replaced correctly (`text/html=chromium.desktop`), where the old reader took `firefox.desktop` and rewrote `chromium.desktop # hand note`, which is not a valid desktop ID. The page displays the raw value including ` # hand note`, because that is what the desktop environment reads. Choosing the app that is already the default renders identical bytes, so the save skips the backup, the atomic replace, and the mtime change while still returning a save record. Tests: `saving_a_mimeapps_value_with_a_hash_never_keeps_the_hash_in_the_new_token`, `set_default_treats_a_hash_as_part_of_the_value`, `saving_identical_mimeapps_bytes_writes_no_backup_and_keeps_the_file`, and `default_apps_rechoosing_the_current_default_reports_no_change_and_keeps_undo_disabled`. |
 | 2026-12-05 | Journey harness reaches pages through `select-section` and starts at the documented minimum (`3072831`). `TestApp::show_section` invokes the same `select-section` callback a sidebar click runs, because the Slint testing backend cannot pointer-click a row clipped by the sidebar viewport; journeys that exercise pointer behaviour still click. The harness now sets 920×600, the documented minimum and `Theme.window-min-width`, instead of the testing backend's unreachable 800×600 fallback. Testing only; production behavior is unchanged. |
 | 2026-12-04 | Build-speed profile split (`30b6904`). `cargo build` resolves 383 crates on Linux, 348 of them Slint (91%); dependency trimming was evaluated and rejected (the best safe trim is ~2%), so build time is the lever. `Cargo.lock` has 582 entries but 198 never compile here (150 other-platform, 35 unused optional such as `i-slint-backend-linuxkms`/`drm`/`gbm`/`tokio`), and `--target all` is 534. A new `[profile.dist]` (`inherits = "release"`, `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "debuginfo"`) builds packaged artifacts; `[profile.release]` keeps only `strip = "debuginfo"`. Packaged artifacts now build with `--profile dist` into `target/dist/vespera` (was `target/release/vespera`), and the deb, rpm, and `tools/package-local.sh`/`tools/package-appimage.sh` sources are repointed. `tools/install-local.sh` is deliberately unchanged and stays on the now-fast `release` profile. CI and release workflows build `--profile dist`, add sccache (`mozilla-actions/sccache-action@v0.0.9`) to both compiling jobs, install `lld` in every compiling job, and set `CARGO_INCREMENTAL: "0"` and `RUSTFLAGS: "-C link-arg=-fuse-ld=lld"` byte-identically in both files. Measured cold on isolated target dirs: fast release 100.5 s vs dist 147.6 s, the 47 s that `--release` and `install-local.sh` no longer pay. Packaged artifact size is unchanged (dist 38,424,712 B vs the previous release 38,424,728 B); a source install now produces the larger non-LTO binary (~46 MB). Reviewer built the `.deb` and `.rpm` and confirmed both payload binaries are byte-identical to `target/dist/vespera`. Tests: `dist_profile_owns_the_expensive_codegen_settings`, `release_profile_keeps_compiled_in_defaults_and_dist_pins_optimization`, `packaging_metadata_reads_the_dist_binary`, `packaging_scripts_build_the_dist_profile`, `install_local_uses_the_fast_release_profile`, `ci_builds_the_dist_profile_and_uses_sccache`, `every_compiling_job_installs_lld`. |
@@ -187,7 +199,7 @@ Newest first; details in git. Constraints: [Invariants](#invariants).
 | Workspace inventory | `output.<name>.workspaces` is Dynamic (`"dynamic"`/omitted), Fixed count (1–64), or Named list (1–64 unique non-empty); non-inventory values show `Invalid value`; `min_workspaces` requires dynamic; model switches are pending edits and inventory keys never preview. |
 | Config files | Discovery of unloaded `.toml` files with whole-file **Include** or **Exclude**; routing impact (`N sections`) on each row; ignore manifest `$XDG_STATE_HOME/vespera/discovered.json`; Dashboard **Config files** card with **Rescan**, **Open folder**, **Export copy**. |
 | Rules | Window, layer, workspace, scratchpad, security-context; draft adds, delete, same-file reorder (cross-file refused); window and layer rules show live match counts from the last live query. Window rules evaluate `match.layout` as an exact enum (empty array unconstrained), scrolling-column `match.is_alone` (tiled only; every window of a scrolling workspace's only occupied column matches), `match.is_only_window` (floating and minimized peers count; pinned and scratchpad peers are ignored, and such a window itself never matches), and `match.output` (regex/substring against the connector or the monitor descriptor `<make> <model> <serial>`, used when any EDID field exists with missing fields rendered `Unknown`; connector-only when no EDID field exists, and no output never matches a configured selector). Rules using `match.is_cast_target`/`match.at_startup` carry a not-evaluated note. Layer rules match namespace and layer only, with the startup note. Apply-only. |
-| Keybinds | Paged list/detail with search; focused New/Change action/Change chord editors; recorder for keys plus `WheelUp`/`WheelDown`/`WheelLeft`/`WheelRight` with modifiers (a bare wheel is refused with `Hold a modifier and scroll.`); catalog from `umbriel msg --help` with a live/curated argument composer; exact duplicates block and normalized duplicates warn. Conflicts are scoped to the strict `submap[name]` chord prefix (leading whitespace, an empty name, or a missing `]` is part of the chord; the table `submap` field is a post-action transition, not layer membership). Normalization folds modifier names, order, and keysym case (`Super+K` = `Super+k`); `super`/`logo`/`win` all mean Super, `meta` is not an alias, and a spaced `Super + K` is invalid and never normalizes. The detail page lists peers as full `chord · layer · source · action` in a list capped at `keybind-conflict-max-height` under a fixed header, inside a panel bound to `content-inner-width - panel-padding * 2`; exact-duplicate messages name the source file and layer; no preview. Writes stay in `toml_edit`, so regular tables, inline tables, and scalar bindings are updated in place with decor and comments preserved, and a scalar promoted to a table keeps its original decor. The row's `Conflict` badge renders with `if`, so a conflict-free row leaves its eliding action text the full width. |
+| Keybinds | Paged list/detail with search; New and Change action share one Action field that fuzzy-searches the action catalog inline (case-insensitive over name/usage/description, results below the field; in New keybind, typed text not picked from the list is used as the action as typed, while in Change action typing only filters and the binding keeps its current action until a catalog pick; picking an action that takes arguments opens the composer), with a Change chord editor and Record for New; the recorder covers keys plus `WheelUp`/`WheelDown`/`WheelLeft`/`WheelRight` with modifiers, mapped from the scroll direction Umbriel receives (positive vertical delta is `WheelUp`, positive horizontal is `WheelLeft`; a bare wheel is refused with `Hold a modifier and scroll.`); catalog from `umbriel msg --help`; exact duplicates block and normalized duplicates warn. Conflicts are scoped to the strict `submap[name]` chord prefix (leading whitespace, an empty name, or a missing `]` is part of the chord; the table `submap` field is a post-action transition, not layer membership). Normalization folds modifier names, order, and keysym case (`Super+K` = `Super+k`); `super`/`logo`/`win` all mean Super, `meta` is not an alias, and a spaced `Super + K` is invalid and never normalizes. The detail page lists peers as full `chord · layer · source · action` in a list capped at `keybind-conflict-max-height` under a fixed header, inside a panel bound to `content-inner-width - panel-padding * 2`; exact-duplicate messages name the source file and layer; no preview. Writes stay in `toml_edit`, so regular tables, inline tables, and scalar bindings are updated in place with decor and comments preserved, and a scalar promoted to a table keeps its original decor. The row's `Conflict` badge renders with `if`, so a conflict-free row leaves its eliding action text the full width. |
 | Raw TOML | Exact-text editor with gutter, caret band, horizontal scrollbar; display-only highlighting for headers, keys, operators, strings, numbers, booleans, dates, comments, plain; syntax check before write, validation with rollback, diagnostics jump; the `Unsaved` badge renders only while dirty, so it reserves no width. |
 
 ## Verification
@@ -201,8 +213,8 @@ cargo build
 
 CI runs fmt, clippy, build, and tests on every branch push (`.github/workflows/ci.yml`),
 and a push-only `package` job builds and verifies the artifacts; successful `main` builds
-also refresh the `continuous` prerelease after verification. 912 tests pass (515 unit,
-3 metadata-description integration, 36 packaging consistency, 358 headless journeys),
+also refresh the `continuous` prerelease after verification. 927 tests pass (516 unit,
+3 metadata-description integration, 36 packaging consistency, 372 headless journeys),
 none failing or ignored; journeys use the compiled Slint accessibility tree and need no
 display.
 
@@ -221,9 +233,9 @@ profile, which pays no LTO. Both compiling CI jobs use `sccache` with `-fuse-ld=
 
 | Suite | Covers |
 | --- | --- |
-| Unit (`src/*.rs`) | Merge, comment preservation, rollback, crash recovery (published bytes, conflicts, corrupt markers, warning-only keep), the blocking-diagnostic policy (warning-only accepted, malformed report refused), includes, history, validation, routing, discovery/ignore, export (claimed timestamp windows, collision suffixes, first-free suffix), theme, tokenizer, prerequisites, chord normalization (exact normalized strings), action parsing, validator retry, single-instance locking, rule match selectors (exact layout, scrolling-column alone, only-window, output), Flatpak identity parsing and native-app-ID/Flatpak autostart selection, routed rule-order notes and merge order, 72 mimeapps preservation/freshness/backup/undo/symlink/refusal tests, desktop-entry and curated MIME discovery, conservative desktop-ID filtering, release-body parsing, dotted and prerelease version comparison, and update-settings defaults/round-trip/missing/corrupt/truncated. |
+| Unit (`src/*.rs`) | Merge, comment preservation, rollback, crash recovery (published bytes, conflicts, corrupt markers, warning-only keep), the blocking-diagnostic policy (warning-only accepted, malformed report refused), includes, history, validation, routing, discovery/ignore, export (claimed timestamp windows, collision suffixes, first-free suffix), theme, tokenizer, prerequisites, chord normalization (exact normalized strings), wheel direction mapping, action parsing, validator retry, single-instance locking, rule-entry snapshot memoization, rule match selectors (exact layout, scrolling-column alone, only-window, output), Flatpak identity parsing and native-app-ID/Flatpak autostart selection, routed rule-order notes and merge order, 72 mimeapps preservation/freshness/backup/undo/symlink/refusal tests, desktop-entry and curated MIME discovery, conservative desktop-ID filtering, release-body parsing, dotted and prerelease version comparison, and update-settings defaults/round-trip/missing/corrupt/truncated. |
 | `tests/metadata_descriptions.rs` | Generated descriptions, page map, parent-leaf sharing, removed options, pinned `0.1.0` / `2ccaa789a1fd` and 301-description count. |
-| `tests/ui_journeys.rs` | Navigation/search, control edits, undo/redo/reset/discard/save, accordion, Advanced, Dashboard Configuration/Compositor cards, the Updates card (initial lines, toggle persistence to Vespera's settings file, Check now disabled when the check is off, no install/download control, disabled Release page) and nav count pill, rule drafts/matches/layout/alone/only-window/output/notes, keybind pages/composer/wheel recording/conflict peers/layer scoping, raw gutter/highlighting/jumps, diagnostics (seeded include file/line/column, exact messages), close guard, routing, discovery/inventory/export, config-root promotion and pinned selections, packaged-config copy (offer, byte-exact, warning-only, refusals), conflicts, layout stability, About, workspace models, preview-journal crash recovery, state-root sweeping, second-thread root resolution, the General → Autostart native app-ID branch, 20 Default Apps page journeys (curated rows/current defaults, chooser search and Current badge, immediate save/undo, external-change protection, no global controls, keyboard focus loop, 920×600 layout, all-web MIME writes), and routed-rule precedence warnings (status note, validation warning, no error banner). |
+| `tests/ui_journeys.rs` | Navigation/search, control edits, undo/redo/reset/discard/save, accordion, Advanced, Dashboard Configuration/Compositor cards, the Updates card (initial lines, toggle persistence to Vespera's settings file, Check now disabled when the check is off, no install/download control, disabled Release page) and nav count pill, rule drafts/matches/layout/alone/only-window/output/notes, keybind pages/merged Action field search/composer/wheel-direction recording/conflict peers/layer scoping, raw gutter/highlighting/jumps, diagnostics (seeded include file/line/column, exact messages), close guard, routing, discovery/inventory/export, config-root promotion and pinned selections, packaged-config copy (offer, byte-exact, warning-only, refusals), conflicts, layout stability, About, workspace models, preview-journal crash recovery, state-root sweeping, second-thread root resolution, the General → Autostart native app-ID branch, 20 Default Apps page journeys (curated rows/current defaults, chooser search and Current badge, immediate save/undo, external-change protection, no global controls, keyboard focus loop, 920×600 layout, all-web MIME writes), and routed-rule precedence warnings (status note, validation warning, no error banner). |
 | `tests/packaging.rs` | Package identity and licence; `.deb`/`.rpm` metadata, dependencies, and disclaimers; the exact README independence disclaimer and a scan rejecting official, endorsed, affiliated, maintained-by, and member-of claims; asset install paths and sources from `target/dist/vespera`, including the `freedesktop-desktop-entry` MPL-2.0 notice and its `CREDITS.md`/`PLAN.md` pins; desktop entry and icon identity; executable, offline packaging scripts on `--profile dist` while `tools/install-local.sh` stays `--release`; `[profile.dist]` ownership of LTO and codegen settings and `[profile.release]` staying on compiled-in defaults; CI and release workflow pins kept in step, including `--profile dist`, `sccache`, byte-identical `RUSTFLAGS`, and `lld` in every compiling job. |
 
 The rule and keybind corrections are pinned by
@@ -336,9 +348,11 @@ coming soon.
   `assets/metadata.generated.json`, `Cargo.lock`) do not resolve inside an installed
   package, and the packaged `README.md` links to `CREDITS.md` and `LICENSE` can dangle:
   the `.deb` installs the licence as `copyright`, and the RPM keeps the licence and
-  credits outside the README's directory. The README hero, gallery, and palette images
-  (`docs/screenshot-*.png`, `docs/screenshot-palettes.gif`) share the problem: no
-  artifact ships `docs/`, so every image link dangles inside an installed package.
+  credits outside the README's directory. The README palette images
+  (`docs/screenshot-palettes.png`, the four `docs/screenshot-dashboard-*.png` captures, and
+  `docs/screenshot-palettes.gif`) share the problem: no artifact ships `docs/`, so every
+  image link dangles inside an installed package. `docs/screenshot-hero.png` is no longer
+  referenced by the README but is kept on disk.
 - `tools/verify-packages.sh` checks package identity, version, requirements, and the
   exact payload, but not the rendered `Description`/`Summary` disclaimer.
 - The CI `package` workflow artifact carries no `SHA256SUMS`; the `continuous` prerelease
@@ -476,6 +490,11 @@ coming soon.
   selectors still apply.
 - An existing binding whose action form the composer cannot represent must be edited in
   Raw TOML; the keybind pages have no inline action field.
+- In the merged Action field, typed text is always the catalog filter: in New keybind it
+  is also committed as the action as typed, but Change action has no free-text commit, so
+  the binding keeps its current action until a catalog pick. A typed argument draft hides
+  the catalog row for that action; pick the action first, then fill in its arguments. This
+  is a workflow limitation, not a bug.
 - The keybind layer comes only from a strict `submap[` prefix, and chord comparison folds
   keysym case: a hand-written prefix with leading whitespace, an empty name, or a missing
   `]` is part of the chord rather than a layer, and `Super+K` and `Super+k` conflict; a
@@ -492,7 +511,8 @@ coming soon.
   bulk rule editors, or diff view.
 - Accessibility remains partial: every toolbar action and primary button is focusable and
   keyboard-activatable, but full keyboard traversal and screen-reader coverage are
-  incomplete. No localization.
+  incomplete. The action catalog's `ActionRow` results are pointer-only and not
+  keyboard-focusable. No localization.
 - Workspace inventory keys have no live preview by design. Named → Fixed → Named
   re-seeds numeric names; Undo/Reset restores the previous names, but the seed is not
   preserved.
@@ -519,6 +539,9 @@ coming soon.
   or range badge is present; a journey verifies this rather than a fixed height.
 - Informational notices intentionally have no badge and use the accent family, not
   `error`.
+- Sidebar search still pays a per-query prerequisite gate scan (`gate_for_key`) of roughly
+  3–13 ms on broad queries after rule-entry memoization; caching or narrowing it is an
+  optional follow-up.
 
 ### Config files
 
@@ -631,10 +654,13 @@ coming soon.
    separate screenshot job for layout/palette regressions.
 3. **Raw editor polish** — highlight opt-out or per-theme hue tuning if fixed hues
    prove limiting.
-4. **Keybind polish** — saved named presets if live/curated ones prove insufficient.
-5. **Rule completeness** — cross-file consolidation, full match evaluator, bulk
+4. **Keybind polish** — saved named presets if live/curated ones prove insufficient, and
+   keyboard-focusable action-catalog rows (an accessibility follow-up).
+5. **Search polish (optional)** — cache or narrow the `gate_for_key` prerequisite scan so
+   broad sidebar queries stay under about 10 ms.
+6. **Rule completeness** — cross-file consolidation, full match evaluator, bulk
    add/import.
-6. **Longer term** — maps/array editors, Noctalia config schema sidecar,
+7. **Longer term** — maps/array editors, Noctalia config schema sidecar,
    profiles/export/diff, a Flatpak host bridge, accessibility and i18n.
 
 ## Developer notes

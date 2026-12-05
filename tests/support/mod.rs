@@ -978,14 +978,26 @@ impl TestApp {
     }
 
     /// Finds a catalog action button. When the action is below the visible
-    /// fold, narrows the catalog search to the action's first token.
+    /// fold, narrows the catalog through the keybind editor's merged Action
+    /// field, which is the catalog search box and the action draft at once.
+    ///
+    /// Searching rewrites that shared field, so capture the caller's draft and
+    /// put it back before returning; otherwise a catalog click would also
+    /// change the action text and the composer's `previous_text`.
     pub fn find_action(&self, label: &str) -> ElementHandle {
         if let Some(button) = self.find_button_opt(label) {
             return button;
         }
+        let draft = self
+            .find_text_input_opt("Action")
+            .and_then(|field| field.accessible_value().map(|value| value.to_string()));
         let query = label.split_whitespace().next().unwrap_or(label);
-        self.type_into("Find an action", query);
-        self.find_button(label)
+        self.type_into("Action", query);
+        let button = self.find_button(label);
+        if let Some(draft) = draft {
+            self.type_into("Action", &draft);
+        }
+        button
     }
 
     pub fn click_action(&self, label: &str) {

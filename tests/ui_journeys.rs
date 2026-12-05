@@ -319,20 +319,6 @@ fn keybind_detail_scroll(app: &TestApp) -> Option<ElementHandle> {
     ElementHandle::find_by_element_id(&app.ui, "AppWindow::keybind-group-scroll").next()
 }
 
-/// The keybind editor's own scroll view: the one holding the recorder button.
-/// The browse list's scroll view holds `KeybindRow`s instead.
-fn keybind_editor_scroll(app: &TestApp) -> ElementHandle {
-    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
-        .find(|element| {
-            element
-                .query_descendants()
-                .match_accessible_label("Record")
-                .find_first()
-                .is_some()
-        })
-        .expect("keybind editor scroll view")
-}
-
 /// The recorder's wheel-capture overlay, enabled only while recording.
 fn recorder_wheel_area(app: &TestApp) -> ElementHandle {
     ElementHandle::find_by_element_id(&app.ui, "AppWindow::record_wheel_area")
@@ -341,6 +327,84 @@ fn recorder_wheel_area(app: &TestApp) -> ElementHandle {
             "the recorder wheel area is missing: expose `record_wheel_area` on AppWindow with \
              this element id",
         )
+}
+
+/// The keybind editor's merged Action field: one input is both the catalog
+/// search box and the action draft. The editor must not expose a second search
+/// input labelled `Find an action`.
+fn keybind_action_field(app: &TestApp) -> ElementHandle {
+    let fields: Vec<ElementHandle> = ElementQuery::from_root(&app.ui)
+        .match_accessible_role(AccessibleRole::TextInput)
+        .match_accessible_label("Action")
+        .find_all();
+    assert_eq!(
+        fields.len(),
+        1,
+        "the keybind editor must expose exactly one Action field; found {}",
+        fields.len()
+    );
+    fields.into_iter().next().unwrap()
+}
+
+/// Asserts the empty merged Action field shows the catalog-search placeholder.
+/// LabeledInput publishes the placeholder as a visible Text, so a screen reader
+/// and the accessibility tree see the same string.
+fn assert_merged_action_field(app: &TestApp) {
+    keybind_action_field(app);
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "the old separate \"Find an action\" catalog search must be gone"
+    );
+    assert!(
+        find_accessible_text(app, "Search action catalog").is_some(),
+        "the Action field must show the \"Search action catalog\" placeholder"
+    );
+}
+
+fn action_names(app: &TestApp) -> Vec<String> {
+    app.ui
+        .get_actions()
+        .iter()
+        .map(|action| action.name.to_string())
+        .collect()
+}
+
+fn catalog_heading(app: &TestApp) -> Option<ElementHandle> {
+    find_accessible_text(app, "Action catalog")
+}
+
+/// The catalog's own scroll view inside the editor. The editor and the catalog
+/// both hold `ActionRow`s; the inner catalog scroll sits lower in the window.
+fn action_catalog_scroll(app: &TestApp) -> ElementHandle {
+    ElementHandle::find_by_element_type_name(&app.ui, "FlatScrollView")
+        .filter(|element| {
+            element
+                .query_descendants()
+                .match_type_name("ActionRow")
+                .find_first()
+                .is_some()
+        })
+        .max_by(|left, right| {
+            left.absolute_position()
+                .y
+                .partial_cmp(&right.absolute_position().y)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("action catalog scroll view")
+}
+
+/// Dispatches a wheel event at a fixed window position. `ElementHandle::scroll`
+/// aims at an element's live center, which moves as the catalog scrolls, so a
+/// control/reverse pair needs one stable point over the surface.
+fn scroll_at(app: &TestApp, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+    app.ui
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(x, y),
+            delta_x,
+            delta_y,
+        });
+    settle(100);
 }
 
 fn keybind_row(app: &TestApp, chord: &str) -> ElementHandle {
@@ -8306,7 +8370,11 @@ fn catalog_choice_presets_update_a_selected_binding() {
         .invoke_accessible_default_action();
     assert!(app.ui.get_keybind_editor_open());
     assert!(!app.ui.get_keybind_editor_is_new());
-    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+    assert_eq!(
+        app.find_text_input("Chord").accessible_value().as_deref(),
+        Some("Super+L"),
+        "the change-action editor must render the bound chord in its Chord field"
+    );
 
     app.click_action("layout-set <scrolling|dwindle|master|stacking|toggle [mode1 mode2 ...]>");
     assert!(app.ui.get_action_composer_open());
@@ -8689,6 +8757,10 @@ fn catalog_composer_and_editor_close_on_section_and_refresh() {
     assert!(!app.ui.get_keybind_editor_open());
     assert!(
         app.find_text_input_opt("Find an action").is_none(),
+        "refresh must remove the old catalog search"
+    );
+    assert!(
+        catalog_heading(&app).is_none() && app.find_text_input_opt("Action").is_none(),
         "refresh must remove the editor and its catalog"
     );
 }
@@ -8707,16 +8779,17 @@ fn catalog_hides_while_the_composer_is_open() {
     assert!(!app.ui.get_keybind_editor_open());
     assert!(
         app.find_text_input_opt("Find an action").is_none(),
-        "browse mode must not render the catalog"
+        "browse mode must not render the old catalog search"
+    );
+    assert!(
+        catalog_heading(&app).is_none() && app.find_text_input_opt("Action").is_none(),
+        "browse mode must not render the catalog or its field"
     );
 
     app.find_button("New keybind")
         .invoke_accessible_default_action();
     assert!(app.ui.get_keybind_editor_open());
-    assert!(
-        app.find_text_input_opt("Find an action").is_some(),
-        "the catalog search must appear with the new keybind editor"
-    );
+    assert_merged_action_field(&app);
 
     app.click_action("spawn <cmd...>");
     assert!(app.ui.get_action_composer_open());
@@ -8734,6 +8807,10 @@ fn catalog_hides_while_the_composer_is_open() {
     );
     assert!(
         app.find_text_input_opt("Find an action").is_none(),
+        "the old catalog search must stay gone while composing"
+    );
+    assert!(
+        catalog_heading(&app).is_none(),
         "the catalog must be omitted, not merely hidden, while composing"
     );
 
@@ -8741,7 +8818,7 @@ fn catalog_hides_while_the_composer_is_open() {
         .invoke_accessible_default_action();
     assert!(!app.ui.get_action_composer_open());
     assert!(
-        app.find_text_input_opt("Find an action").is_some(),
+        catalog_heading(&app).is_some(),
         "cancelling must bring the catalog back"
     );
 
@@ -8750,6 +8827,10 @@ fn catalog_hides_while_the_composer_is_open() {
     assert!(!app.ui.get_keybind_editor_open());
     assert!(
         app.find_text_input_opt("Find an action").is_none(),
+        "closing the editor must remove the old catalog search"
+    );
+    assert!(
+        catalog_heading(&app).is_none() && app.find_text_input_opt("Action").is_none(),
         "closing the editor must remove the catalog"
     );
     assert!(app.find_button_opt("New keybind").is_some());
@@ -8770,7 +8851,11 @@ fn catalog_action_without_arguments_still_applies_immediately() {
     app.find_button("Change action")
         .invoke_accessible_default_action();
     assert!(app.ui.get_keybind_editor_open());
-    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+    assert_eq!(
+        app.find_text_input("Chord").accessible_value().as_deref(),
+        Some("Super+L"),
+        "the change-action editor must render the bound chord in its Chord field"
+    );
 
     app.click_action("output-focus-next");
     assert!(!app.ui.get_action_composer_open());
@@ -8793,6 +8878,468 @@ fn catalog_action_without_arguments_still_applies_immediately() {
             .and_then(|bindings| bindings.get("Super+L"))
             .and_then(toml::Value::as_str),
         Some("output-focus-next")
+    );
+}
+
+/// The editor's Action field is both the catalog search box and the action
+/// draft. New keybind and Change action share it; Rename and the closed editor
+/// must not leave a separate "Find an action" search or a catalog behind.
+#[test]
+fn keybind_editor_merges_action_search_and_action_draft() {
+    let app = TestApp::new(
+        "keybind-merged-action-field",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(
+        catalog_heading(&app).is_none(),
+        "the closed editor must not render the action catalog"
+    );
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "the closed editor must not render a catalog search"
+    );
+
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert_merged_action_field(&app);
+    assert!(
+        catalog_heading(&app).is_some(),
+        "New keybind must render the action catalog under its Action field"
+    );
+    app.find_button("Cancel new keybind")
+        .invoke_accessible_default_action();
+
+    open_keybind(&app, "Super+S");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+    assert_eq!(
+        keybind_action_field(&app).accessible_value().as_deref(),
+        Some("spawn solo"),
+        "Change action must prefill the bound action in the merged field"
+    );
+    assert!(
+        app.find_text_input_opt("Chord").is_some(),
+        "Change action must keep the Chord field beside the Action field"
+    );
+    assert!(
+        app.find_button_opt("Record").is_none(),
+        "Change action must not offer the New keybind Record button"
+    );
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "Change action must not fall back to the old separate catalog search"
+    );
+    assert!(
+        catalog_heading(&app).is_some(),
+        "Change action must render the action catalog"
+    );
+    app.find_button("Cancel change action")
+        .invoke_accessible_default_action();
+
+    app.find_button("Change chord")
+        .invoke_accessible_default_action();
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "Rename must not render a catalog search"
+    );
+    assert!(
+        catalog_heading(&app).is_none(),
+        "Rename must not render the action catalog"
+    );
+    app.find_button("Cancel change chord")
+        .invoke_accessible_default_action();
+    back_to_keybinds(&app);
+    assert!(
+        catalog_heading(&app).is_none(),
+        "leaving the editor must remove the action catalog"
+    );
+    assert!(
+        app.find_text_input_opt("Find an action").is_none(),
+        "leaving the editor must remove the catalog search"
+    );
+}
+
+/// Typing in the Action field re-filters the catalog on every edit. The match
+/// is fuzzy: `wndfcs` is a subsequence of `window-focus`, not a substring, and
+/// the same query excludes unrelated actions.
+#[test]
+fn keybind_editor_action_field_filters_the_catalog_fuzzily() {
+    let app = TestApp::new(
+        "keybind-action-field-fuzzy",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert_merged_action_field(&app);
+    assert!(
+        action_names(&app).len() > 1,
+        "the catalog must start with more than one action"
+    );
+
+    app.type_into("Action", "wf");
+    settle(100);
+    let fuzzy = action_names(&app);
+    assert!(
+        fuzzy.iter().any(|name| name == "window-focus"),
+        "the fuzzy query \"wf\" must match window-focus, got {fuzzy:?}"
+    );
+    assert!(
+        !fuzzy.iter().any(|name| name == "close-window"),
+        "the fuzzy query \"wf\" must not match close-window, got {fuzzy:?}"
+    );
+
+    app.type_into("Action", "wndfcs");
+    settle(100);
+    assert_eq!(
+        action_names(&app),
+        ["window-focus"],
+        "the subsequence query \"wndfcs\" must match only window-focus"
+    );
+    assert!(
+        app.find_button_opt("window-focus <window-id>").is_some(),
+        "the filtered catalog must render window-focus's row"
+    );
+
+    app.type_into("Action", "");
+    settle(100);
+    assert!(
+        action_names(&app).len() > 1,
+        "clearing the Action field must restore the whole catalog"
+    );
+}
+
+/// The catalog filter is case-insensitive: an uppercase or mixed-case query
+/// must match the lowercase action names, as the old substring filter did.
+#[test]
+fn keybind_editor_action_field_filters_case_insensitively() {
+    let app = TestApp::new(
+        "keybind-action-field-case",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert_merged_action_field(&app);
+
+    app.type_into("Action", "Spawn");
+    settle(100);
+    let matches = action_names(&app);
+    assert!(
+        matches.iter().any(|name| name == "spawn"),
+        "the mixed-case query \"Spawn\" must list spawn, got {matches:?}"
+    );
+
+    app.type_into("Action", "WNDFCS");
+    settle(100);
+    let matches = action_names(&app);
+    assert!(
+        matches.iter().any(|name| name == "window-focus"),
+        "the upper-case query \"WNDFCS\" must list window-focus, got {matches:?}"
+    );
+
+    app.type_into("Action", "");
+    settle(100);
+    assert!(
+        action_names(&app).len() > 1,
+        "clearing the Action field must restore the whole catalog"
+    );
+}
+
+/// In the Change-action editor the merged Action field only filters the
+/// catalog: the binding keeps its action until a catalog row is picked. Typed
+/// free text never commits for an existing binding.
+#[test]
+fn change_action_typing_filters_without_committing() {
+    let app = TestApp::new(
+        "change-action-search-only",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
+        .invoke_accessible_default_action();
+
+    assert_eq!(
+        keybind_action_field(&app).accessible_value().as_deref(),
+        Some("spawn kitty"),
+        "Change action must prefill the bound action in the merged field"
+    );
+    assert!(
+        catalog_heading(&app).is_some(),
+        "Change action must render the action catalog"
+    );
+    assert!(
+        app.ui
+            .get_keybind_catalog_hint()
+            .contains("until you pick a replacement"),
+        "the Change-action hint must document the search-only contract: {:?}",
+        app.ui.get_keybind_catalog_hint()
+    );
+
+    let action_of = |chord: &str| {
+        app.ui
+            .get_keybinds()
+            .iter()
+            .find(|binding| binding.chord.as_str() == chord)
+            .map(|binding| binding.action.to_string())
+            .expect("binding row")
+    };
+
+    // Typing filters the catalog without touching the binding.
+    app.type_into("Action", "WINDOW-FOCUS");
+    settle(100);
+    assert!(
+        action_names(&app).iter().any(|name| name == "window-focus"),
+        "the typed query must filter the catalog, got {:?}",
+        action_names(&app)
+    );
+    assert!(
+        app.ui.get_keybind_editor_open(),
+        "typing in Change action must keep the editor open"
+    );
+    assert_eq!(
+        action_of("Super+L"),
+        "spawn kitty",
+        "typing alone must not commit the binding's action"
+    );
+    assert!(!app.ui.get_dirty(), "typing alone must not stage an edit");
+
+    app.type_into("Action", "close");
+    settle(100);
+    assert!(
+        action_names(&app).iter().any(|name| name == "close-window"),
+        "the close query must expose close-window, got {:?}",
+        action_names(&app)
+    );
+    assert_eq!(
+        action_of("Super+L"),
+        "spawn kitty",
+        "retyping the query must still leave the binding unchanged"
+    );
+
+    // Only a catalog pick commits the replacement action.
+    app.find_button("close-window")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_keybind_detail_open());
+    assert_eq!(app.ui.get_keybind_detail_action().as_str(), "close-window");
+    assert_eq!(action_of("Super+L"), "close-window");
+    assert!(app.ui.get_dirty());
+}
+
+/// Clicking a catalog row with no arguments stages that action in the merged
+/// Action field instead of committing the keybind.
+#[test]
+fn keybind_editor_action_field_catalog_choice_stages_the_action() {
+    let app = TestApp::new(
+        "keybind-action-field-choice",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert_merged_action_field(&app);
+
+    app.type_into("Action", "close");
+    settle(100);
+    assert!(
+        action_names(&app).iter().any(|name| name == "close-window"),
+        "the close query must expose close-window"
+    );
+    app.find_button("close-window")
+        .invoke_accessible_default_action();
+    settle(100);
+
+    assert_eq!(
+        app.ui.get_new_keybind_action().as_str(),
+        "close-window",
+        "the catalog choice must stage the action in the merged field"
+    );
+    assert!(!app.ui.get_action_composer_open());
+    assert!(
+        app.ui.get_keybind_editor_open(),
+        "staging an action must leave the editor open for a chord and Add"
+    );
+    assert_eq!(
+        keybind_action_field(&app).accessible_value().as_deref(),
+        Some("close-window"),
+        "the merged field must show the staged catalog action"
+    );
+    assert_eq!(
+        app.ui.get_keybinds().row_count(),
+        1,
+        "staging a catalog action must not commit a keybind"
+    );
+    assert!(!app.ui.get_dirty());
+}
+
+/// A catalog action that takes arguments still opens the composer, and the
+/// composed line lands back in the merged Action field.
+#[test]
+fn keybind_editor_action_field_argument_composer_still_opens() {
+    let app = TestApp::new(
+        "keybind-action-field-composer",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert_merged_action_field(&app);
+
+    app.type_into("Action", "spawn");
+    settle(100);
+    app.find_button("spawn <cmd...>")
+        .invoke_accessible_default_action();
+    settle(100);
+    assert!(
+        app.ui.get_action_composer_open(),
+        "an action with arguments must open the composer"
+    );
+    assert_eq!(app.ui.get_action_composer_name().as_str(), "spawn");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn");
+
+    app.type_into("Cmd (required)", "kitty");
+    assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn kitty");
+    app.find_button("Use action")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_action_composer_open());
+    assert_eq!(
+        keybind_action_field(&app).accessible_value().as_deref(),
+        Some("spawn kitty"),
+        "the composed action must land back in the merged Action field"
+    );
+}
+
+/// Free text in the merged Action field is still a raw action: a chord plus Add
+/// writes it to the keybinds table exactly, even though it also filters the
+/// catalog.
+#[test]
+fn keybind_editor_action_field_free_text_adds_the_raw_action() {
+    let app = TestApp::new(
+        "keybind-action-field-free-text",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        KEYBIND_SCHEMA,
+    );
+    app.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1400, 900));
+    app.click_sidebar("Keybinds");
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    assert_merged_action_field(&app);
+
+    app.type_into("Action", "spawn kitty");
+    app.type_into("Chord", "Super+T");
+    app.find_button("Add keybind")
+        .invoke_accessible_default_action();
+    assert!(!app.ui.get_keybind_editor_open());
+    assert!(app.ui.get_dirty());
+    let bindings = app.ui.get_keybinds();
+    let added = bindings
+        .iter()
+        .find(|binding| binding.chord.as_str() == "Super+T")
+        .expect("the free-text keybind should be added");
+    assert_eq!(added.action.as_str(), "spawn kitty");
+
+    app.find_button("Save config")
+        .invoke_accessible_default_action();
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&app.config).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get("keybinds")
+            .and_then(|bindings| bindings.get("Super+T"))
+            .and_then(toml::Value::as_str),
+        Some("spawn kitty"),
+        "the free-text action must be written verbatim"
+    );
+}
+
+/// The merged Action field, Chord field, Record button, and catalog all render
+/// inside the documented 920x600 minimum window without clipping or overlap.
+#[test]
+fn keybind_editor_action_row_fits_the_minimum_window() {
+    let app = TestApp::new(
+        "keybind-action-row-minimum",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    assert_eq!(
+        logical_window_size(&app),
+        (920.0, 600.0),
+        "the geometry journey needs the component laid out at 920x600"
+    );
+    app.click_sidebar("Keybinds");
+    settle(300);
+    app.find_button("New keybind")
+        .invoke_accessible_default_action();
+    settle(250);
+    assert_merged_action_field(&app);
+
+    let (window_width, window_height) = logical_window_size(&app);
+    let action = keybind_action_field(&app);
+    let chord = app.find_text_input("Chord");
+    let record = app.find_button("Record");
+    for (label, element) in [("Action", &action), ("Chord", &chord), ("Record", &record)] {
+        let right = element.absolute_position().x + element.size().width;
+        assert!(
+            right <= window_width + 0.5,
+            "the {label} control overflows the minimum window: right edge {right}"
+        );
+    }
+    assert!(
+        action.absolute_position().x + action.size().width <= chord.absolute_position().x + 1.0,
+        "the Action field must end before the Chord field starts"
+    );
+    assert!(
+        chord.absolute_position().x + chord.size().width <= record.absolute_position().x + 1.0,
+        "the Chord field must end before the Record button starts"
+    );
+
+    let heading = catalog_heading(&app).expect("the action catalog must render");
+    let catalog_row = app.find_button("spawn <cmd...>");
+    let row_bottom = action.absolute_position().y + action.size().height;
+    assert!(
+        heading.absolute_position().y >= row_bottom - 1.0,
+        "the catalog must render below the Action/Chord/Record row"
+    );
+    let catalog_bottom = catalog_row.absolute_position().y + catalog_row.size().height;
+    assert!(
+        catalog_bottom <= window_height + 0.5,
+        "the first catalog row is clipped by the minimum window: bottom {catalog_bottom}"
+    );
+    let catalog_right = catalog_row.absolute_position().x + catalog_row.size().width;
+    assert!(
+        catalog_right <= window_width + 0.5,
+        "the catalog row overflows the minimum window: right edge {catalog_right}"
     );
 }
 
@@ -8822,6 +9369,10 @@ fn keybind_editor_and_catalog_stay_hidden_until_new_keybind() {
     assert!(app.find_button_opt("Change action").is_some());
     assert!(app.find_text_input_opt("Find an action").is_none());
     assert!(
+        catalog_heading(&app).is_none(),
+        "the detail page must not render the action catalog"
+    );
+    assert!(
         app.find_button_opt("New keybind").is_none(),
         "the detail page must not offer New keybind"
     );
@@ -8832,7 +9383,7 @@ fn keybind_editor_and_catalog_stay_hidden_until_new_keybind() {
     assert!(app.ui.get_keybind_editor_open());
     assert!(app.ui.get_keybind_editor_is_new());
     assert_eq!(app.ui.get_keybind_editor_title().as_str(), "New keybind");
-    assert!(app.find_text_input_opt("Find an action").is_some());
+    assert_merged_action_field(&app);
     assert!(app.find_text_input_opt("Action").is_some());
     assert!(app.find_text_input_opt("Chord").is_some());
     assert!(app.find_button_opt("Add keybind").is_some());
@@ -8854,8 +9405,9 @@ fn start_keybind_recorder(app: &TestApp) {
 }
 
 /// The recorder overlay must swallow a wheel event: it belongs to the recorder,
-/// not to the editor scroll view underneath it. Without the overlay, a wheel
-/// while recording scrolls the editor and the recorded chord is lost from view.
+/// not to the scroll view underneath it. Without the overlay, a wheel while
+/// recording scrolls the surface under the pointer and the recorded chord is
+/// lost from view.
 #[test]
 fn keybind_recorder_consumes_wheel_without_scrolling_the_editor() {
     let app = TestApp::new(
@@ -8870,40 +9422,51 @@ fn keybind_recorder_consumes_wheel_without_scrolling_the_editor() {
         .invoke_accessible_default_action();
     settle(250);
 
-    // Control: with no recorder running the same wheel scrolls the editor, so
-    // the "unchanged" assertion below cannot pass on a layout that never
-    // scrolls.
-    let editor = keybind_editor_scroll(&app);
-    let action = app.find_text_input("Action");
-    let unscrolled = action.absolute_position().y;
-    editor.scroll(0.0, -120.0);
-    settle(100);
-    let scrolled = action.absolute_position().y;
+    // Control: with no recorder running the same wheel moves the catalog list
+    // under the overlay, so the "unchanged" assertion below cannot pass on a
+    // list that never scrolls. The merged Action field removed the separate
+    // search row, so the editor itself fits the minimum window; the catalog's
+    // two-row viewport still overflows its action list.
+    let catalog = action_catalog_scroll(&app);
+    let catalog_top_left = catalog.absolute_position();
+    let wheel = (catalog_top_left.x + 40.0, catalog_top_left.y + 80.0);
+    // Each render rebuilds the action model, so re-find the row after every
+    // event instead of holding a handle across the recording transition.
+    let first_action_y = || {
+        app.find_button("window-focus <window-id>")
+            .absolute_position()
+            .y
+    };
+    let unscrolled = first_action_y();
+    scroll_at(&app, wheel.0, wheel.1, 0.0, -120.0);
+    settle(300);
+    let scrolled = first_action_y();
     assert!(
         scrolled < unscrolled - 1.0,
-        "the editor did not scroll from the control wheel: {unscrolled} -> {scrolled}"
+        "the catalog did not scroll from the control wheel: {unscrolled} -> {scrolled}"
     );
-    editor.scroll(0.0, 120.0);
-    settle(100);
-    let restored = action.absolute_position().y;
+    scroll_at(&app, wheel.0, wheel.1, 0.0, 120.0);
+    settle(300);
+    let restored = first_action_y();
     assert!(
         (restored - unscrolled).abs() <= 0.5,
-        "the control wheel did not return the editor to the top: {unscrolled} -> {restored}"
+        "the control wheel did not return the catalog to the top: {unscrolled} -> {restored}"
     );
+    // A Flickable captures wheel events for 800 ms after scrolling, which would
+    // route the recorder's wheel back to the catalog instead of the overlay.
+    settle(900);
 
     app.find_button("Record").invoke_accessible_default_action();
     settle(100);
     assert!(app.ui.get_recording());
 
-    let overlay = recorder_wheel_area(&app);
-    let before = action.absolute_position().y;
-    overlay.scroll(0.0, -120.0);
-    settle(100);
+    let before = first_action_y();
+    scroll_at(&app, wheel.0, wheel.1, 0.0, -120.0);
 
-    let after = action.absolute_position().y;
+    let after = first_action_y();
     assert!(
         (after - before).abs() <= 0.5,
-        "the recorder must consume the wheel instead of scrolling the editor: {before} -> {after}"
+        "the recorder must consume the wheel instead of scrolling the catalog: {before} -> {after}"
     );
     assert!(
         app.ui.get_recording(),
@@ -8985,6 +9548,190 @@ fn keybind_recorder_escape_still_cancels_after_wheel_capture() {
         "",
         "a cancelled recording must leave no chord"
     );
+}
+
+/// Holds Meta, scrolls the recorder overlay, then releases Meta. The testing
+/// backend's `ElementHandle::scroll` hands the deltas to the Slint
+/// `scroll-event` unchanged, so this pins the recorder's delta-to-direction
+/// mapping: positive delta-y is WheelUp, negative is WheelDown, positive
+/// delta-x is WheelLeft, negative is WheelRight.
+fn record_wheel_with_modifiers(
+    app: &TestApp,
+    delta_x: f32,
+    delta_y: f32,
+    modifiers: &[slint::platform::Key],
+) -> String {
+    for key in modifiers {
+        press_key(app, *key);
+        settle(20);
+    }
+    recorder_wheel_area(app).scroll(delta_x, delta_y);
+    settle(100);
+    for key in modifiers.iter().rev() {
+        app.ui
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+                text: (*key).into(),
+            });
+        settle(20);
+    }
+    settle(100);
+    app.ui.get_new_keybind_chord().to_string()
+}
+
+fn record_wheel_with_meta(app: &TestApp, delta_x: f32, delta_y: f32) -> String {
+    record_wheel_with_modifiers(app, delta_x, delta_y, &[slint::platform::Key::Meta])
+}
+
+fn assert_wheel_recording_stopped_without_a_commit(app: &TestApp) {
+    assert!(
+        !app.ui.get_recording(),
+        "a successful wheel capture must stop the recorder"
+    );
+    assert_eq!(
+        app.ui.get_keybinds().row_count(),
+        1,
+        "recording a wheel must not commit a keybind"
+    );
+    assert!(
+        !app.ui.get_dirty(),
+        "recording a wheel must not stage an edit"
+    );
+}
+
+#[test]
+fn keybind_recorder_wheel_up_records_wheel_up_with_meta() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-up",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    let chord = record_wheel_with_meta(&app, 0.0, 120.0);
+
+    assert_eq!(
+        chord, "Mod+WheelUp",
+        "a positive delta-y is a wheel-up gesture"
+    );
+    assert_wheel_recording_stopped_without_a_commit(&app);
+}
+
+#[test]
+fn keybind_recorder_wheel_down_records_wheel_down_with_meta() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-down",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    let chord = record_wheel_with_meta(&app, 0.0, -120.0);
+
+    assert_eq!(
+        chord, "Mod+WheelDown",
+        "a negative delta-y is a wheel-down gesture"
+    );
+    assert_wheel_recording_stopped_without_a_commit(&app);
+}
+
+#[test]
+fn keybind_recorder_wheel_left_records_wheel_left_with_meta() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-left",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    let chord = record_wheel_with_meta(&app, 120.0, 0.0);
+
+    assert_eq!(
+        chord, "Mod+WheelLeft",
+        "a positive delta-x is a wheel-left gesture"
+    );
+    assert_wheel_recording_stopped_without_a_commit(&app);
+}
+
+#[test]
+fn keybind_recorder_wheel_right_records_wheel_right_with_meta() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-right",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    let chord = record_wheel_with_meta(&app, -120.0, 0.0);
+
+    assert_eq!(
+        chord, "Mod+WheelRight",
+        "a negative delta-x is a wheel-right gesture"
+    );
+    assert_wheel_recording_stopped_without_a_commit(&app);
+}
+
+#[test]
+fn keybind_recorder_wheel_forwards_modified_chords() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-modified",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    let chord = record_wheel_with_modifiers(
+        &app,
+        0.0,
+        -120.0,
+        &[
+            slint::platform::Key::Meta,
+            slint::platform::Key::Control,
+            slint::platform::Key::Shift,
+        ],
+    );
+
+    assert_eq!(
+        chord, "Mod+Ctrl+Shift+WheelDown",
+        "wheel chords must keep chord_from_wheel's modifier order"
+    );
+    assert_wheel_recording_stopped_without_a_commit(&app);
+}
+
+#[test]
+fn keybind_recorder_wheel_prefers_the_vertical_axis() {
+    let app = TestApp::new(
+        "keybind-recorder-wheel-both-axes",
+        KEYBIND_ONE_CONFIG,
+        KEYBIND_SCHEMA,
+    );
+    set_window_size(&app, 920, 600);
+    app.click_sidebar("Keybinds");
+    settle(250);
+    start_keybind_recorder(&app);
+
+    let chord = record_wheel_with_meta(&app, 120.0, -120.0);
+
+    assert_eq!(
+        chord, "Mod+WheelDown",
+        "a wheel event with both axes must record the vertical direction"
+    );
+    assert_wheel_recording_stopped_without_a_commit(&app);
 }
 
 #[test]
@@ -9149,6 +9896,10 @@ fn cancel_new_keybind_writes_nothing_and_returns_to_the_list() {
     assert_eq!(app.ui.get_new_keybind_chord().as_str(), "");
     assert_eq!(app.ui.get_new_keybind_action().as_str(), "");
     assert!(app.find_text_input_opt("Find an action").is_none());
+    assert!(
+        app.find_text_input_opt("Action").is_none() && catalog_heading(&app).is_none(),
+        "cancelling must remove the merged Action field and the catalog"
+    );
     assert_eq!(
         std::fs::read_to_string(&app.config).unwrap(),
         "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n"
@@ -9171,7 +9922,11 @@ fn change_action_updates_only_the_named_chord() {
         .invoke_accessible_default_action();
     assert!(app.ui.get_keybind_editor_open());
     assert!(!app.ui.get_keybind_editor_is_new());
-    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+    assert_eq!(
+        app.find_text_input("Chord").accessible_value().as_deref(),
+        Some("Super+L"),
+        "the change-action editor must render the bound chord in its Chord field"
+    );
     assert!(
         app.ui
             .get_keybind_editor_title()
@@ -9426,6 +10181,10 @@ fn keybind_editor_closes_on_section_change_and_refresh() {
     app.click_sidebar("General");
     assert!(!app.ui.get_keybind_editor_open());
     assert!(app.find_text_input_opt("Find an action").is_none());
+    assert!(
+        app.find_text_input_opt("Action").is_none() && catalog_heading(&app).is_none(),
+        "a section change must remove the merged Action field and the catalog"
+    );
 
     app.click_sidebar("Keybinds");
     app.find_button("New keybind")
@@ -9436,6 +10195,10 @@ fn keybind_editor_closes_on_section_change_and_refresh() {
     assert!(!app.ui.get_keybind_editor_open());
     assert!(!app.ui.get_action_composer_open());
     assert!(app.find_text_input_opt("Find an action").is_none());
+    assert!(
+        app.find_text_input_opt("Action").is_none() && catalog_heading(&app).is_none(),
+        "refresh must remove the merged Action field and the catalog"
+    );
     assert!(app.find_button_opt("New keybind").is_some());
 }
 
@@ -16107,26 +16870,34 @@ fn catalog_prefills_a_bound_actions_current_arguments() {
 
 #[test]
 fn catalog_cancel_restores_the_previous_action_text() {
+    // The merged Action field is also the catalog query, so a raw draft line
+    // ("spawn kitty") filters its own catalog row away. Reach the composer
+    // through the bound action instead, where the field holds the same line and
+    // the catalog is unfiltered; this keeps the prefill and cancel guarantees.
     let app = TestApp::new(
         "catalog-cancel",
-        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n",
+        "[general]\nmod_key = \"Super\"\n\n[keybinds]\n\"Super+L\" = \"spawn kitty\"\n",
         KEYBIND_SCHEMA,
     );
     app.ui
         .window()
         .set_size(slint::PhysicalSize::new(1400, 900));
     app.click_sidebar("Keybinds");
-    app.find_button("New keybind")
+    open_keybind(&app, "Super+L");
+    app.find_button("Change action")
         .invoke_accessible_default_action();
-    assert!(app.ui.get_keybind_editor_open());
-    app.type_into("Action", "spawn kitty");
+    assert_eq!(
+        keybind_action_field(&app).accessible_value().as_deref(),
+        Some("spawn kitty"),
+        "the merged field must hold the bound action"
+    );
 
     app.click_action("spawn <cmd...>");
     assert!(app.ui.get_action_composer_open());
     assert_eq!(
         app.ui.get_new_keybind_action().as_str(),
         "spawn kitty",
-        "the composer must prefill the draft action's existing argument"
+        "the composer must prefill the bound action's existing argument"
     );
     app.type_into("Cmd (required)", "foot");
     assert_eq!(app.ui.get_new_keybind_action().as_str(), "spawn foot");
@@ -16134,6 +16905,8 @@ fn catalog_cancel_restores_the_previous_action_text() {
     app.find_button("Cancel action arguments")
         .invoke_accessible_default_action();
     assert!(!app.ui.get_action_composer_open());
+    assert!(app.ui.get_keybind_editor_open());
+    assert!(!app.ui.get_dirty());
     assert_eq!(
         app.find_text_input("Action").accessible_value().as_deref(),
         Some("spawn kitty")
@@ -16176,7 +16949,11 @@ fn catalog_apply_keeps_arguments_when_raw_buffer_is_dirty() {
     assert!(app.ui.get_action_composer_open());
     assert!(app.ui.get_keybind_editor_open());
     assert!(!app.ui.get_keybind_editor_is_new());
-    assert_eq!(app.ui.get_keybind_editor_chord().as_str(), "Super+L");
+    assert_eq!(
+        app.find_text_input("Chord").accessible_value().as_deref(),
+        Some("Super+L"),
+        "the change-action editor must render the bound chord in its Chord field"
+    );
     assert_eq!(
         app.ui.get_action_args().row_data(0).unwrap().value.as_str(),
         "foot"
@@ -16316,7 +17093,7 @@ fn catalog_pool_presets_come_from_live_effects() {
     app.click_sidebar("Keybinds");
     app.find_button("New keybind")
         .invoke_accessible_default_action();
-    app.type_into("Find an action", "effect-border-cycle");
+    app.type_into("Action", "effect-border-cycle");
 
     app.click_action("effect-border-cycle [<pool>] [--window <window-id>]");
     assert!(app.ui.get_action_composer_open());
@@ -16391,7 +17168,7 @@ fn catalog_effect_name_presets_include_presets_pools_and_off() {
     app.click_sidebar("Keybinds");
     app.find_button("New keybind")
         .invoke_accessible_default_action();
-    app.type_into("Find an action", "effect-border-set");
+    app.type_into("Action", "effect-border-set");
 
     app.click_action("effect-border-set <name> [--window <window-id>]");
     assert!(app.ui.get_action_composer_open());
@@ -16448,7 +17225,7 @@ fn catalog_scratchpad_presets_come_from_config_and_windows() {
     app.click_sidebar("Keybinds");
     app.find_button("New keybind")
         .invoke_accessible_default_action();
-    app.type_into("Find an action", "scratchpad-toggle");
+    app.type_into("Action", "scratchpad-toggle");
 
     app.click_action("scratchpad-toggle [<scratchpad>]");
     assert!(app.ui.get_action_composer_open());

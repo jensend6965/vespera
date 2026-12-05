@@ -55,7 +55,9 @@ own padding.
   `rules-list-width` 320 px, Match first. Keybinds use a searchable list plus a detail page
   (Back, breadcrumb, full chord, action, source, a `Submap` layer, a conditional conflict
   panel, Change action/chord, Delete, advanced fields); **New keybind** opens the only
-  new-binding editor. The detail page's `Submap` line is the strict `submap[name]` chord
+  new-binding editor. New and Change action share one Action field that doubles as the
+  live action-catalog search, with results inline; picking an action that takes arguments
+  opens its composer. The detail page's `Submap` line is the strict `submap[name]` chord
   prefix: the key must start with `submap[` (no leading whitespace), the name runs to the
   first `]`, and one comma may follow; the table's `submap = "…"` key is a post-action
   transition and a separate field.

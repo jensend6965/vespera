@@ -1,7 +1,5 @@
 # Vespera
 
-![Vespera banner: gradient wordmark with slanted screenshots of the Dashboard, Colors, and Window Rules pages](docs/screenshot-hero.png)
-
 A native settings app for the [Umbriel](https://github.com/noctalia-dev/umbriel) Wayland
 compositor, written in Rust with a [Slint](https://slint.dev) UI.
 
@@ -13,6 +11,26 @@ compositor, written in Rust with a [Slint](https://slint.dev) UI.
 > Vespera is an unofficial, community-built project. It is not part of, affiliated with, or endorsed by the Noctalia or Umbriel projects.
 
 Screenshots are captured from a synthetic demo configuration, not a real user config.
+
+Vespera follows the running Noctalia palette; the same Dashboard is shown below in the
+green, light, violet, and blue palettes.
+
+![Montage of the Vespera Dashboard under four palettes: green top-left, light top-right, violet bottom-left, blue bottom-right](docs/screenshot-palettes.png)
+
+![Vespera Dashboard in the green palette](docs/screenshot-dashboard-green.png)
+
+![Vespera Dashboard in the light palette](docs/screenshot-dashboard-light.png)
+
+![Vespera Dashboard in the violet palette](docs/screenshot-dashboard-violet.png)
+
+![Vespera Dashboard in the blue palette](docs/screenshot-dashboard-blue.png)
+
+<details>
+<summary>Animated palette preview</summary>
+
+![Animated four-frame preview of the same Dashboard cycling through green, light, violet, and blue palettes](docs/screenshot-palettes.gif)
+
+</details>
 
 ## Features
 
@@ -52,7 +70,11 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
   (`make model serial`; used when any EDID field exists, with missing fields rendered
   `Unknown`; connector-only when none do). Layer rules match namespace and layer, with the
   startup note.
-- Keybind list, chord recorder, action catalog, argument composer, and duplicate detection.
+- Keybind list, chord recorder, and duplicate detection. The Action field searches the
+  action catalog as you type (fuzzy, case-insensitive) with results inline; in New keybind,
+  text not picked from the list becomes the action as typed, while in Change action typing
+  only filters the catalog and picking an action applies it. Picking an action that takes
+  arguments opens its composer.
   A layer is the strict `submap[name]` chord prefix, so whitespace before it or a malformed
   bracket is part of the chord; peers are compared after normalizing modifier names, order,
   and keysym case (`Super+K` and `Super+k` conflict). `super`, `logo`, and `win` all mean
@@ -61,6 +83,8 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
 - Output and workspace editors, including dynamic, fixed-count, and named workspace models.
 - Raw TOML fallback with exact-text saves and display-only syntax highlighting.
 - Palette import from the system theme files, plus an About page with license and credits.
+- Follows the running Noctalia palette; the same Dashboard is shown in the green, light,
+  violet, and blue palettes at the top.
 - Notify-only update check: one request to the public GitHub Releases API, disableable,
   and it never downloads or installs anything.
 
@@ -72,28 +96,6 @@ Screenshots are captured from a synthetic demo configuration, not a real user co
   Save or preview. Re-choosing the app that is already the default leaves the file
   untouched, and a hand-written value is read exactly as the desktop environment reads it,
   where `#` is part of the value, not an inline comment.
-
-## Themes
-
-Vespera follows the running Noctalia palette; the same Dashboard is shown below under four
-palettes.
-
-![Montage of the Vespera Dashboard under four palettes: green top-left, light top-right, violet bottom-left, blue bottom-right](docs/screenshot-palettes.png)
-
-![Vespera Dashboard in the green palette](docs/screenshot-dashboard-green.png)
-
-![Vespera Dashboard in the light palette](docs/screenshot-dashboard-light.png)
-
-![Vespera Dashboard in the violet palette](docs/screenshot-dashboard-violet.png)
-
-![Vespera Dashboard in the blue palette](docs/screenshot-dashboard-blue.png)
-
-<details>
-<summary>Animated palette preview</summary>
-
-![Animated four-frame preview of the same Dashboard cycling through green, light, violet, and blue palettes](docs/screenshot-palettes.gif)
-
-</details>
 
 ## Requirements
 
@@ -208,7 +210,7 @@ cargo build
 cargo test
 ```
 
-912 tests: 515 unit, 3 metadata-description integration, 36 packaging consistency, and 358
+927 tests: 516 unit, 3 metadata-description integration, 36 packaging consistency, and 372
 headless UI journeys. The journeys need no display. CI runs formatting, clippy, build, and
 tests on every push, pull request, and manual dispatch. On a push, a second job builds the
 AppImage, `.deb`, and `.rpm` with the `dist` profile through `sccache` and `lld`, verifies

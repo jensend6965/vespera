@@ -1027,7 +1027,6 @@ export component AppWindow inherits Window {
     in property <bool> keybind_editor_is_rename;
     in property <string> keybind_editor_title;
     in property <string> keybind_editor_hint;
-    in property <string> keybind_editor_chord;
     in property <bool> keybind_editor_ready;
     in property <bool> keybind_rename_ready;
     in property <bool> keybind_can_change_action;
@@ -1038,7 +1037,6 @@ export component AppWindow inherits Window {
     in property <[ActionItem]> actions;
     in-out property <string> new_keybind_chord;
     in-out property <string> new_keybind_action;
-    in-out property <string> action_query;
     in-out property <bool> recording;
     in property <bool> action_composer_open;
     in property <string> action_composer_name;
@@ -2400,7 +2398,11 @@ export component AppWindow inherits Window {
                                                 width: 100%;
                                                 spacing: Theme.gap-panels;
 
-                                                if root.keybind_editor_is_new : HorizontalLayout {
+                                                // New and Change action share one row and one
+                                                // Action field, so their catalog search cannot
+                                                // diverge. The chord is editable only for a new
+                                                // binding, and only New carries the Record button.
+                                                if !root.keybind_editor_is_rename : HorizontalLayout {
                                                     width: 100%;
                                                     spacing: Theme.gap-controls;
                                                     cross-axis-alignment: end;
@@ -2410,19 +2412,23 @@ export component AppWindow inherits Window {
                                                         label: "Action";
                                                         editable: !root.action_composer_open;
                                                         text_value <=> root.new_keybind_action;
-                                                        placeholder: "spawn kitty";
-                                                        edited(_) => { root.keybind-draft-changed(); }
+                                                        placeholder: "Search action catalog";
+                                                        // The field is the catalog's search box: each
+                                                        // keystroke re-filters the list, and Rust
+                                                        // recomputes readiness from the bound text.
+                                                        edited(query) => { root.action_search(query); }
                                                     }
 
                                                     LabeledInput {
                                                         horizontal-stretch: 1;
                                                         label: "Chord";
+                                                        editable: root.keybind_editor_is_new;
                                                         text_value <=> root.new_keybind_chord;
                                                         placeholder: "Mod+Return";
                                                         edited(_) => { root.keybind-draft-changed(); }
                                                     }
 
-                                                    ToolButton {
+                                                    if root.keybind_editor_is_new : ToolButton {
                                                         label: root.recording ? "Press keys…" : "Record";
                                                         active: root.recording;
                                                         clicked => {
@@ -2467,26 +2473,6 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
 
-                                                if !root.keybind_editor_is_new && !root.keybind_editor_is_rename : HorizontalLayout {
-                                                    width: 100%;
-                                                    spacing: Theme.gap-controls;
-                                                    cross-axis-alignment: end;
-
-                                                    LabeledInput {
-                                                        horizontal-stretch: 1;
-                                                        label: "Chord";
-                                                        editable: false;
-                                                        text_value: root.keybind_editor_chord;
-                                                    }
-
-                                                    LabeledInput {
-                                                        horizontal-stretch: 2;
-                                                        label: "Action";
-                                                        editable: false;
-                                                        text_value <=> root.new_keybind_action;
-                                                    }
-                                                }
-
                                                 if root.keybind_chord_warning != "" : Text {
                                                     text: root.keybind_chord_warning;
                                                     color: root.keybind_chord_blocked
@@ -2496,6 +2482,77 @@ export component AppWindow inherits Window {
                                                     font-size: Theme.font-mini;
                                                     wrap: word-wrap;
                                                     width: 100%;
+                                                }
+                                            }
+
+                                            // The Action field in the row above is the catalog's
+                                            // search box, so the results sit directly under it.
+                                            // Hidden while the argument composer is open, because
+                                            // the field is then locked to the composed action line.
+                                            if !root.action_composer_open && !root.keybind_editor_is_rename : Rectangle {
+                                                width: 100%;
+                                                border-radius: Theme.radius-lg;
+                                                background: Theme.surface-container;
+                                                border-width: Theme.stroke-thin;
+                                                border-color: Theme.outline-variant;
+
+                                                VerticalLayout {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    padding: Theme.card-padding;
+                                                    spacing: Theme.gap-controls;
+
+                                                    Text {
+                                                        text: "Action catalog";
+                                                        color: Theme.on-surface;
+                                                        font-family: Theme.font-family;
+                                                        font-size: Theme.font-body;
+                                                        font-weight: 600;
+                                                        width: 100%;
+                                                    }
+
+                                                    Text {
+                                                        text: root.keybind_catalog_hint;
+                                                        color: Theme.on-surface-variant;
+                                                        font-family: Theme.font-family;
+                                                        font-size: Theme.font-mini;
+                                                        wrap: word-wrap;
+                                                        width: 100%;
+                                                    }
+
+                                                    if root.actions.length == 0 : Text {
+                                                        text: "No actions match.";
+                                                        color: Theme.on-surface-variant;
+                                                        font-family: Theme.font-family;
+                                                        font-size: Theme.font-caption;
+                                                    }
+
+                                                    Rectangle {
+                                                        width: 100%;
+                                                        height: Theme.list-height * 2;
+                                                        clip: true;
+
+                                                        FlatScrollView {
+                                                            width: 100%;
+                                                            height: 100%;
+                                                            content-width: self.width;
+
+                                                            VerticalLayout {
+                                                                width: 100%;
+                                                                spacing: Theme.gap-list;
+                                                                padding-right: Theme.space-sm;
+
+                                                                for action in root.actions : ActionRow {
+                                                                    name: action.name;
+                                                                    usage: action.usage;
+                                                                    description: action.description;
+                                                                    clicked => {
+                                                                        root.apply_action(action.name);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
 
@@ -2624,82 +2681,6 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
                                             }
-
-                                            if !root.action_composer_open && !root.keybind_editor_is_rename : Rectangle {
-                                                width: 100%;
-                                                border-radius: Theme.radius-lg;
-                                                background: Theme.surface-container;
-                                                border-width: Theme.stroke-thin;
-                                                border-color: Theme.outline-variant;
-
-                                                VerticalLayout {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    padding: Theme.card-padding;
-                                                    spacing: Theme.gap-controls;
-
-                                                    Text {
-                                                        text: "Action catalog";
-                                                        color: Theme.on-surface;
-                                                        font-family: Theme.font-family;
-                                                        font-size: Theme.font-body;
-                                                        font-weight: 600;
-                                                        width: 100%;
-                                                    }
-
-                                                    Text {
-                                                        text: root.keybind_catalog_hint;
-                                                        color: Theme.on-surface-variant;
-                                                        font-family: Theme.font-family;
-                                                        font-size: Theme.font-mini;
-                                                        wrap: word-wrap;
-                                                        width: 100%;
-                                                    }
-
-                                                    LabeledInput {
-                                                        width: 100%;
-                                                        height: Theme.font-mini + Theme.gap-stack + Theme.control-height;
-                                                        label: "Find an action";
-                                                        text_value <=> root.action_query;
-                                                        placeholder: "window-focus";
-                                                        edited(query) => { root.action_search(query); }
-                                                    }
-
-                                                    if root.actions.length == 0 : Text {
-                                                        text: "No actions match.";
-                                                        color: Theme.on-surface-variant;
-                                                        font-family: Theme.font-family;
-                                                        font-size: Theme.font-caption;
-                                                    }
-
-                                                    Rectangle {
-                                                        width: 100%;
-                                                        height: Theme.list-height * 2;
-                                                        clip: true;
-
-                                                        FlatScrollView {
-                                                            width: 100%;
-                                                            height: 100%;
-                                                            content-width: self.width;
-
-                                                            VerticalLayout {
-                                                                width: 100%;
-                                                                spacing: Theme.gap-list;
-                                                                padding-right: Theme.space-sm;
-
-                                                                for action in root.actions : ActionRow {
-                                                                    name: action.name;
-                                                                    usage: action.usage;
-                                                                    description: action.description;
-                                                                    clicked => {
-                                                                        root.apply_action(action.name);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
                                         }
                                     }
 
@@ -2716,10 +2697,12 @@ export component AppWindow inherits Window {
                                             if (!root.recording) {
                                                 return reject;
                                             }
+                                            // Slint forwards winit's normalized deltas: positive
+                                            // delta-y is wheel up, positive delta-x is wheel left.
                                             // Vertical wins when a device reports both axes.
                                             if (event.delta-y != 0) {
                                                 root.record-wheel(
-                                                    event.delta-y < 0 ? 0 : 1,
+                                                    event.delta-y > 0 ? 0 : 1,
                                                     event.modifiers.alt,
                                                     event.modifiers.control,
                                                     event.modifiers.shift,
@@ -2729,7 +2712,7 @@ export component AppWindow inherits Window {
                                             }
                                             if (event.delta-x != 0) {
                                                 root.record-wheel(
-                                                    event.delta-x < 0 ? 2 : 3,
+                                                    event.delta-x > 0 ? 2 : 3,
                                                     event.modifiers.alt,
                                                     event.modifiers.control,
                                                     event.modifiers.shift,
